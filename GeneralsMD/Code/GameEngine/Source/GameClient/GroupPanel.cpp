@@ -292,8 +292,6 @@ static AsciiString sidePrefix( void )
 		return AsciiString( "China" );
 	if( side.startsWith( "GLA" ) )
 		return AsciiString( "Gla" );
-	if( side.startsWith( "Turkiye" ) )
-		return AsciiString( "Turkiye" );
 	return AsciiString( "America" );
 }
 

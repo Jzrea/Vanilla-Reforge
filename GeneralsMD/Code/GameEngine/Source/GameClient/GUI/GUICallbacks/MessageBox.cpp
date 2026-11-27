@@ -49,6 +49,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 
 #include "Common/GameEngine.h"
+#include "Common/GlobalData.h"
 #include "Common/NameKeyGenerator.h"
 #include "GameClient/WindowLayout.h"
 #include "GameClient/Gadget.h"
@@ -221,6 +222,18 @@ void MessageBoxDress( GameWindow *root, Bool quitLayout, UnsignedShort buttonFla
 		AsciiString name = prefix;
 		name.concat( KEY_NAMES[ each ] );
 		keyOf[ each ] = TheWindowManager->winGetWindowFromId( parent, TheNameKeyGenerator->nameToKey( name ) );
+	}
+	if( TheGlobalData != NULL && TheGlobalData->modReplacesRetail() )
+	{
+		// A full -mod keeps its own question-box art and placement; only button show/hide stays shared.
+		for( Int each = 0; each < 4; each++ )
+		{
+			GameWindow *key = keyOf[ each ];
+			if( key == NULL )
+				continue;
+			key->winHide( !BitTest( buttonFlags, KEY_FLAGS[ each ] ) );
+		}
+		return;
 	}
 	// the code draws the words; the layout's static texts and art stay for lookups only
 	for( GameWindow *child = parent->winGetChild(); child; child = child->winGetNext() )

@@ -1301,8 +1301,6 @@ Int W3DRallyMarkers_finishOf( const AsciiString &side )
 		return FINISH_CHINA;
 	if( side.startsWithNoCase( "GLA" ) )
 		return FINISH_GLA;
-	if( side.startsWithNoCase( "Turkiye" ) )
-		return FINISH_TURKIYE;
 	return FINISH_AMERICA;
 }
 

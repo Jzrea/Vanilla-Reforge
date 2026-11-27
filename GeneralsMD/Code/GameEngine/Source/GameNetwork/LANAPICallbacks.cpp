@@ -88,6 +88,7 @@ UnicodeString LANAPIInterface::getErrorStringFromReturnType( ReturnType ret )
 		case RET_DUPLICATE_NAME:
 			return TheGameText->fetch("LAN:ErrorDuplicateName");
 		case RET_CRC_MISMATCH:
+		case RET_MOD_MISMATCH:
 			return TheGameText->fetch("LAN:ErrorCRCMismatch");
 		case RET_GAME_STARTED:
 			return TheGameText->fetch("LAN:ErrorGameStarted");
@@ -753,13 +754,17 @@ void LANAPI::OnGameJoin( ReturnType ret, LANGameInfo *theGame )
 		/// @todo: re-enable lobby controls?  Error msgs?
 		UnicodeString title, body;
 		title = TheGameText->fetch("LAN:JoinFailed");
+		body = getErrorStringFromReturnType(ret);
 		// a refused join names the half that differs when the host said which (an older host does not)
 		if (ret == RET_CRC_MISMATCH && m_joinDenyDataMatch == GAMEDATA_EXE_DIFFERS)
 			body = TheGameText->fetch("GUI:JoinFailedDifferentBuild");
 		else if (ret == RET_CRC_MISMATCH && m_joinDenyDataMatch == GAMEDATA_INI_DIFFERS)
 			body = TheGameText->fetch("GUI:JoinFailedDifferentData");
-		else
-			body = getErrorStringFromReturnType(ret);
+		else if (ret == RET_MOD_MISMATCH)
+		{
+			body.format(TheGameText->fetch("LAN:ErrorModMismatch").str(),
+				m_joinDeniedHostMod.isEmpty() ? TheGameText->fetch("LAN:NoMod").str() : m_joinDeniedHostMod.str());
+		}
 		MessageBoxOk(title, body, NULL);
 	}
 }

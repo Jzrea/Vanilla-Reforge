@@ -24,15 +24,14 @@ Nothing here is traced from another painting.  Each side is built its own way (B
 silhouette, how its plates stand on each other, the profile of their edges, the corners of every
 window and button, the surface of the metal and what is fixed to it.  America is machined steel cut
 at 45 degrees with the emblem's chevrons; China is cast armour in square terraces held by rivets; the
-GLA is scrap sheet welded and bolted over a ragged frame; Turkiye is composite armour of triangular
-facets with 30 degree cuts.  The emblem in every side's selection window is the launcher's
+GLA is scrap sheet welded and bolted over a ragged frame.  The emblem in every side's selection window is the launcher's
 (launcher/ui/emblem.svg beside this checkout, or --emblem).  The observer's HUD is one more side bar
 (round 24, paint_obs_*): America's radar box with five keys (ReforgedHudObsCommandBar), China's centre panel
-for the followed player (ReforgedHudObsPlayerWindow), Turkiye's right box cut in crop slices with its mount
+for the followed player (ReforgedHudObsPlayerWindow), the GLA's right box cut in crop slices with its mount
 (ReforgedHudObsSpec) and a sheet of keys, dropdown faces and tray pieces (ReforgedHudObsPieces).  Each
 side and the observer also have a painting for the Tab screen (ReforgedHud<Side>TabPanel).
 
-    python Tools/hud_command_bar.py --out DIR [--side all|Observer|Guard|America|China|Gla|Turkiye] [--dds TEXTURES]
+    python Tools/hud_command_bar.py --out DIR [--side all|Observer|Guard|America|China|Gla] [--dds TEXTURES]
         writes DIR/ReforgedHud<Side>CommandBar.png, ...Powers.png, ...TabPanel.png and ...Talents.png (the general's
         powers window widened for the talents and its pieces; --talents-only writes that alone) for each side,
         the observer's ReforgedHudObsCommandBar, ...ObsPlayerWindow, ...ObsPieces, ...ObsSpec, ...ObsTabPanel and ReforgedHudHelpbox,
@@ -58,8 +57,7 @@ RUST = (112, 62, 34)
 #   build    how the side's plates are made (BUILDS)
 #   scheme   the ControlBarProReforged.ini scheme whose Block keys check() holds the plates to
 # No side carries a flag, a national emblem or a national colour pair: the two accents are the shield's
-# split for America and each side's team colours otherwise (Turkiye: its team red and dark steel, never
-# red with white).
+# split for America and each side's team colours otherwise.
 SIDES = {
     "America": dict(build="machined", steel=(132, 142, 156), glass=(8, 12, 19), glass_lo=(14, 22, 33),
                     accent=BLUE, accent2=RED, scheme="America8x6"),
@@ -67,8 +65,6 @@ SIDES = {
                   accent=(0xb8, 0x26, 0x1f), accent2=(0xd0, 0x8a, 0x22), scheme="China8x6"),
     "Gla": dict(build="scavenged", steel=(140, 130, 108), glass=(14, 12, 8), glass_lo=(30, 25, 16),
                 accent=(0xb0, 0x5a, 0x1e), accent2=(0x86, 0x84, 0x3c), scheme="GLA8x6"),
-    "Turkiye": dict(build="faceted", steel=(118, 126, 124), glass=(10, 12, 14), glass_lo=(22, 25, 28),
-                    accent=(0xc0, 0x2a, 0x2a), accent2=(0x50, 0x58, 0x62), scheme="Turkiye8x6"),
 }
 
 
@@ -590,7 +586,7 @@ def window(p, r, depth, lip, grow_by=0, c=0, material=GLASS, build="machined"):
 # and promotion.  Every box is three tiers, a near-black shell, a bevelled lip and a recessed floor or a
 # scanline well, and each side has its own silhouette and ornament: America's aerospace cuts and swept
 # chevrons, China's eaves, stepped corners, lacquer bands and studs, the GLA's ragged welded scrap (no pipes
-# or hoses), Turkiye's modern defence-industry armour with LED lines, optics and a faint girih etching.
+# or hoses).
 # Nothing is a flag, crescent, arch, dome or other national or religious sign.
 #
 # The art is drawn in screen pixels (T moves it onto the texture) round the windows in layout().  The radar
@@ -612,8 +608,6 @@ BAR_LOOKS = {   # the bar's own steel, apart from SIDES, which the sheets, cards
                   accent=(156, 30, 22), accent2=(150, 28, 20), crest=(1.0, 0.36, 0.22), crest_k=0.5),
     "Gla": dict(build="scavenged", steel=(152, 130, 90), glass=(8, 12, 6), glass_lo=(30, 40, 14),
                 accent=(52, 46, 32), accent2=(150, 154, 156), crest=(1.0, 0.84, 0.52), crest_k=0.4),
-    "Turkiye": dict(build="faceted", steel=(100, 106, 94), glass=(8, 16, 18), glass_lo=(5, 10, 12),
-                    accent=(40, 200, 190), accent2=(66, 72, 70), crest=(0.5, 1.0, 0.95), crest_k=0.3),
 }
 # The watcher's HUD and the console tooltips (round 19, 2026-11-05): no side's, so the neutral steel family,
 # round 18's three tiers in the desk build.  Plain graphite steel with no hue, square on the screen's edges and
@@ -623,9 +617,8 @@ BAR_LOOKS = {   # the bar's own steel, apart from SIDES, which the sheets, cards
 # Round 20 (2026-11-06, the owner's pick A of experiments/hud-sides-modern/observer/round20): the watcher belongs
 # to no side, so each of his boxes is built the way one side builds, in the same neutral graphite.  The radar and
 # the players' column are America's box under an arrow-point ledge, the followed player's panel China's stepped
-# rail with its rivets and dark lacquer band, the selection box Turkiye's wide chamfer, armour panel, range
-# ticks and recessed fasteners under a mount that holds the tally, and the drawers on the right the GLA's scrap,
-# welded patches and odd bolts.  The Tab screen and the tooltips stand beside the radar box and take its build
+# rail with its rivets and dark lacquer band, the selection box the GLA's scrap plate with welded patches and bolts
+# under a mount that holds the tally.  The Tab screen and the tooltips stand beside the radar box and take its build
 # (skin); the shading stays the desk's even anodising, so no side's rust or brushing comes with a build.
 BUILDS["desk"] = dict(metric="edt", bevel=2.0, corner="cut")
 #
@@ -694,7 +687,7 @@ def tab_plate_box(solid, production_top):
 SIGNAL_KEY = (40, 30)
 SIGNAL_KINDS = ("Attack", "Defend", "Attention")
 SIGNAL_SEATS = [(8 + 44 * i, 761, 48 + 44 * i, 791) for i in range(3)]       # screen, at 100%
-SIGNAL_FOOT = {"America": 795, "China": 795, "Gla": 800, "Turkiye": 795}       # where the plate stands on the ledge
+SIGNAL_FOOT = {"America": 795, "China": 795, "Gla": 800}       # where the plate stands on the ledge
 SIGNAL_AT = (8, 732)                            # TabPanel sheet: the plate, the keys right of it (signal_boxes)
 
 
@@ -803,11 +796,11 @@ def signal_key(side_name, kind, state):
 # fixed top-left piece with the ledge, a fixed top-right and bottom-right corner, and edges that tile (never
 # stretch), so a ragged edge, a rivet row or the range ticks repeat whole.  Laid out round the glass well, the
 # picture's rect joined with the painted glass (5,832..327,1064), so the frame always covers the painted box.
-GROWN_RIGHT = {"America": 18, "China": 18, "Gla": 22, "Turkiye": 18}       # the right lip, the glass's edge to the box's
+GROWN_RIGHT = {"America": 18, "China": 18, "Gla": 22}       # the right lip, the glass's edge to the box's
 GROWN_TOP, GROWN_LEDGE, GROWN_HEAD = 20, 17, 24     # box top lip over the glass, ledge over the box, room above that
 GROWN_TLW, GROWN_TILE = 282, 120                    # the top-left piece's width (ledge and its point), edge tile
-GROWN_PERIOD = {"America": 100, "China": 104, "Gla": 120, "Turkiye": 80}  # the right edge's tile, its fittings' period
-GROWN_RUNS = {"America": 5, "China": 5, "Gla": 4, "Turkiye": 6}           # the right lip's tiles in the reference
+GROWN_PERIOD = {"America": 100, "China": 104, "Gla": 120}  # the right edge's tile, its fittings' period
+GROWN_RUNS = {"America": 5, "China": 5, "Gla": 4}           # the right lip's tiles in the reference
 # The pieces join because the reference is drawn for it.  Every run in it is whole tiles from corner to corner where
 # the outline or a fitting changes along it (the top across, three tiles; the right lip down), the outline is
 # straight along every run (a ragged edge or a jog stays in the corners and the ledge), so a run cut anywhere still
@@ -1283,94 +1276,11 @@ def ring(cx, cy, r, w=1.0, n=28):
             for u, v in zip(a, a[1:])]
 
 
-def bar_turkiye(p, socket=True):
-    """The modern Turkish defence industry: clean angular armour with wide chamfers, a flat-topped money tab,
-    armour panels laid over the rail with gaps and recessed fasteners, an optic housing on the ledge, range
-    ticks and sensor windows, a faint pixel camouflage, and one low-contrast girih etching on the ledge and
-    along the rail.  Its LED lines and lamps are bar_lights."""
-    stack(p, [(0, 812), (321, 812), (345, 836), (345, 1080), (0, 1080)])
-    stack(p, [(0, 795), (224, 795), (248, 819), (0, 821)], 9, 12, 4, 2.0)
-    x1 = right_end(socket)
-    stack(p, plate(X0, 898, x1, 1080, tl=("cut", 18), tr=("cut", 18)))
-    left = [(X0, 920), (X0 + 44, 880), (TAB0 - 42, 880), (TAB0 - 12, 850), (TAB0 + 8, 832)]
-    t, d = TAB_PLATE_TOP, TAB_PLATE_DX
-    tabs = [(636, 880), (650, 866), (650, 856), (668, t),                      # wide chamfers, as the money tab's
-            (758 + d, t), (776 + d, 856), (776 + d, 866), (790 + d, 880)] if socket else []
-    stack(p, left[:2] + tabs + left[2:] + narrow(mirror(left), socket), 9, 13, 4, 2.2)
-    stack(p, plate(*RIGHT_BOX, tl=("cut", 30)))
-    stack(p, plate(*MOUNT, tl=("cut", 16)), 9, 12, 4, 2.2)
-    end_panel = [(X1 - 12, 914), (X1 - 44, 884), (X1 - 76, 884), (X1 - 76, 914)] if socket else \
-        [(x1 - 7, 914), (x1 - 24, 884), (1310, 884), (1310, 914)]
-    panels = [[(X0 + 12, 914), (X0 + 44, 884), (X0 + 76, 884), (X0 + 76, 914)],
-              end_panel,
-              [(TAB0 - 30, 878), (TAB0 - 8, 856), (TAB0 + 2, 856), (TAB0 + 2, 878)],
-              [(TAB2 + 30, 878), (TAB2 + 8, 856), (TAB2 - 2, 856), (TAB2 - 2, 878)],
-              [(1640, 877), (1660, 871), (1740, 871), (1740, 877)]]
-    p.bump([T(q) for q in panels], 2.2, 1.0, STEEL)
-    shell(p, plate(186, 785, 218, 805, tl=("cut", 4), tr=("cut", 6)), 9.0)
-    p.bump([T(plate(189, 787, 215, 803, tl=("cut", 3), tr=("cut", 5)))], 4.0, 1.4, STEEL)
-    well(p, regular(205, 795, 4.2, 16), 3, 1.2)
-    openings(p, "cut", 5, x1)
-    if socket:
-        tab_seats(p, "cut", 3)
-    for x, y in ((657, 862), (657, 873), (769 + d, 862), (769 + d, 873)) if socket else ():
-        p.inlay([T(regular(x, y, 2.6, 12))], DARK, 1.0)              # a recessed fastener
-        p.bump([T(regular(x, y, 1.4, 6))], 0.6, 0.6, STEEL)
-    for x, w in ((X0 + 22, 18), (X1 - 40, 18)) if socket else ((X0 + 22, 18), (x1 - 28, 12)):     # sensor windows
-        well(p, plate(x, 902, x + w, 907), 3, 1.0)
-    gaps = [plate(x, 882, x + 1, 914) for x in (X0 + 78, X1 - 79 if socket else 1307, TAB0 - 70, TAB2 + 69)]
-    gaps += [plate(333, y, 345, y + 1) for y in (900, 980)] + [plate(x, 866, x + 1, 875) for x in (1760, 1840)]
-    gaps += [plate(120, 796, 121, 820)]
-    p.inlay([T(q) for q in gaps], INKM, 0.9)
-    ticks = [plate(x, 866, x + 1, 869 if i % 5 else 872) for i, x in enumerate(range(1750, 1910, 8))]
-    ticks += [plate(337, y, 340 if i % 5 else 343, y + 1) for i, y in enumerate(range(990, 1066, 8))]
-    p.inlay([T(q) for q in ticks], INKM, 0.6)
-    L = layout()
-    etch = [T(star8(x, 808, 5.5)) for x in range(20, 116, 16)]
-    etch += [T(q) for x in range(20, 116, 16) for q in ring(x, 808, 7.2, 0.6, 20)]
-    etch += [T(star8(x, 907.5, 3.6)) for x in np.arange(L["power"][0] + 8, L["power"][2] - 4, 14)]
-    p.inlay(etch, DARK, 0.25)
-    for x, y in ((X0 + 5, 1000), (x1 - 5, 1000), (339, 1068), (1632, 1068), (X0 + 60, 910), (X1 - 60, 910) if socket else (1315, 893),
-                 (1906, 874), (14, 816), (236, 817), (1822, 866)):
-        p.inlay([T(regular(x, y, 2.8, 12))], DARK, 1.0)              # a recessed fastener
-        p.bump([T(regular(x, y, 1.5, 6))], 0.6, 0.6, STEEL)
-    rng = np.random.default_rng(5)                                   # the plates' pixel camouflage
-    n = ndimage.gaussian_filter(rng.standard_normal((512 // 4, 2048 // 4)), 1.4)
-    n /= n.std()
-    tone = np.kron(np.where(n < -0.5, 0.92, np.where(n > 0.6, 1.07, 1.0)).astype(np.float32), np.ones((4 * SS, 4 * SS), np.float32))
-    sel = (p.mat == STEEL) & p.alpha
-    p.tint[sel] *= tone[sel]
-
-
 TURQ, AMBER = (64, 226, 214), (255, 176, 48)
 
 
-def bar_lights(img, p, socket=True):
-    """Turkiye's turquoise LED edge lines and status lamps and its amber indicators, with a little glow kept
-    on the plate."""
-    lay = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    d = ImageDraw.Draw(lay)
-    plate_line = (((668, TAB_PLATE_TOP + 3), (756 + TAB_PLATE_DX, TAB_PLATE_TOP + 3)),) if socket else ()
-    x1 = right_end(socket)          # the narrow end's panel top is 1310..x1 - 24, its sensor x1 - 28..x1 - 16
-    end_line = ((X1 - 46, 883), (X1 - 74, 883)) if socket else ((x1 - 23, 883), (1311, 883))
-    for (a, b) in (((X0 + 46, 883), (X0 + 74, 883)), end_line, ((TAB0 - 38, 877), (TAB0 - 10, 850)),
-                   ((TAB2 + 38, 877), (TAB2 + 10, 850)), ((1660, 869), (1740, 869)), ((6, 818), (110, 818)),
-                   ((1834, 875), (1908, 875))) + plate_line:
-        d.line([(a[0], a[1] - TOP), (b[0], b[1] - TOP)], fill=TURQ + (245,), width=1)
-    for x, y, c in ((X0 + 31, 904.5, TURQ), (X1 - 31 if socket else x1 - 22, 904.5, TURQ), (1640, 1066, AMBER), (1650, 1066, TURQ),
-                    (1822, 806, TURQ), (1822, 840, AMBER), (205, 795, TURQ)):
-        d.ellipse((x - 1.8, y - TOP - 1.8, x + 1.8, y - TOP + 1.8), fill=c + (255,))
-    glow = np.asarray(lay.filter(ImageFilter.GaussianBlur(3)), np.float32)
-    a = np.asarray(img, np.float32)
-    for layer, k in ((glow, 1.6), (np.asarray(lay, np.float32), 1.0)):
-        w = np.clip(layer[..., 3:4] / 255 * k, 0, 1) * (a[..., 3:4] / 255)
-        a[..., :3] = a[..., :3] * (1 - w) + layer[..., :3] * w
-    return Image.fromarray(a.astype(np.uint8), "RGBA")
-
-
 def led(img, lines, lamps):
-    """Lit lines one texel wide and round lamps with a little glow kept on the plate (bar_lights' way), for
-    the pieces drawn off the bar: Turkiye's card and Tab screen."""
+    """Lit lines one texel wide and round lamps with a little glow kept on the plate, for observer accent pieces."""
     lay = Image.new("RGBA", img.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(lay)
     for a, b in lines:
@@ -1385,8 +1295,8 @@ def led(img, lines, lamps):
     return Image.fromarray(a.astype(np.uint8), "RGBA")
 
 
-BARS = {"America": bar_america, "China": bar_china, "Gla": bar_gla, "Turkiye": bar_turkiye}
-BAR_POST = {"Turkiye": bar_lights}
+BARS = {"America": bar_america, "China": bar_china, "Gla": bar_gla}
+BAR_POST = {}
 
 
 def bar_finish(img, p, look, scan=True, gloss=True):
@@ -2247,7 +2157,7 @@ def put(sheet_img, img, box):
 # in the side's second accent of BAR_LOOKS and a flat glyph on it, as the prototypes drew them.  The
 # glyph is laid on after the light, antialiased: engraved and lit at this size it came out mottled.
 MOUNT_KINDS = ("General", "Minimize", "Maximize")
-MOUNT_GLYPH = {"America": INK, "China": INK, "Gla": INK, "Turkiye": (64, 226, 214)}
+MOUNT_GLYPH = {"America": INK, "China": INK, "Gla": INK}
 MOUNT_GLYPH_BUILD = {"terraced": "machined"}                    # China's minimise is the chevron and its bezel plain
 MOUNT_STATE = {"": 1.0, "H": 1.3, "P": 0.85, "I": 0.45}         # the face's brightness in each state
 
@@ -2336,7 +2246,7 @@ COMMAND_TAB_KINDS = ("Buildings", "Ground", "Aircraft")
 COMMAND_TAB_STATES = ("", "H", "P", "I")
 COMMAND_TAB_AT = (608, 216)                     # the Buildings up piece; states 3 apart across, kinds 3 down
 COMMAND_TAB_RIM = 1.5                           # the dark rim round the bezel
-COMMAND_TAB_OPEN = {"America": (70, 122, 232), "China": (204, 46, 30), "Gla": (214, 122, 40), "Turkiye": (44, 212, 198)}
+COMMAND_TAB_OPEN = {"America": (70, 122, 232), "China": (204, 46, 30), "Gla": (214, 122, 40)}
 
 
 def command_tab_boxes():
@@ -2374,7 +2284,7 @@ def command_tab(side_name, kind, state):
 # (previous).  Square, a command cell's height (70x70 at 1080; the owner's order of 2026-11-12), the code
 # narrowing the cell's window to match, in the tabs' family (key_piece) so they read as the bar's
 # controls among the cameos; the arrow is each build's own: America's chevron pair, China's stepped pyramid,
-# the GLA's lopsided wedge, Turkiye's triangle with its inner cut.  The glyph is flat paint, so the left one is
+# the GLA's lopsided wedge.  The glyph is flat paint, so the left one is
 # the right one's mirror.  The sheets are full, so each piece stands where there was room (PAGE_ARROW_AT).
 PAGE_ARROW = (70, 70)
 PAGE_ARROW_AT = {"TabPageNext": (605, 69), "TabPageNextH": (679, 309), "TabPageNextP": (667, 382), "TabPageNextI": (707, 455),
@@ -2452,7 +2362,7 @@ def key_piece(side_name, w, h, state, glyph_polys, corner=1, glyph_scale=1.0, bu
     cx, cy = w / 2 + off, h / 2 + off - (1.2 if down else 0)    # open: clear of the foot's bar
     place = lambda polys: [[(cx + (x - 11) * k, cy + (y - 11) * k) for x, y in q] for q in polys]  # noqa: E731
     mask = mask_of([(place(raised), 255), (place(ink), 0)])
-    colour = {"": MOUNT_GLYPH[side_name] if side_name == "Turkiye" else PAPER, "H": GOLD, "P": (14, 16, 22),
+    colour = {"": PAPER, "H": GOLD, "P": (14, 16, 22),
               "I": (92, 96, 100)}[state]
     glyph = Image.new("RGBA", (w, h), colour + (255,))
     glyph.putalpha(mask)
@@ -3083,7 +2993,7 @@ def tip_card(side, head=False):
         if full:
             p.bolt(W - 7, 44, 2.6, 92)
         p.bolt(W - 9, H - 6, 2.0, 93)
-    elif build == "faceted":                        # Turkiye: an armour panel with a gap, range ticks, recessed fasteners
+    elif build == "faceted":                        # an armour panel with a gap, range ticks, recessed fasteners
         p.bump([[(W - 52, 4), (W - 30, 4), (W - 14, 13), (W - 52, 13)]], 2.0, 0.9, STEEL)
         p.inlay([plate(W - 53, 4, W - 52, 13)], INKM, 0.9)
         p.inlay([plate(x, 23, x + 1, 26 if i % 2 else 28) for i, x in enumerate(range(W - 38, W - 13, 5))], INKM, 0.6)
@@ -3097,7 +3007,7 @@ def tip_card(side, head=False):
             screw(p, W - 8, 44, 2.0)
         screw(p, W - 8, H - 8, 1.8)
     img = bar_finish(shade(p, look, shadow=False, falloff=False), p, look, scan=False, gloss=False)
-    if build == "faceted":                          # the LED line along the top lip and a lamp, Turkiye's turquoise
+    if build == "faceted":                          # the LED line along the top lip and a lamp
         img = led(img, [((16, 3), (W - 60, 3))], [(W - 22, 33 if full else 18, TURQ)])
     return img.crop((0, 0, W, H))
 
@@ -3675,7 +3585,7 @@ def tally(p, cx, cy, r):
 
 
 def fastener(p, cx, cy):
-    """Turkiye's recessed fastener: a dark cup with a hex head low in it."""
+    """A recessed fastener: a dark cup with a hex head low in it."""
     p.inlay([regular(cx, cy, 2.8, 12)], DARK, 1.0)
     p.bump([regular(cx, cy, 1.5, 6)], 0.6, 0.6, STEEL)
 
@@ -3705,7 +3615,7 @@ def check_mapped(M, size):
 # the watcher's HUD as one more side bar, every box round 18's three tiers in OBS_LOOK's steel with its glass lifted
 # so retail's scanline reads, round 20's mix of builds kept.  The radar box is America's, its glass the map's square
 # and five keys in a recess right of it (the bar's painting, ReforgedHudObsCommandBar); the followed player's panel
-# is China's centre panel (ReforgedHudObsPlayerWindow); the roster or the standings stand in Turkiye's box where the
+# is China's centre panel (ReforgedHudObsPlayerWindow); the roster or the standings stand in the GLA's box where the
 # selection box stands, grown to the list (ReforgedHudObsSpec: the box in four crop slices and its mount).  Every
 # rect is GameClient/ObserverHudLayout.h's at 1920x1080; InGameUI.cpp draws the rows, words and pictures.
 OBS_RADAR_GLASS = (5, 828, 249, 1072)           # Observer8x6's RadarUL/LR, a 244 square
@@ -3852,7 +3762,7 @@ def paint_obs_player_panel():
 
 
 def obs_box_reference():
-    """Turkiye's box where the player's selection box stands, drawn once at OBS_BOX_REF with its top left at the
+    """The GLA-style box where the player's selection box stands, drawn once at OBS_BOX_REF with its top left at the
     origin: a wide chamfer at the corner facing the field, an armour panel with a gap on its top lip, range ticks,
     recessed fasteners, the crown's channel for the teams' shares and the list's one scanline well.  Open on the
     right and the foot (the screen's edges), lit without falloff so the slices cut from it meet."""
@@ -3911,7 +3821,7 @@ def obs_unhover(p, r):
 
 def paint_obs_pieces(svg_path=EMBLEM_SVG):
     """ReforgedHudObsPieces, 512x512: the radar box's five keys in four states (the toolbar's machined bezel,
-    paper under the pointer), the crown's two dropdown faces (Turkiye's faceted bezel) in three, and what the
+    paper under the pointer), the crown's two dropdown faces (the GLA's scrap bezel) in three, and what the
     watcher's scheme names besides: the emblem (ObserverProLogo), the rank bar and the superweapon tray's pieces,
     all in the common frame's Forged Alloy."""
     M = read_mapped("Obs", "Pieces")
@@ -3930,7 +3840,7 @@ def paint_obs_pieces(svg_path=EMBLEM_SVG):
                 obs_unhover(p, r)
     for st in ("", "H", "P"):
         r = M["ObserverProDrop" + st]
-        button(p, r, None, st, "faceted")
+        button(p, r, None, st, "scavenged")
         if st == "H":
             obs_unhover(p, r)
     exp_bar(p, *M["ObserverProExpBar"][:2], "machined")
@@ -4861,7 +4771,7 @@ def _565(c):
 
 def dxt5_touch_up(path, img, worst=20):
     """Pillow's DXT5 encoder picks a block's two colours badly when a block holds a third one: a turquoise
-    glyph on grey steel over a dark keyline came out a pale teal smear (Turkiye's mount and fold buttons,
+    glyph on grey steel over a dark keyline came out a pale teal smear (some mount and fold buttons,
     2026-11-20).  Every block whose decoded colour misses the source by more than worst on an opaque texel
     gets its colour half encoded again by trying every pair of its own texels (and its principal axis's
     ends) as the endpoints, kept where it is closer.  The alpha half stays Pillow's."""

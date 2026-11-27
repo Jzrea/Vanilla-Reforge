@@ -85,6 +85,7 @@
 #include "GameNetwork/GameSpyOverlay.h"
 #include "GameClient/GameWindowTransitions.h"
 #include "GameClient/ChallengeGenerals.h"
+#include "GameClient/MainMenuClassic.h"
 
 #include "GameNetwork/GameSpy/PeerDefs.h"
 #include "GameNetwork/GameSpy/PeerThread.h"
@@ -549,9 +550,15 @@ static Int railButtons( GameWindow *list[ 8 ] )
 	Int n = 0;
 	if( railList == RAIL_SOLO )
 	{
-		GameWindow *solo[] = { buttonUSA, buttonGLA, buttonChina, buttonChallenge, buttonSkirmish, buttonMods, buttonSingleBack };
-		for( Int i = 0; i < (Int)ARRAY_SIZE( solo ); ++i )
-			list[ n++ ] = solo[ i ];
+		list[ n++ ] = buttonUSA;
+		list[ n++ ] = buttonGLA;
+		list[ n++ ] = buttonChina;
+		list[ n++ ] = buttonChallenge;
+		list[ n++ ] = buttonSkirmish;
+		// Direct Strike / Apocalypse are off under -mod; skip the dead Mods panel
+		if( TheGlobalData->m_mods.empty() )
+			list[ n++ ] = buttonMods;
+		list[ n++ ] = buttonSingleBack;
 	}
 	else if( railList == RAIL_LOAD )
 	{
@@ -1288,6 +1295,9 @@ static void dressMenu( void )
 	UIStyle::setMenuKey( buttonHard, FALSE );
 	buttonModeDirectStrike->winSetDrawFunc( drawModeCard );
 	buttonModeApocalypse->winSetDrawFunc( drawModeCard );
+	const Bool modeEntriesEnabled = TheGlobalData->m_mods.empty();
+	buttonModeDirectStrike->winEnable( modeEntriesEnabled );
+	buttonModeApocalypse->winEnable( modeEntriesEnabled );
 	if( labelVersion )
 	{
 		labelVersion->winSetDrawFunc( drawVersion );
@@ -1373,7 +1383,11 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	mainMenuID = TheNameKeyGenerator->nameToKey( AsciiString( "MainMenu.wnd:MainMenuParent" ) );
 	parentMainMenu = TheWindowManager->winGetWindowFromId( NULL, mainMenuID );
 	menuComplete = findMenuWindows();
-	DEBUG_ASSERTCRASH( menuComplete, ("MainMenu.wnd is not the fork's: the rail's windows are missing\n") );
+	if( !menuComplete )
+	{
+		MainMenuClassicInit( layout, userData );
+		return;
+	}
 
 	// every entry, the first or back from a screen pushed over the menu, opens on the main list
 	railList = RAIL_MAIN;
@@ -1440,6 +1454,12 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 //-------------------------------------------------------------------------------------------------
 void MainMenuShutdown( WindowLayout *layout, void *userData )
 {
+	if( !menuComplete )
+	{
+		MainMenuClassicShutdown( layout, userData );
+		return;
+	}
+
 	if (!startGame)
 		isShuttingDown = TRUE;
 
@@ -1554,6 +1574,11 @@ void DoResolutionDialog()
 void DownloadMenuUpdate( WindowLayout *layout, void *userData );
 void MainMenuUpdate( WindowLayout *layout, void *userData )
 {
+	if( !menuComplete )
+	{
+		MainMenuClassicUpdate( layout, userData );
+		return;
+	}
 	if( TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() )
 	{
 		return;
@@ -1607,7 +1632,9 @@ static Bool menuBack( void )
 WindowMsgHandledType MainMenuInput( GameWindow *window, UnsignedInt msg,
 																		WindowMsgData mData1, WindowMsgData mData2 )
 {
-	if( msg != GWM_CHAR || !menuComplete )
+	if( !menuComplete )
+		return MainMenuClassicInput( window, msg, mData1, mData2 );
+	if( msg != GWM_CHAR )
 		return MSG_IGNORED;
 	const UnsignedByte key = (UnsignedByte)mData1;
 	const UnsignedByte state = (UnsignedByte)mData2;
@@ -1679,6 +1706,8 @@ static Int sideOf( GameWindow *control )
 WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 										 WindowMsgData mData1, WindowMsgData mData2 )
 {
+	if( !menuComplete )
+		return MainMenuClassicSystem( window, msg, mData1, mData2 );
 	switch( msg )
 	{
 
@@ -1809,9 +1838,9 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				railPanel = PANEL_MODS;
 				layOutMenu();
 			}
-			else if( control == buttonModeDirectStrike )
+			else if( control == buttonModeDirectStrike && TheGlobalData->m_mods.empty() )
 				enterSkirmishRoom( HOST_MODE_DIRECT_STRIKE );
-			else if( control == buttonModeApocalypse )
+			else if( control == buttonModeApocalypse && TheGlobalData->m_mods.empty() )
 				enterSkirmishRoom( HOST_MODE_APOCALYPSE );
 			else if( side >= 0 )
 				openCampaign( side );

@@ -153,6 +153,8 @@ static NameKeyType buttonRecordCloseID = NAMEKEY_INVALID;
 
 static void showRecord( Bool show )
 {
+	if ( recordVeil == NULL || recordPopover == NULL )
+		return;
 	// A combo box that has dropped its list moves itself to the front of the seat table for good
 	// (GadgetComboBox's bringComboToFront), past the veil and the record declared after it, so they
 	// come back to the front each time they open.
@@ -182,6 +184,8 @@ static void showCustomButtons( void );
 
 static void showPresets( Bool show )
 {
+	if ( recordVeil == NULL || presetPopover == NULL || presetList == NULL )
+		return;
 	if ( show )
 	{
 		recordVeil->winBringToTop();
@@ -532,7 +536,7 @@ void skirmishUpdateSlotList( void );
 void skirmishPositionStartSpots( void );
 static void populateSkirmishBattleHonors( void );
 // The game speed combo, in percent of retail: 1.0x, 1.25x, 1.5x, 2.0x.  It is the fork's control, so
-// a stock SkirmishGameOptionsMenu.wnd that wins over Run/Window has none and plays at the default.
+// a stock or modded SkirmishGameOptionsMenu.wnd that wins over Run/Window has none and plays at the default.
 // The old game speed dropdown's "FPS" preference and a TurboMode line are left in the file and
 // never read.
 
@@ -1751,6 +1755,8 @@ void InitSkirmishGameGadgets( void )
 	// Initialize the pointers to our gadgets
 	parentSkirmishGameOptions = TheWindowManager->winGetWindowFromId( NULL, parentSkirmishGameOptionsID );
 	DEBUG_ASSERTCRASH(parentSkirmishGameOptions, ("Could not find the parentSkirmishGameOptions" ));
+	// a mod's lobby has none of the fork's rules: hang the fork's rules panel in it before the lookups below
+	AttachLobbyRulesPanel( parentSkirmishGameOptions, "SkirmishGameOptionsMenu.wnd" );
 	buttonSelectMap = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions,buttonSelectMapID  );
 	DEBUG_ASSERTCRASH(buttonSelectMap, ("Could not find the buttonSelectMap"));
 	buttonStart = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions,buttonStartID  );
@@ -1761,7 +1767,7 @@ void InitSkirmishGameGadgets( void )
 	buttonRecordCloseID = NAMEKEY( "SkirmishGameOptionsMenu.wnd:ButtonRecordClose" );
 	recordPopover = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, NAMEKEY( "SkirmishGameOptionsMenu.wnd:RecordPopover" ) );
 	recordVeil = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, NAMEKEY( "SkirmishGameOptionsMenu.wnd:RecordVeil" ) );
-	// a layout from before the record (retail's, in the install folder) has neither, and
+	// a layout from before the record (retail's, or a mod's in the install folder) has neither, and
 	// no Record button to open them
 	if ( recordPopover )
 	{
@@ -1906,7 +1912,7 @@ void InitSkirmishGameGadgets( void )
 	{
 		PopulateColorComboBox(i, comboBoxColor, TheSkirmishGameInfo );
 		GadgetComboBoxSetSelectedPos(comboBoxColor[i], 0);
-		PopulatePlayerTemplateComboBox(i, comboBoxPlayerTemplate, TheSkirmishGameInfo, FALSE, skirmishDirectStrike );
+		PopulatePlayerTemplateComboBox(i, comboBoxPlayerTemplate, TheSkirmishGameInfo, FALSE, skirmishDirectStrike || skirmishApocalypse );
 		PopulateTeamComboBox(i, comboBoxTeam, TheSkirmishGameInfo );
 
 //		if (buttonStartPosition[i])
@@ -1918,10 +1924,17 @@ void InitSkirmishGameGadgets( void )
 	InitLobbySeatVisuals( parentSkirmishGameOptions, "SkirmishGameOptionsMenu.wnd" );
 	captureSeatRows();
 	bindSeatRows();
-	// a Direct Strike lobby reads the seats by the layout's rows, so only the classic room sorts them
 	SetLobbyRoomClassic( !skirmishDirectStrike );
 	SetLobbyRowBinder( skirmishDirectStrike ? NULL : bindSkirmishSeats );
 	SnapLobbyRulesLists( parentSkirmishGameOptions, "SkirmishGameOptionsMenu.wnd" );
+	if (TheGlobalData != NULL && TheGlobalData->modReplacesRetail())
+	{
+		if (GameWindow *page = TheWindowManager->winGetWindowFromId(parentSkirmishGameOptions,
+			TheNameKeyGenerator->nameToKey("SkirmishGameOptionsMenu.wnd:PageLobbySettings")))
+		{
+			LayoutLobbyRulesTwoColumn(page, "SkirmishGameOptionsMenu.wnd");
+		}
+	}
 
 	populateSkirmishBattleHonors();
 
@@ -2220,6 +2233,17 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 	if(win)
 		win->winHide(TRUE);
 	buttonPushed = FALSE;
+
+	// findGroup is private on GameWindowTransitionsHandler — fire fade when not loading, else defer to Update.
+	if (!TheGameLogic->isLoadingMap())
+	{
+		TheTransitionHandler->setGroup("SkirmishGameOptionsMenuFade", TRUE);
+		stillNeedsToSetOptions = FALSE;
+	}
+	else
+	{
+		stillNeedsToSetOptions = TRUE;
+	}
 }// void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 
 //-------------------------------------------------------------------------------------------------
@@ -2293,7 +2317,8 @@ void SkirmishGameOptionsMenuUpdate( WindowLayout * layout, void *userData)
 	{
 		if(initialGadgetDelay == 1)
 		{
-			stillNeedsToSetOptions = TRUE;
+			if (TheGameLogic->isLoadingMap())
+				stillNeedsToSetOptions = TRUE;
 			TheWindowManager->winSetFocus( parentSkirmishGameOptions );
 			initialGadgetDelay = 2;
 			justEntered = FALSE;

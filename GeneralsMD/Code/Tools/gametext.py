@@ -178,9 +178,10 @@ def decode(raw):
         return raw.decode("latin-1")
 
 
-def parse_str(path):
+def parse_str(path, strict=True):
     """[(label, text)] the way GameTextManager::parseStringFile reads a .str.  Raises on anything
-    that file would silently read wrongly."""
+    that file would silently read wrongly; strict=False reads a mod's file the way the game does,
+    keeping a label's first string."""
     with open(path, "rb") as source:
         lines = decode(source.read()).splitlines()
 
@@ -203,7 +204,7 @@ def parse_str(path):
                 break
             if not stripped.startswith('"'):
                 continue
-            if len(stripped.encode("utf-8")) > MAX_LINE_BYTES:
+            if strict and len(stripped.encode("utf-8")) > MAX_LINE_BYTES:
                 raise ValueError("%s: %s is %d bytes on one line, the game reads %d"
                                  % (path, label, len(stripped.encode("utf-8")), MAX_LINE_BYTES))
 
@@ -213,9 +214,10 @@ def parse_str(path):
                     raise ValueError("%s: the string of %s never closes its quote" % (path, label))
                 body += " " + lines[index]
                 index += 1
-            if text is not None:
+            if text is not None and strict:
                 raise ValueError("%s: %s has two strings" % (path, label))
-            text = unescape(body[:unescaped_quote(body)])
+            if text is None:
+                text = unescape(body[:unescaped_quote(body)])
 
         entries.append((label, text if text is not None else ""))
     return entries

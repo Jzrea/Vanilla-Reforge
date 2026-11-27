@@ -168,6 +168,10 @@ void InitLobbySeatVisuals(GameWindow *parent, const char *layoutFilename);
 // Every combo box on the room's rules page opens a list that ends on the foot of a rules row below
 // it, the rows' pitch read from the boxes themselves; none shows a box cut in half under it.
 void SnapLobbyRulesLists(GameWindow *parent, const char *layoutFilename);
+// The two-column room-rules grid used by mod skirmish layouts and the attached fallback panel.
+void LayoutLobbyRulesTwoColumn(GameWindow *page, const char *layoutFilename);
+// Under a full -mod skirmish lobby, hangs the fork's rules page in the map-info slot.
+Bool AttachLobbyRulesPanel(GameWindow *parent, const char *layoutFilename);
 void UpdateLobbySeatVisuals(GameInfo *myGame);
 void ShutdownLobbySeatVisuals(void);
 // Which of the layout's seat rows shows each seat, -1 for a seat on no row. Every room's rows are its

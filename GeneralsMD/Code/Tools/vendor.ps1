@@ -25,6 +25,18 @@ $work = Join-Path $env:TEMP 'zhr-vendor'
 
 function Step($message) { Write-Host "[vendor] $message" }
 
+# Git for Windows puts MSYS tar ahead of the built-in one; MSYS tar treats C: as a remote host.
+function Get-WindowsTar {
+  $tar = Join-Path $env:WINDIR 'System32\tar.exe'
+  if (-not (Test-Path -LiteralPath $tar)) { throw "Windows tar.exe not found at $tar" }
+  return $tar
+}
+
+function Expand-ZipArchive($archive, $target) {
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [IO.Compression.ZipFile]::ExtractToDirectory($archive, $target)
+}
+
 function Get-File($url, $destination) {
   if (Test-Path $destination) { return $destination }
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
@@ -41,9 +53,11 @@ function Expand-Source($archive, $name) {
   New-Item -ItemType Directory -Force -Path $target | Out-Null
   Step "unpacking $name"
   if ($archive -match '\.tar\.(gz|bz2)$') {
-    tar -xf $archive -C $target
+    $tar = Get-WindowsTar
+    & $tar -xf $archive -C $target
+    if ($LASTEXITCODE -ne 0) { throw "tar failed unpacking $archive (exit $LASTEXITCODE)" }
   } else {
-    Expand-Archive -Path $archive -DestinationPath $target -Force
+    Expand-ZipArchive $archive $target
   }
   $entries = @(Get-ChildItem $target)
   if ($entries.Count -eq 1 -and $entries[0].PSIsContainer) { return $entries[0].FullName }

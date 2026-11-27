@@ -36,6 +36,8 @@
 #include "Common/NameKeyGenerator.h"
 
 #include "Common/MultiplayerSettings.h"
+#include "Common/FileSystem.h"
+#include "Common/file.h"
 #include "GameClient/GadgetCheckBox.h"
 #include "GameClient/GadgetListBox.h"
 #include "GameClient/GadgetComboBox.h"
@@ -63,11 +65,14 @@
 #include "GameClient/DirectStrikeTheme.h"
 #include "GameClient/KeyDefs.h"
 #include "GameClient/FactionPicker.h"
+#include "Common/GlobalData.h"
+#include "Lib/WideCharFns.h"
 #include "Lib/Clock.h"
 #include "Common/RandomMapGenerator.h"
 #include "Common/RandomMapTemplate.h"
 #include "Common/UserPreferences.h"
 #include "GameClient/GadgetRadioButton.h"
+#include "GameClient/WinInstanceData.h"
 #include <algorithm>
 
 #ifdef _INTERNAL
@@ -327,10 +332,11 @@ void PopulateColorComboBox(Int comboBox, GameWindow *comboArray[], GameInfo *myG
 
 // -----------------------------------------------------------------------------
 
-/// a side Direct Strike leaves out: Turkiye is not in the mode (DIRECT-STRIKE.md, "Sides")
+/// reserved for modes that exclude a playable side from the army list
 static Bool notInDirectStrike(const PlayerTemplate *fac)
 {
-	return fac->getSide().compareNoCase("Turkiye") == 0;
+	(void)fac;
+	return FALSE;
 }
 
 void PopulatePlayerTemplateComboBox(Int comboBox, GameWindow *comboArray[], GameInfo *myGame, Bool allowObservers, Bool directStrike)
@@ -346,8 +352,18 @@ void PopulatePlayerTemplateComboBox(Int comboBox, GameWindow *comboArray[], Game
 
 	std::set<AsciiString> seenSides;
 
+	// retail's armies, then each mod's own block; the fork's own factions load after the mods' and still
+	// belong with retail's
+	std::vector<Int> order(numPlayerTemplates);
 	for (Int c=0; c<numPlayerTemplates; ++c)
+		order[c] = c;
+	std::stable_sort(order.begin(), order.end(), [](Int a, Int b) {
+		return ThePlayerTemplateStore->getNthPlayerTemplate(a)->getModIndex() < ThePlayerTemplateStore->getNthPlayerTemplate(b)->getModIndex();
+	});
+
+	for (Int n=0; n<numPlayerTemplates; ++n)
 	{
+		const Int c = order[n];
 		const PlayerTemplate *fac = ThePlayerTemplateStore->getNthPlayerTemplate(c);
 		if (!fac)
 			continue;
@@ -359,6 +375,10 @@ void PopulatePlayerTemplateComboBox(Int comboBox, GameWindow *comboArray[], Game
 		  continue;
 
 		if ( directStrike && notInDirectStrike( fac ) )
+			continue;
+
+		if ( (directStrike || (myGame && (IsDirectStrikeMap(myGame->getMap()) || IsApocalypseMap(myGame->getMap()))))
+				&& fac->getModIndex() >= 0 )
 			continue;
 
 		// Prevent players from selecting the disabled Generals for use.
@@ -373,12 +393,35 @@ void PopulatePlayerTemplateComboBox(Int comboBox, GameWindow *comboArray[], Game
 
 		AsciiString side;
 		side.format("SIDE:%s", fac->getSide().str());
-		if (seenSides.find(side) != seenSides.end())
+		// each mod's America is a side of its own, "<mod name> - USA"
+		AsciiString seenKey;
+		seenKey.format("%d:%s", fac->getModIndex(), side.str());
+		if (seenSides.find(seenKey) != seenSides.end())
 			continue;
 
-		seenSides.insert(side);
+		seenSides.insert(seenKey);
 
-		newIndex = GadgetComboBoxAddEntry(comboArray[comboBox], TheGameText->fetch(side), def->getColor());
+		UnicodeString label = TheGameText->fetch(side);
+		if (fac->getModIndex() >= 0)
+		{
+			WideChar modName[128];
+			WideCharFromUtf8(TheGlobalData->m_modNames[fac->getModIndex()].str(), modName, ARRAY_SIZE(modName));
+			// the mod's own name for the faction: The End of Days' Russia sits on our China Nuke General's side
+			static const WideChar MissingLabel[] = u"MISSING";
+			const Int missingLength = ARRAY_SIZE(MissingLabel) - 1;
+			UnicodeString sideLabel = fac->getDisplayName();
+			if (sideLabel.isEmpty() || (sideLabel.getLength() >= missingLength
+				&& std::char_traits<WideChar>::compare(sideLabel.str(), MissingLabel, missingLength) == 0))
+			{
+				AsciiString modSide;
+				modSide.format("M%d~%s", fac->getModIndex() + 1, side.str());
+				sideLabel = TheGameText->fetch(modSide);
+			}
+			label = UnicodeString(modName);
+			label.concat(UnicodeString(u" - "));
+			label.concat(sideLabel);
+		}
+		newIndex = GadgetComboBoxAddEntry(comboArray[comboBox], label, def->getColor());
 		GadgetComboBoxSetItemData(comboArray[comboBox], newIndex, (void *)(intptr_t)c);
 	}
 	seenSides.clear();
@@ -2527,6 +2570,8 @@ namespace
 	const Int ROOM_COLUMN_LEFT = 1318;
 	const Int ROOM_RIGHT = 1860;
 	const Int ROOM_LEFT = 60;
+	Color theRoomStroke = UIStyle::FRAME;
+	Color theRoomEdge = UIStyle::EDGE;
 
 	// one display string a place on the screen, so a string's texture is rebuilt only when its words change
 	enum
@@ -2558,6 +2603,277 @@ namespace
 	{
 		const IRegion2D box = UIStyle::boardRect(l, t, r, b);
 		TheDisplay->drawFillRect(box.lo.x, box.lo.y, max(1, box.hi.x - box.lo.x), max(1, box.hi.y - box.lo.y), color);
+	}
+	Color roomStroke(Int alpha) { return UIStyle::withAlpha(theRoomStroke, alpha); }
+	Color roomEdge(Int alpha) { return UIStyle::withAlpha(theRoomEdge, alpha); }
+	Bool roomSkipDecorativeStrokes(void)
+	{
+		return FALSE;
+	}
+
+	Bool roomColorUsable(Color color)
+	{
+		return color != 0 && color != GAME_COLOR_UNDEFINED;
+	}
+
+	Bool roomColorNearBlackOrWhite(UnsignedByte r, UnsignedByte g, UnsignedByte b, UnsignedByte a)
+	{
+		if (a < 128)
+			return TRUE;
+		const Int maxC = max((Int)r, max((Int)g, (Int)b));
+		const Int minC = min((Int)r, min((Int)g, (Int)b));
+		return maxC < 32 || minC > 224;
+	}
+
+	Bool roomColorDefaultBlue(Color color)
+	{
+		if (color == UIStyle::FRAME || color == UIStyle::EDGE || color == UIStyle::EDGE_LIT)
+			return TRUE;
+		if (!roomColorUsable(color))
+			return FALSE;
+		const Int r = (color >> 16) & 0xff;
+		const Int g = (color >> 8) & 0xff;
+		const Int b = color & 0xff;
+		return b > r + 40 && b > g + 20;
+	}
+
+	static const Int ROOM_TARGA_HEADER_SIZE = 18;
+	static const Int ROOM_TARGA_BYTES_PER_PIXEL = 4;
+	static const Int ROOM_TARGA_ALPHA_OFFSET = 3;
+	static const UnsignedByte ROOM_TARGA_TRUE_COLOR = 2;
+	static const UnsignedByte ROOM_TARGA_TRUE_COLOR_RLE = 10;
+	static const UnsignedByte ROOM_TARGA_BITS_PER_PIXEL = 32;
+	static const UnsignedByte ROOM_TARGA_TOP_ORIGIN = 0x20;
+	static const UnsignedByte ROOM_TARGA_RLE_REPEAT = 0x80;
+	static const UnsignedByte ROOM_TARGA_RLE_COUNT = 0x7f;
+
+	Color roomSampleTargaAccent(const UnsignedByte *data, Int length, Int subLeft, Int subTop,
+		Int subWidth, Int subHeight)
+	{
+		if (data == NULL || length < ROOM_TARGA_HEADER_SIZE || subWidth <= 0 || subHeight <= 0)
+			return 0;
+		const UnsignedByte imageType = data[2];
+		const Int texW = data[12] | (data[13] << 8);
+		const Int texH = data[14] | (data[15] << 8);
+		if (data[1] != 0 || (imageType != ROOM_TARGA_TRUE_COLOR && imageType != ROOM_TARGA_TRUE_COLOR_RLE))
+			return 0;
+		if (data[16] != ROOM_TARGA_BITS_PER_PIXEL || texW <= 0 || texH <= 0)
+			return 0;
+		if (subLeft < 0 || subTop < 0 || subLeft + subWidth > texW || subTop + subHeight > texH)
+			return 0;
+		const Bool topOrigin = (data[17] & ROOM_TARGA_TOP_ORIGIN) != 0;
+
+		Int sumR = 0;
+		Int sumG = 0;
+		Int sumB = 0;
+		Int sumWeight = 0;
+		Int cursor = ROOM_TARGA_HEADER_SIZE + data[0];
+		const Int pixelCount = texW * texH;
+		Int pixel = 0;
+		UnsignedByte px[4] = { 0, 0, 0, 0 };
+		while (pixel < pixelCount)
+		{
+			Int run = 1;
+			Bool repeated = FALSE;
+			if (imageType == ROOM_TARGA_TRUE_COLOR_RLE)
+			{
+				if (cursor >= length)
+					return 0;
+				const UnsignedByte packet = data[cursor++];
+				repeated = (packet & ROOM_TARGA_RLE_REPEAT) != 0;
+				run = (packet & ROOM_TARGA_RLE_COUNT) + 1;
+			}
+			for (Int i = 0; i < run && pixel < pixelCount; i++, pixel++)
+			{
+				if (repeated == FALSE || i == 0)
+				{
+					if (cursor + ROOM_TARGA_BYTES_PER_PIXEL > length)
+						return 0;
+					px[0] = data[cursor];
+					px[1] = data[cursor + 1];
+					px[2] = data[cursor + 2];
+					px[3] = data[cursor + ROOM_TARGA_ALPHA_OFFSET];
+					cursor += ROOM_TARGA_BYTES_PER_PIXEL;
+				}
+				const Int x = pixel % texW;
+				const Int fileRow = pixel / texW;
+				const Int y = topOrigin ? fileRow : texH - 1 - fileRow;
+				if (x >= subLeft && x < subLeft + subWidth && y >= subTop && y < subTop + subHeight)
+				{
+					const UnsignedByte b = px[0];
+					const UnsignedByte g = px[1];
+					const UnsignedByte r = px[2];
+					const UnsignedByte a = px[3];
+					if (!roomColorNearBlackOrWhite(r, g, b, a))
+					{
+						const Color sample = GameMakeColor(r, g, b, 255);
+						if (!roomColorDefaultBlue(sample))
+						{
+							const Int chroma = max((Int)r, max((Int)g, (Int)b)) - min((Int)r, min((Int)g, (Int)b));
+							Int weight = chroma + 1;
+							if (r > g + 8 && r > b + 8)
+								weight += 24;
+							sumR += r * weight;
+							sumG += g * weight;
+							sumB += b * weight;
+							sumWeight += weight;
+						}
+					}
+				}
+			}
+		}
+		if (sumWeight <= 0)
+			return 0;
+		return GameMakeColor(
+			(UnsignedByte)(sumR / sumWeight),
+			(UnsignedByte)(sumG / sumWeight),
+			(UnsignedByte)(sumB / sumWeight),
+			255);
+	}
+
+	Color roomSampleImageChrome(const Image *image)
+	{
+		if (image == NULL)
+			return 0;
+		const ICoord2D *imageSize = image->getImageSize();
+		const Int subWidth = imageSize ? imageSize->x : image->getImageWidth();
+		const Int subHeight = imageSize ? imageSize->y : image->getImageHeight();
+		if (subWidth <= 0 || subHeight <= 0)
+			return 0;
+		AsciiString filename = image->getFilename();
+		if (filename.isEmpty() || TheFileSystem == NULL)
+			return 0;
+		AsciiString paths[2];
+		paths[0] = filename;
+		paths[1].format("Art\\Textures\\%s", filename.str());
+		const Region2D *uv = image->getUV();
+		for (Int attempt = 0; attempt < 2; ++attempt)
+		{
+			File *file = TheFileSystem->openFile(paths[attempt].str(), File::READ | File::BINARY);
+			if (file == NULL)
+				continue;
+			const Int length = file->size();
+			char *bytes = file->readEntireAndClose();
+			if (bytes == NULL || length < ROOM_TARGA_HEADER_SIZE)
+			{
+				delete [] bytes;
+				continue;
+			}
+			const Int texW = (UnsignedByte)bytes[12] | ((UnsignedByte)bytes[13] << 8);
+			const Int texH = (UnsignedByte)bytes[14] | ((UnsignedByte)bytes[15] << 8);
+			Int subLeft = 0;
+			Int subTop = 0;
+			Int sampleW = subWidth;
+			Int sampleH = subHeight;
+			if (uv != NULL && texW > 0 && texH > 0)
+			{
+				subLeft = max(0, REAL_TO_INT(uv->lo.x * texW));
+				subTop = max(0, REAL_TO_INT(uv->hi.y * texH));
+				const Int uvRight = min(texW, REAL_TO_INT(uv->hi.x * texW));
+				const Int uvBottom = min(texH, REAL_TO_INT(uv->lo.y * texH));
+				const Int uvW = uvRight - subLeft;
+				const Int uvH = uvBottom - subTop;
+				if (uvW > 0 && uvH > 0)
+				{
+					if (sampleW > uvW)
+						sampleW = uvW;
+					if (sampleH > uvH)
+						sampleH = uvH;
+				}
+			}
+			const Color sampled = roomSampleTargaAccent((const UnsignedByte *)bytes, length,
+				subLeft, subTop, sampleW, sampleH);
+			delete [] bytes;
+			if (roomColorUsable(sampled) && !roomColorDefaultBlue(sampled))
+				return sampled;
+		}
+		return 0;
+	}
+
+	void roomTrySampleImageChrome(GameWindow *gadget, Color *stroke, Color *edge)
+	{
+		if (gadget == NULL)
+			return;
+		for (Int i = 0; i < MAX_DRAW_DATA; ++i)
+		{
+			if (stroke != NULL
+				&& (!roomColorUsable(*stroke) || roomColorDefaultBlue(*stroke)))
+			{
+				const Image *images[] = {
+					gadget->winGetEnabledImage(i),
+					gadget->winGetHiliteImage(i),
+					gadget->winGetDisabledImage(i)
+				};
+				for (Int k = 0; k < (Int)ARRAY_SIZE(images); ++k)
+				{
+					const Color sampled = roomSampleImageChrome(images[k]);
+					if (roomColorUsable(sampled) && !roomColorDefaultBlue(sampled))
+					{
+						*stroke = sampled;
+						break;
+					}
+				}
+			}
+			if (edge != NULL
+				&& (!roomColorUsable(*edge) || roomColorDefaultBlue(*edge)))
+			{
+				const Image *images[] = {
+					gadget->winGetHiliteImage(i),
+					gadget->winGetEnabledImage(i),
+					gadget->winGetDisabledImage(i)
+				};
+				for (Int k = 0; k < (Int)ARRAY_SIZE(images); ++k)
+				{
+					const Color sampled = roomSampleImageChrome(images[k]);
+					if (roomColorUsable(sampled) && !roomColorDefaultBlue(sampled))
+					{
+						*edge = sampled;
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	Color roomBrightenEdge(Color color)
+	{
+		const Int r = (color >> 16) & 0xff;
+		const Int g = (color >> 8) & 0xff;
+		const Int b = color & 0xff;
+		const Int a = (color >> 24) & 0xff;
+		return GameMakeColor(
+			min(255, r + (255 - r) / 3),
+			min(255, g + (255 - g) / 3),
+			min(255, b + (255 - b) / 3),
+			a != 0 ? a : 255);
+	}
+
+	void roomTrySampleChrome(GameWindow *gadget, Color *stroke, Color *edge)
+	{
+		if (gadget == NULL || stroke == NULL || edge == NULL)
+			return;
+		for (Int i = 0; i < MAX_DRAW_DATA; ++i)
+		{
+			if (roomColorUsable(*stroke) && !roomColorDefaultBlue(*stroke)
+				&& roomColorUsable(*edge) && !roomColorDefaultBlue(*edge))
+				return;
+			const Color enabledBorder = gadget->winGetEnabledBorderColor(i);
+			if (roomColorUsable(enabledBorder) && !roomColorDefaultBlue(enabledBorder)
+				&& (!roomColorUsable(*stroke) || roomColorDefaultBlue(*stroke)))
+				*stroke = enabledBorder;
+			const Color enabledFill = gadget->winGetEnabledColor(i);
+			if (roomColorUsable(enabledFill) && !roomColorDefaultBlue(enabledFill)
+				&& (!roomColorUsable(*stroke) || roomColorDefaultBlue(*stroke)))
+				*stroke = enabledFill;
+			const Color hiliteBorder = gadget->winGetHiliteBorderColor(i);
+			if (roomColorUsable(hiliteBorder) && !roomColorDefaultBlue(hiliteBorder)
+				&& (!roomColorUsable(*edge) || roomColorDefaultBlue(*edge)))
+				*edge = hiliteBorder;
+			const Color hiliteFill = gadget->winGetHiliteColor(i);
+			if (roomColorUsable(hiliteFill) && !roomColorDefaultBlue(hiliteFill)
+				&& (!roomColorUsable(*edge) || roomColorDefaultBlue(*edge)))
+				*edge = hiliteFill;
+		}
 	}
 
 	/// words at board x (left, centre or right by align 0, 1, 2), centred on board y; their width on screen
@@ -2757,7 +3073,8 @@ namespace
 		window->winGetScreenPosition(&x, &y);
 		window->winGetSize(&w, &h);
 		TheDisplay->drawFillRect(x, y, w, h, GameMakeColor(0, 0, 0, 120));
-		TheDisplay->drawOpenRect(x, y, w, h, 1.0f, focused ? UIStyle::EDGE_LIT : UIStyle::FRAME);
+		if (!roomSkipDecorativeStrokes())
+			TheDisplay->drawOpenRect(x, y, w, h, 1.0f, focused ? theRoomEdge : theRoomStroke);
 		EntryData *e = (EntryData *)window->winGetUserData();
 		if (e == NULL || e->text == NULL)
 			return;
@@ -2793,7 +3110,8 @@ namespace
 		const Bool enabled = BitTest(window->winGetStatus(), WIN_STATUS_ENABLED);
 		const Bool hovered = enabled && BitTest(instData->getState(), WIN_STATE_HILITED);
 		TheDisplay->drawFillRect(x, y, w, h, GameMakeColor(0, 0, 0, 120));
-		TheDisplay->drawOpenRect(x, y, w, h, 1.0f, hovered ? UIStyle::EDGE_LIT : UIStyle::FRAME);
+		if (!roomSkipDecorativeStrokes())
+			TheDisplay->drawOpenRect(x, y, w, h, 1.0f, hovered ? theRoomEdge : theRoomStroke);
 		IRegion2D caret;
 		caret.lo.x = x + w - h;
 		caret.lo.y = y;
@@ -2851,6 +3169,8 @@ namespace
 
 	void drawRoomChevrons(Int x, Int middle, Bool up)
 	{
+		if (roomSkipDecorativeStrokes())
+			return;
 		const Int size = roomPx(8);
 		const Int cx = roomX(x), cy = roomY(middle);
 		const Real line = (Real)max(1, roomPx(2));
@@ -2859,8 +3179,8 @@ namespace
 			const Int left = cx + i * (size + roomPx(3));
 			const Int tip = up ? cy - size / 2 : cy + size / 2;
 			const Int base = up ? cy + size / 2 : cy - size / 2;
-			TheDisplay->drawLine(left, base, left + size / 2, tip, line, UIStyle::EDGE_LIT);
-			TheDisplay->drawLine(left + size / 2, tip, left + size, base, line, UIStyle::EDGE_LIT);
+			TheDisplay->drawLine(left, base, left + size / 2, tip, line, theRoomEdge);
+			TheDisplay->drawLine(left + size / 2, tip, left + size, base, line, theRoomEdge);
 		}
 	}
 
@@ -2893,7 +3213,8 @@ namespace
 		s->getSize(&w, &h);
 		s->draw(seatsX, roomY(middle) - h / 2, UIStyle::MUTED, GameMakeColor(0, 0, 0, 160));
 		const Int ruleX = seatsX + w + roomPx(16);
-		TheDisplay->drawFillRect(ruleX, roomY(middle), max(0, roomX(ROOM_CELLS_RIGHT) - ruleX), 1, UIStyle::withAlpha(UIStyle::FRAME, 110));
+		if (!roomSkipDecorativeStrokes())
+			TheDisplay->drawFillRect(ruleX, roomY(middle), max(0, roomX(ROOM_CELLS_RIGHT) - ruleX), 1, roomStroke(110));
 	}
 
 	/// a seat's row: its wash, the slot's number, the army's portrait, a network player's second line
@@ -2930,7 +3251,8 @@ namespace
 			UIStyle::coverImage(portrait, picture.lo.x, picture.lo.y, picture.hi.x - picture.lo.x, picture.hi.y - picture.lo.y);
 		else
 		{
-			TheDisplay->drawOpenRect(picture.lo.x, picture.lo.y, picture.hi.x - picture.lo.x, picture.hi.y - picture.lo.y, 1.0f, UIStyle::FRAME);
+			if (!roomSkipDecorativeStrokes())
+				TheDisplay->drawOpenRect(picture.lo.x, picture.lo.y, picture.hi.x - picture.lo.x, picture.hi.y - picture.lo.y, 1.0f, theRoomStroke);
 			roomDraw(key + 1, UnicodeString(u"?"), UIStyle::menuFont(UIStyle::MENU_TEXT_TITLE), 134, middle, UIStyle::INK, 1);
 		}
 		const Int stripe = max(2, roomPx(3));
@@ -2968,6 +3290,7 @@ namespace
 	{
 		if (!theRoomClassic || theRoomGame == NULL)
 			return;
+		const Bool skipStrokes = roomSkipDecorativeStrokes();
 		const IRegion2D panel = UIStyle::boardRect(UIStyle::MENU_PANEL_LEFT, UIStyle::MENU_PANEL_TOP, UIStyle::MENU_PANEL_RIGHT, UIStyle::MENU_PANEL_BOTTOM);
 		UIStyle::glass(panel, 168);
 		UIStyle::frameA(panel);
@@ -3058,12 +3381,13 @@ namespace
 		{
 			UIStyle::columnHeadAt(roomText(TEXT_HEADS + h, TheGameText->fetch(heads[h]), label), roomX(headX[h]), roomY(137), UIStyle::INK);
 		}
-		roomFill(ROOM_COLUMN_LEFT, 152, ROOM_RIGHT, 153, UIStyle::withAlpha(UIStyle::FRAME, 150));
+		if (!skipStrokes)
+			roomFill(ROOM_COLUMN_LEFT, 152, ROOM_RIGHT, 153, roomStroke(150));
 
 		// the seats as the plan lays them, the strips and the track
 		Int seatIndex = 0, headIndex = 0;
-		if (!theSeatsUnderPicker)
-			roomFill(ROOM_LEFT, 152, ROOM_CELLS_RIGHT, 153, UIStyle::withAlpha(UIStyle::FRAME, 150));
+		if (!theSeatsUnderPicker && !skipStrokes)
+			roomFill(ROOM_LEFT, 152, ROOM_CELLS_RIGHT, 153, roomStroke(150));
 		for (Int i = 0; i < (theSeatsUnderPicker ? 0 : theRoomPlan.itemCount); ++i)
 		{
 			const LobbyRoomItem &item = theRoomPlan.items[i];
@@ -3076,7 +3400,7 @@ namespace
 		if (theRoomPlan.above > 0 && !theSeatsUnderPicker)
 		{
 			drawRoomChevrons(ROOM_LEFT + 12, LOBBY_SEATS_TOP + 13, TRUE);
-			roomDraw(TEXT_STRIPS, roomCountText("GUI:RoomSeatsAbove", theRoomPlan.above), label, ROOM_LEFT + 44, LOBBY_SEATS_TOP + 13, UIStyle::EDGE_LIT);
+			roomDraw(TEXT_STRIPS, roomCountText("GUI:RoomSeatsAbove", theRoomPlan.above), label, ROOM_LEFT + 44, LOBBY_SEATS_TOP + 13, theRoomEdge);
 		}
 		if (theRoomPlan.below > 0 && !theSeatsUnderPicker)
 		{
@@ -3084,21 +3408,21 @@ namespace
 			for (Int step = 0; step < 7; ++step)
 				roomFill(ROOM_LEFT, LOBBY_SEATS_BOTTOM - 54 + 4 * step, ROOM_CELLS_RIGHT, LOBBY_SEATS_BOTTOM - 50 + 4 * step, GameMakeColor(0, 0, 0, 12 * step));
 			drawRoomChevrons(ROOM_LEFT + 12, LOBBY_SEATS_BOTTOM - 13, FALSE);
-			roomDraw(TEXT_STRIPS + 1, roomCountText("GUI:RoomSeatsBelow", theRoomPlan.below), label, ROOM_LEFT + 44, LOBBY_SEATS_BOTTOM - 13, UIStyle::EDGE_LIT);
+			roomDraw(TEXT_STRIPS + 1, roomCountText("GUI:RoomSeatsBelow", theRoomPlan.below), label, ROOM_LEFT + 44, LOBBY_SEATS_BOTTOM - 13, theRoomEdge);
 		}
-		if (theRoomPlan.maxScroll > 0 && theRoomPlan.orderCount > 0 && !theSeatsUnderPicker)
+		if (!skipStrokes && theRoomPlan.maxScroll > 0 && theRoomPlan.orderCount > 0 && !theSeatsUnderPicker)
 		{
 			const Int span = LOBBY_SEATS_BOTTOM - LOBBY_SEATS_TOP;
 			const Int shown = theRoomPlan.orderCount - theRoomPlan.above - theRoomPlan.below;
 			const Int thumbTop = LOBBY_SEATS_TOP + span * theRoomPlan.above / theRoomPlan.orderCount;
 			const Int thumbBottom = thumbTop + max(24, span * shown / theRoomPlan.orderCount);
-			roomFill(1286, LOBBY_SEATS_TOP, 1288, LOBBY_SEATS_BOTTOM, UIStyle::withAlpha(UIStyle::FRAME, 160));
-			roomFill(1282, thumbTop, 1292, thumbBottom, UIStyle::withAlpha(UIStyle::EDGE, 200));
+			roomFill(1286, LOBBY_SEATS_TOP, 1288, LOBBY_SEATS_BOTTOM, roomStroke(160));
+			roomFill(1282, thumbTop, 1292, thumbBottom, roomEdge(200));
 			const IRegion2D thumb = UIStyle::boardRect(1282, thumbTop, 1292, thumbBottom);
-			UIStyle::litLine(thumb.lo.x, thumb.lo.y, thumb.hi.x - thumb.lo.x, 1, UIStyle::EDGE_LIT);
-			UIStyle::litLine(thumb.lo.x, thumb.hi.y - 1, thumb.hi.x - thumb.lo.x, 1, UIStyle::EDGE_LIT);
-			roomFill(1284, (thumbTop + thumbBottom) / 2 - 3, 1290, (thumbTop + thumbBottom) / 2 - 2, UIStyle::EDGE_LIT);
-			roomFill(1284, (thumbTop + thumbBottom) / 2 + 2, 1290, (thumbTop + thumbBottom) / 2 + 3, UIStyle::EDGE_LIT);
+			UIStyle::litLine(thumb.lo.x, thumb.lo.y, thumb.hi.x - thumb.lo.x, 1, theRoomEdge);
+			UIStyle::litLine(thumb.lo.x, thumb.hi.y - 1, thumb.hi.x - thumb.lo.x, 1, theRoomEdge);
+			roomFill(1284, (thumbTop + thumbBottom) / 2 - 3, 1290, (thumbTop + thumbBottom) / 2 - 2, theRoomEdge);
+			roomFill(1284, (thumbTop + thumbBottom) / 2 + 2, 1290, (thumbTop + thumbBottom) / 2 + 3, theRoomEdge);
 		}
 
 		// the map's facts under its name; a joiner reads who picks it
@@ -3127,11 +3451,13 @@ namespace
 		if (theRoomKind == ROOM_SKIRMISH)
 		{
 			UIStyle::columnHeadAt(roomText(TEXT_MAP + 2, TheGameText->fetch("GUI:RoomRules"), label), roomX(ROOM_COLUMN_LEFT + 2), roomY(517), UIStyle::INK);
-			roomFill(ROOM_COLUMN_LEFT, 532, ROOM_RIGHT, 533, UIStyle::withAlpha(UIStyle::FRAME, 150));
+			if (!skipStrokes)
+				roomFill(ROOM_COLUMN_LEFT, 532, ROOM_RIGHT, 533, roomStroke(150));
 		}
 
 		// the foot: its rule, then the record (skirmish) or who is ready (network) beside the keys
-		roomFill(ROOM_LEFT, 962, ROOM_RIGHT, 963, UIStyle::withAlpha(UIStyle::FRAME, 110));
+		if (!skipStrokes)
+			roomFill(ROOM_LEFT, 962, ROOM_RIGHT, 963, roomStroke(110));
 		GameFont *figure = UIStyle::menuFont(UIStyle::MENU_TEXT_ROW_FIGURE);
 		if (theRoomKind == ROOM_SKIRMISH)
 		{
@@ -3346,12 +3672,182 @@ namespace
 		return TheWindowManager->winGetWindowFromId(theRoomParent, NAMEKEY(full));
 	}
 
+	void styleRoomRulesPage(const char *layoutFilename)
+	{
+		// the rules: every combo and check box on the page, its labels in body type
+		if (GameWindow *page = roomWindow(layoutFilename, "PageLobbySettings"))
+			for (GameWindow *child = page->winGetChild(); child; child = child->winGetNext())
+			{
+				if (BitTest(child->winGetStyle(), GWS_COMBO_BOX))
+					styleRoomCombo(child, UIStyle::MENU_TEXT_BODY);
+				else if (BitTest(child->winGetStyle(), GWS_CHECK_BOX))
+					UIStyle::setMenuCheckBox(child);
+				else if (BitTest(child->winGetStyle(), GWS_STATIC_TEXT))
+					roomFont(child, UIStyle::MENU_TEXT_BODY);
+			}
+	}
+
+	void copyDrawData(GameWindow *target, GameWindow *source)
+	{
+		if (target == NULL || source == NULL)
+			return;
+		for (Int i = 0; i < MAX_DRAW_DATA; ++i)
+		{
+			target->winSetEnabledImage(i, source->winGetEnabledImage(i));
+			target->winSetEnabledColor(i, source->winGetEnabledColor(i));
+			target->winSetEnabledBorderColor(i, source->winGetEnabledBorderColor(i));
+			target->winSetDisabledImage(i, source->winGetDisabledImage(i));
+			target->winSetDisabledColor(i, source->winGetDisabledColor(i));
+			target->winSetDisabledBorderColor(i, source->winGetDisabledBorderColor(i));
+			target->winSetHiliteImage(i, source->winGetHiliteImage(i));
+			target->winSetHiliteColor(i, source->winGetHiliteColor(i));
+			target->winSetHiliteBorderColor(i, source->winGetHiliteBorderColor(i));
+		}
+	}
+
+	GameWindow *layoutWindow(GameWindow *parent, const char *layoutFilename, const char *name)
+	{
+		if (parent == NULL || layoutFilename == NULL || name == NULL)
+			return NULL;
+		AsciiString full;
+		full.format("%s:%s", layoutFilename, name);
+		return TheWindowManager->winGetWindowFromId(parent, NAMEKEY(full));
+	}
+
+	GameWindow *firstSeatCombo(GameWindow *parent, const char *layoutFilename, const char *prefix)
+	{
+		for (Int row = 0; row < MAX_SLOTS; ++row)
+		{
+			AsciiString name;
+			name.format("%s%d", prefix, row);
+			if (GameWindow *combo = layoutWindow(parent, layoutFilename, name.str()))
+				return combo;
+		}
+		return NULL;
+	}
+
+	void copyComboWithParts(GameWindow *target, GameWindow *source)
+	{
+		copyDrawData(target, source);
+		copyDrawData(GadgetComboBoxGetEditBox(target), GadgetComboBoxGetEditBox(source));
+		copyDrawData(GadgetComboBoxGetListBox(target), GadgetComboBoxGetListBox(source));
+		copyDrawData(GadgetComboBoxGetDropDownButton(target), GadgetComboBoxGetDropDownButton(source));
+	}
+
+	void styleRoomModTheme(const char *layoutFilename)
+	{
+		FileSystem::setAllowModMenuDonor(TRUE);
+		GameWindow *donor = TheWindowManager->winCreateFromScript(AsciiString("Menus/SkirmishGameOptionsMenu.wnd"));
+		FileSystem::setAllowModMenuDonor(FALSE);
+		if (donor == NULL)
+			return;
+		donor->winHide(TRUE);
+
+		const char *donorLayout = "SkirmishGameOptionsMenu.wnd";
+		GameWindow *donorColor = firstSeatCombo(donor, donorLayout, "ComboBoxColor");
+		GameWindow *donorTemplate = firstSeatCombo(donor, donorLayout, "ComboBoxPlayerTemplate");
+		GameWindow *donorStart = layoutWindow(donor, donorLayout, "ButtonStart");
+		GameWindow *donorBack = layoutWindow(donor, donorLayout, "ButtonBack");
+		if (donorTemplate == NULL)
+			donorTemplate = donorColor;
+		Color sampleStroke = theRoomStroke;
+		Color sampleEdge = theRoomEdge;
+		roomTrySampleChrome(donorStart, &sampleStroke, &sampleEdge);
+		roomTrySampleChrome(donorBack, &sampleStroke, &sampleEdge);
+		roomTrySampleChrome(donorTemplate, &sampleStroke, &sampleEdge);
+		roomTrySampleChrome(donorColor, &sampleStroke, &sampleEdge);
+		roomTrySampleImageChrome(donorStart, &sampleStroke, &sampleEdge);
+		roomTrySampleImageChrome(donorBack, &sampleStroke, &sampleEdge);
+		if (roomColorUsable(sampleStroke) && !roomColorDefaultBlue(sampleStroke))
+			theRoomStroke = sampleStroke;
+		if (roomColorUsable(sampleEdge) && !roomColorDefaultBlue(sampleEdge))
+			theRoomEdge = sampleEdge;
+		const Bool chromeStrokeOk = roomColorUsable(theRoomStroke) && !roomColorDefaultBlue(theRoomStroke);
+		if (chromeStrokeOk)
+		{
+			Color edgeLit = theRoomEdge;
+			if (donorStart)
+			{
+				for (Int i = 0; i < MAX_DRAW_DATA; ++i)
+				{
+					const Color lit = donorStart->winGetHiliteColor(i);
+					if (roomColorUsable(lit) && !roomColorDefaultBlue(lit))
+					{
+						edgeLit = lit;
+						break;
+					}
+				}
+			}
+			if (!roomColorUsable(edgeLit) || roomColorDefaultBlue(edgeLit) || edgeLit == theRoomEdge)
+				edgeLit = roomBrightenEdge(theRoomEdge);
+			if (roomColorDefaultBlue(edgeLit))
+				edgeLit = roomBrightenEdge(theRoomStroke);
+			UIStyle::setFrameChrome(theRoomStroke, theRoomEdge, edgeLit);
+		}
+		else
+			UIStyle::clearFrameChrome();
+
+		for (Int row = 0; row < theRoomRowCount; ++row)
+		{
+			RoomRow &w = theRoomRows[row];
+			if (donorTemplate)
+			{
+				if (w.player && BitTest(w.player->winGetStyle(), GWS_COMBO_BOX))
+					copyComboWithParts(w.player, donorTemplate);
+				copyComboWithParts(w.persona, donorTemplate);
+				copyComboWithParts(w.army, donorTemplate);
+			}
+			if (donorColor)
+			{
+				copyComboWithParts(w.colour, donorColor);
+				copyComboWithParts(w.team, donorColor);
+				copyComboWithParts(w.handicap, donorColor);
+			}
+		}
+
+		static const char *const copied[] = {
+			"StartingCashLabel", "ComboBoxStartingCash",
+			"LabelSuperweapons", "ComboBoxSuperweapons",
+			"LabelIncomeSharing", "ComboBoxIncomeSharing",
+			"LabelTechRespawn", "ComboBoxTechRespawn",
+			"LabelSupplyPileLimit", "ComboBoxSupplyPileLimit",
+			"LabelGameSpeed", "ComboBoxGameSpeed",
+			"CheckBoxUnitLimit", "CheckBoxDayNight",
+			"ButtonStart", "ButtonBack"
+		};
+		GameWindow *rulesComboDonor = donorTemplate != NULL ? donorTemplate : donorColor;
+		for (Int i = 0; i < (Int)ARRAY_SIZE(copied); ++i)
+		{
+			GameWindow *live = roomWindow(layoutFilename, copied[i]);
+			GameWindow *src = layoutWindow(donor, donorLayout, copied[i]);
+			if (live == NULL)
+				continue;
+			if (strncmp(copied[i], "ComboBox", 8) == 0)
+			{
+				if (rulesComboDonor)
+					copyComboWithParts(live, rulesComboDonor);
+			}
+			else if (strncmp(copied[i], "CheckBox", 8) == 0)
+				UIStyle::setMenuCheckBox(live);
+			else if (strncmp(copied[i], "Label", 5) == 0)
+			{
+				if (src)
+					copyDrawData(live, src);
+			}
+			else if (src)
+				copyDrawData(live, src);
+		}
+
+		TheWindowManager->winDestroy(donor);
+	}
+
 	void initRoomLook(GameWindow *parent, const char *layoutFilename)
 	{
 		theRoomParent = parent;
 		theSeatsUnderPicker = FALSE;
 		theRoomKind = strcmp(layoutFilename, "SkirmishGameOptionsMenu.wnd") == 0 ? ROOM_SKIRMISH
 			: strcmp(layoutFilename, "LanGameOptionsMenu.wnd") == 0 ? ROOM_LAN : ROOM_ONLINE;
+		const Bool modLayout = TheGlobalData != NULL && TheGlobalData->modReplacesRetail();
 		static const char *const containers[] = { "SubParent", "GadgetParent", "FadeParent" };
 		theRoomContainer = roomWindow(layoutFilename, containers[theRoomKind - ROOM_SKIRMISH]);
 		theRoomTitle = roomWindow(layoutFilename, theRoomKind == ROOM_ONLINE ? "StaticTextGameName" : "StaticTextTitle");
@@ -3375,6 +3871,8 @@ namespace
 		theRoomPlan.orderCount = 0;
 		theRoomPlan.maxScroll = 0;
 		theRoomPlan.above = theRoomPlan.below = 0;
+		theRoomStroke = UIStyle::FRAME;
+		theRoomEdge = UIStyle::EDGE;
 		for (Int i = 0; i < MAX_SLOTS; ++i)
 			theRoomSortTeam[i] = ROOM_SORT_UNSET;
 
@@ -3394,15 +3892,18 @@ namespace
 			w.team = findSeatWindow(parent, layoutFilename, "ComboBoxTeam", row);
 			w.handicap = findSeatWindow(parent, layoutFilename, "ComboBoxHandicap", row);
 			w.ping = findSeatWindow(parent, layoutFilename, "GenericPing", row);
-			GameWindow *combos[] = { w.persona, w.army, w.colour, w.team, w.handicap };
-			for (Int c = 0; c < (Int)ARRAY_SIZE(combos); ++c)
-				styleRoomCombo(combos[c], combos[c] == w.persona ? UIStyle::MENU_TEXT_HINT : UIStyle::MENU_TEXT_BODY);
-			if (w.player && BitTest(w.player->winGetStyle(), GWS_COMBO_BOX))
-				styleRoomCombo(w.player, UIStyle::MENU_TEXT_ROW_FIGURE);
-			else if (w.player)
+			if (!modLayout)
 			{
-				w.player->winSetDrawFunc(drawRoomNameEntry);
-				roomFont(w.player, UIStyle::MENU_TEXT_ROW_FIGURE);
+				GameWindow *combos[] = { w.persona, w.army, w.colour, w.team, w.handicap };
+				for (Int c = 0; c < (Int)ARRAY_SIZE(combos); ++c)
+					styleRoomCombo(combos[c], combos[c] == w.persona ? UIStyle::MENU_TEXT_HINT : UIStyle::MENU_TEXT_BODY);
+				if (w.player && BitTest(w.player->winGetStyle(), GWS_COMBO_BOX))
+					styleRoomCombo(w.player, UIStyle::MENU_TEXT_ROW_FIGURE);
+				else if (w.player)
+				{
+					w.player->winSetDrawFunc(drawRoomNameEntry);
+					roomFont(w.player, UIStyle::MENU_TEXT_ROW_FIGURE);
+				}
 			}
 			// a seat's list opens over the seats around it, as far as the seat column goes
 			GameWindow *lists[] = { w.player, w.persona, w.army, w.colour, w.team, w.handicap };
@@ -3415,25 +3916,21 @@ namespace
 		if (theRoomTitle && !theRoomTitle->winIsHidden())
 			theRoomTitle->winHide(TRUE);
 
-		// the rules: every combo and check box on the page, its labels in body type
-		if (GameWindow *page = roomWindow(layoutFilename, "PageLobbySettings"))
-			for (GameWindow *child = page->winGetChild(); child; child = child->winGetNext())
-			{
-				if (BitTest(child->winGetStyle(), GWS_COMBO_BOX))
-					styleRoomCombo(child, UIStyle::MENU_TEXT_BODY);
-				else if (BitTest(child->winGetStyle(), GWS_CHECK_BOX))
-					UIStyle::setMenuCheckBox(child);
-				else if (BitTest(child->winGetStyle(), GWS_STATIC_TEXT))
-					roomFont(child, UIStyle::MENU_TEXT_BODY);
-			}
+		if (modLayout)
+			styleRoomModTheme(layoutFilename);
+		else
+			styleRoomRulesPage(layoutFilename);
 		roomFont(theRoomMapName, UIStyle::MENU_TEXT_ROW_FIGURE);
 
 		// the keys: Play / Start the one lit, the rest outlined; the presets key is the header's field
 		static const char *const keys[] = { "ButtonBack", "ButtonRecord", "ButtonCommunicator", "ButtonSelectMap", "ButtonEmote",
 			"ButtonRecordClose", "ButtonPresetsClose", "ButtonPresetLoad", "ButtonPresetSave", "ButtonPresetClear" };
-		for (Int k = 0; k < (Int)ARRAY_SIZE(keys); ++k)
-			UIStyle::setMenuKey(roomWindow(layoutFilename, keys[k]), FALSE);
-		UIStyle::setMenuKey(roomWindow(layoutFilename, "ButtonStart"), TRUE);
+		if (!modLayout)
+		{
+			for (Int k = 0; k < (Int)ARRAY_SIZE(keys); ++k)
+				UIStyle::setMenuKey(roomWindow(layoutFilename, keys[k]), FALSE);
+			UIStyle::setMenuKey(roomWindow(layoutFilename, "ButtonStart"), TRUE);
+		}
 		if (theRoomPresets)
 			theRoomPresets->winSetDrawFunc(drawRoomPresetField);
 		static const char *const boxes[] = { "RecordPopover", "PresetPopover" };
@@ -3462,10 +3959,16 @@ namespace
 			roomPlace(tab, tabLeft, 506, tabLeft + width, 536);
 			tabLeft += width + 8;
 		}
+		if (modLayout && theRoomKind == ROOM_SKIRMISH)
+		{
+			if (GameWindow *page = roomWindow(layoutFilename, "PageLobbySettings"))
+				LayoutLobbyRulesTwoColumn(page, layoutFilename);
+		}
 	}
 
 	void shutdownRoomLook(void)
 	{
+		UIStyle::clearFrameChrome();
 		for (Int i = 0; i < TEXT_COUNT; ++i)
 		{
 			if (theRoomTexts[i])
@@ -3598,6 +4101,181 @@ void InitLobbySeatVisuals(GameWindow *parent, const char *layoutFilename)
 	}
 	theSeatsShowReady = strcmp(layoutFilename, "SkirmishGameOptionsMenu.wnd") != 0;
 	FactionPickerAttach(parent, layoutFilename);
+}
+
+void LayoutLobbyRulesTwoColumn(GameWindow *page, const char *layoutFilename)
+{
+	if (page == NULL || layoutFilename == NULL)
+		return;
+
+	Int width = 0, height = 0;
+	page->winGetSize(&width, &height);
+	if (width <= 0 || height <= 0)
+		return;
+
+	const auto findPageChild = [page, layoutFilename](const char *name) -> GameWindow *
+	{
+		AsciiString full;
+		full.format("%s:%s", layoutFilename, name);
+		return TheWindowManager->winGetWindowFromId(page, NAMEKEY(full));
+	};
+
+	const Int gap = max(4, width / 40);
+	const Int colW = (width - gap) / 2;
+	const Int colX[2] = { 0, colW + gap };
+	const Int rowH = height / 4;
+	const Bool modRules = TheGlobalData != NULL && TheGlobalData->modReplacesRetail();
+	const Int ctlH = modRules ? max(14, rowH * 2 / 5) : max(16, rowH - max(2, rowH / 6));
+	const Int labelW = modRules ? colW / 2 : colW * 2 / 3;
+	const Int rulesFontPx = modRules ? UIStyle::MENU_TEXT_HINT : UIStyle::MENU_TEXT_BODY;
+	const auto rowTop = [rowH, ctlH](Int row) -> Int { return row * rowH + (rowH - ctlH) / 2; };
+
+	struct LabelComboRow { const char *label; const char *combo; Int column; Int row; };
+	static const LabelComboRow labelCombos[] = {
+		{ "StartingCashLabel", "ComboBoxStartingCash", 0, 0 },
+		{ "LabelSuperweapons", "ComboBoxSuperweapons", 0, 1 },
+		{ "LabelIncomeSharing", "ComboBoxIncomeSharing", 0, 2 },
+		{ "LabelTechRespawn", "ComboBoxTechRespawn", 0, 3 },
+		{ "LabelGameSpeed", "ComboBoxGameSpeed", 1, 0 },
+		{ "LabelSupplyPileLimit", "ComboBoxSupplyPileLimit", 1, 3 }
+	};
+	for (Int i = 0; i < (Int)ARRAY_SIZE(labelCombos); ++i)
+	{
+		const LabelComboRow &entry = labelCombos[i];
+		const Int topY = rowTop(entry.row);
+		const Int col = colX[entry.column];
+		if (GameWindow *label = findPageChild(entry.label))
+		{
+			label->winSetPosition(col, topY);
+			label->winSetSize(labelW, ctlH);
+			if (modRules)
+				roomFont(label, rulesFontPx);
+		}
+		if (GameWindow *combo = findPageChild(entry.combo))
+		{
+			combo->winSetPosition(col + labelW, topY);
+			roomSizeCombo(combo, colW - labelW, ctlH);
+			if (modRules)
+				roomFont(combo, rulesFontPx);
+		}
+	}
+	static const char *const checks[] = { "CheckBoxUnitLimit", "CheckBoxDayNight" };
+	const Int checkExtra = modRules
+		? UIStyle::pxOn((Real)120, TheDisplay->getWidth(), TheDisplay->getHeight()) : 0;
+	for (Int i = 0; i < (Int)ARRAY_SIZE(checks); ++i)
+	{
+		if (GameWindow *check = findPageChild(checks[i]))
+		{
+			const Int checkW = modRules ? min(colW, ctlH + checkExtra) : colW;
+			check->winSetPosition(colX[1], rowTop(i + 1));
+			check->winSetSize(checkW, ctlH);
+			if (modRules)
+			{
+				UIStyle::setMenuCheckBox(check);
+				roomFont(check, rulesFontPx);
+			}
+		}
+	}
+}
+
+Bool AttachLobbyRulesPanel(GameWindow *parent, const char *layoutFilename)
+{
+	if (parent == NULL || layoutFilename == NULL || TheGlobalData == NULL || !TheGlobalData->modReplacesRetail()
+		|| strcmp(layoutFilename, "SkirmishGameOptionsMenu.wnd") != 0)
+		return FALSE;
+
+	const auto findHost = [parent, layoutFilename](const char *name) -> GameWindow *
+	{
+		AsciiString full;
+		full.format("%s:%s", layoutFilename, name);
+		return TheWindowManager->winGetWindowFromId(parent, NAMEKEY(full));
+	};
+
+	GameWindow *pageLobbySettings = findHost("PageLobbySettings");
+	GameWindow *listboxInfo = findHost("ListboxInfo");
+	GameWindow *comboBoxStartingCash = findHost("ComboBoxStartingCash");
+	if (pageLobbySettings != NULL || listboxInfo == NULL || comboBoxStartingCash == NULL)
+		return FALSE;
+
+	GameWindow *panel = TheWindowManager->winCreateFromScript(AsciiString("Menus/LobbyRulesPanel.wnd"));
+	if (panel == NULL)
+		return FALSE;
+
+	static const char *const unionNames[] = {
+		"ListboxInfo",
+		"StaticTextBestStreak",
+		"StaticTextBestStreakValue",
+		"StaticTextStreak",
+		"StaticTextStreakValue",
+		"StaticTextWins",
+		"StaticTextWinsValue",
+		"StaticTextLosses",
+		"StaticTextLossesValue"
+	};
+
+	Int left = 0, top = 0, right = 0, bottom = 0;
+	Bool haveRect = FALSE;
+	for (Int i = 0; i < (Int)ARRAY_SIZE(unionNames); ++i)
+	{
+		GameWindow *window = findHost(unionNames[i]);
+		if (window == NULL)
+			continue;
+		Int x, y, width, height;
+		window->winGetScreenPosition(&x, &y);
+		window->winGetSize(&width, &height);
+		const Int r = x + width, b = y + height;
+		if (!haveRect)
+		{
+			left = x;
+			top = y;
+			right = r;
+			bottom = b;
+			haveRect = TRUE;
+		}
+		else
+		{
+			left = min(left, x);
+			top = min(top, y);
+			right = max(right, r);
+			bottom = max(bottom, b);
+		}
+	}
+	if (!haveRect)
+		return FALSE;
+
+	for (Int i = 0; i < (Int)ARRAY_SIZE(unionNames); ++i)
+	{
+		if (GameWindow *window = findHost(unionNames[i]))
+			window->winHide(TRUE);
+	}
+	static const char *const extraHideNames[] = {
+		"SliderGameSpeed",
+		"StaticTextGameSpeed",
+		"StaticTextBattleHonors1",
+		"CheckboxLimitSuperweapons"
+	};
+	for (Int i = 0; i < (Int)ARRAY_SIZE(extraHideNames); ++i)
+	{
+		if (GameWindow *window = findHost(extraHideNames[i]))
+			window->winHide(TRUE);
+	}
+
+	GameWindow *host = comboBoxStartingCash->winGetParent();
+	if (host == NULL)
+		host = parent;
+	panel->winSetParent(host);
+	panel->winSetSystemFunc(PassMessagesToParentSystem);
+	Int hostX = 0, hostY = 0;
+	host->winGetScreenPosition(&hostX, &hostY);
+	const Int width = right - left;
+	const Int height = bottom - top;
+	panel->winSetPosition(left - hostX, top - hostY);
+	panel->winSetSize(width, height);
+	panel->winHide(FALSE);
+
+	LayoutLobbyRulesTwoColumn(panel, layoutFilename);
+
+	return TRUE;
 }
 
 // A rules row is 38 pixels at 1080 and a list row 23, so four entries used to end halfway down the

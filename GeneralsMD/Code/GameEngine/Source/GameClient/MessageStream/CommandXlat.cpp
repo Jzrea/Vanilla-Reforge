@@ -57,7 +57,6 @@
 #include "Common/GameLOD.h"
 
 #include "GameClient/InGameUI.h"
-#include "GameClient/AirliftPanel.h"
 #include "GameClient/CommandXlat.h"
 #include "GameClient/DebugDisplay.h"
 #include "GameClient/Drawable.h"
@@ -65,7 +64,6 @@
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GameText.h"
 #include "GameClient/ParticleSys.h"
-#include "GameClient/RadarContactMarks.h"
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/KeyDefs.h"
 #include "GameClient/ObserverCamera.h"
@@ -1285,15 +1283,6 @@ GameMessage::Type CommandTranslator::issueSpecialPowerCommand( const CommandButt
 		//LOCATION BASED SPECIAL
 		msgType = GameMessage::MSG_DO_SPECIAL_POWER_AT_LOCATION;
 
-		// an airlift power fires with a load: the click opens its panel at the spot, and the panel's OK
-		// sends the order (AirliftPanel.cpp)
-		Object *sourceObj = sourceDraw ? sourceDraw->getObject() : NULL;
-		if( commandType == DO_COMMAND && sourceObj && OCLSpecialPower::findAirlift( sourceObj, command->getSpecialPowerTemplate() ) )
-		{
-			AirliftPanel_open( sourceObj, command->getSpecialPowerTemplate(), pos );
-			return msgType;
-		}
-
 		if( commandType == DO_COMMAND )
 		{
 			GameMessage *msg;
@@ -1696,35 +1685,6 @@ void CommandTranslator::finishFormationDrag( const ICoord2D& lift )
 }
 
 //-------------------------------------------------------------------------------------------------
-/** The radar contact whose ring a click at pos lands on, or NULL.  The contact is hidden in the fog,
-	* so whether it can be attacked is decided from the selection alone: anything selected that can
-	* shoot at all gets the same attack on every ring.  Asking about the contact itself - in range, air
-	* or ground, hijackable - would tell the player what they cannot see.  A unit that cannot hit it
-	* takes the order and holds its fire, as in retail. */
-//-------------------------------------------------------------------------------------------------
-static Object *pickRadarContact( const Coord3D *pos )
-{
-	if( TheInGameUI->getGUICommand() || TheInGameUI->isInForceMoveToMode() || TheInGameUI->isLineOrderArmed()
-			|| !TheInGameUI->areSelectedObjectsControllable() )
-		return NULL;
-
-	const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
-	for( DrawableListCIt it = selected->begin(); it != selected->end(); ++it )
-	{
-		const Object *obj = (*it)->getObject();
-		// a dozer's only weapon clears mines, and a contact is never one
-		if( obj->isKindOf( KINDOF_DOZER ) || !obj->isAbleToAttack() )
-			continue;
-		for( Int i = 0; i < WEAPONSLOT_COUNT; i++ )
-		{
-			if( obj->getWeaponInWeaponSlotCommandSourceMask( (WeaponSlotType)i ) )
-				return TheGameLogic->findObjectByID( RadarContactMarks_pick( *pos ) );
-		}
-	}
-	return NULL;
-}
-
-//-------------------------------------------------------------------------------------------------
 GameMessage::Type CommandTranslator::evaluateForceAttack(Drawable *draw, const Coord3D *pos, CommandEvaluateType type )
 {
 	// evaluateForceAttack is used to determine whether or not we can force attack the 
@@ -1738,18 +1698,6 @@ GameMessage::Type CommandTranslator::evaluateForceAttack(Drawable *draw, const C
 
 	const DrawableList *allSelected = TheInGameUI->getAllSelectedDrawables();
 
-	// the attack key over a radar contact's ring fires on the contact, decided as a plain click on it is
-	Bool ringPick = FALSE;
-	if( !draw )
-	{
-		Object *contact = pickRadarContact( pos );
-		if( contact )
-		{
-			draw = contact->getDrawable();
-			ringPick = TRUE;
-		}
-	}
-
 	if( draw )
 	{
 		Object *obj = draw ? draw->getObject() : NULL;
@@ -1758,7 +1706,7 @@ GameMessage::Type CommandTranslator::evaluateForceAttack(Drawable *draw, const C
 			return retVal;
 		}
 
-		CanAttackResult result = ringPick ? ATTACKRESULT_POSSIBLE : canAnyForceAttack( allSelected, obj, pos );
+		CanAttackResult result = canAnyForceAttack( allSelected, obj, pos );
 
 		if( result == ATTACKRESULT_POSSIBLE || result == ATTACKRESULT_POSSIBLE_AFTER_MOVING )
 		{
@@ -1870,24 +1818,6 @@ GameMessage::Type CommandTranslator::evaluateContextCommand( Drawable *draw,
 		drawableInWay = draw;
 	}
 
-	// A plain click on a radar contact's ring is an attack on the unit the radar painted, hidden in the
-	// fog as it is.  It skips every branch below, since each of them reads the target; the hint carries
-	// no id and the cursor reads the drawable under the mouse, never this one.
-	if( obj == NULL )
-	{
-		Object *contact = pickRadarContact( pos );
-		if( contact )
-		{
-			if( type == DO_HINT )
-			{
-				TheMessageStream->appendMessage( GameMessage::MSG_DO_ATTACK_OBJECT_HINT );
-				return GameMessage::MSG_DO_ATTACK_OBJECT_HINT;
-			}
-			if( TheInGameUI->isInWaypointMode() && type == DO_COMMAND )
-				TheInGameUI->markNextOrderQueued( ORDER_QUEUE_APPEND );
-			return issueAttackCommand( contact->getDrawable(), type );
-		}
-	}
 
 	GameMessage::Type msgType = GameMessage::MSG_INVALID;
 

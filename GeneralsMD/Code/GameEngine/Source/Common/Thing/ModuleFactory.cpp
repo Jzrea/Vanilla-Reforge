@@ -85,8 +85,6 @@
 #include "GameLogic/Module/FlightDeckBehavior.h"
 #include "GameLogic/Module/PoisonedBehavior.h"
 #include "GameLogic/Module/RebuildHoleBehavior.h"
-#include "GameLogic/Module/RadarCoverageBehavior.h"
-#include "GameLogic/Module/MarkAndRainBehavior.h"
 #include "GameLogic/Module/SupplyWarehouseCripplingBehavior.h"
 #include "GameLogic/Module/TechBuildingBehavior.h"
 #include "GameLogic/Module/MinefieldBehavior.h"
@@ -268,8 +266,6 @@
 
 // special power modules
 #include "GameLogic/Module/CashHackSpecialPower.h"
-#include "GameLogic/Module/SwarmStrikeSpecialPower.h"
-#include "GameLogic/Module/RadarJamSpecialPower.h"
 #include "GameLogic/Module/DefectorSpecialPower.h"
 #ifdef ALLOW_DEMORALIZE
 #include "GameLogic/Module/DemoralizeSpecialPower.h"
@@ -374,8 +370,6 @@ void ModuleFactory::init( void )
 	addModule( FlightDeckBehavior );
 	addModule( PoisonedBehavior );
 	addModule( RebuildHoleBehavior );
-	addModule( RadarCoverageBehavior );
-	addModule( MarkAndRainBehavior );
 	addModule( SupplyWarehouseCripplingBehavior );
 	addModule( TechBuildingBehavior );
 	addModule( MinefieldBehavior );
@@ -557,8 +551,6 @@ void ModuleFactory::init( void )
 
 	// special power modules
 	addModule( CashHackSpecialPower );
-	addModule( SwarmStrikeSpecialPower );
-	addModule( RadarJamSpecialPower );
 	addModule( DefectorSpecialPower );
 #ifdef ALLOW_DEMORALIZE
 	addModule( DemoralizeSpecialPower );

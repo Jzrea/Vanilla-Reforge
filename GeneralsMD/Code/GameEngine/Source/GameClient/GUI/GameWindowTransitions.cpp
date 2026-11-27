@@ -60,6 +60,7 @@
 // USER INCLUDES //////////////////////////////////////////////////////////////
 //-----------------------------------------------------------------------------
 #include "GameLogic/GameLogic.h"
+#include "Common/GlobalData.h"
 #include "GameClient/GameWindowTransitions.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
@@ -471,8 +472,9 @@ void GameWindowTransitionsHandler::load(void )
 	INI ini;
 	// Read from INI all the ControlBarSchemes
 	ini.load( AsciiString( "Data\\INI\\WindowTransitions.ini" ), INI_LOAD_OVERWRITE, NULL );
-	// the fork's own groups, new names only (the main menu's campaign mission panel)
-	ini.load( AsciiString( "Data\\INI\\WindowTransitionsReforged.ini" ), INI_LOAD_OVERWRITE, NULL );
+	// the fork's own groups, new names only (the main menu's campaign mission panel); skip under a full -mod that replaces retail
+	if (TheGlobalData == NULL || !TheGlobalData->modReplacesRetail())
+		ini.load( AsciiString( "Data\\INI\\WindowTransitionsReforged.ini" ), INI_LOAD_OVERWRITE, NULL );
 
 	// The single player menu's Mods button (Tools/mainmenu_layout.py) sits under Skirmish and flashes in
 	// and out with it in each of EA's eleven groups that name Skirmish; a group cannot be named twice, so

@@ -80,7 +80,6 @@
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/AssistedTargetingUpdate.h"
 #include "GameLogic/Module/ProjectileStreamUpdate.h"
-#include "GameLogic/Module/RadarCoverageBehavior.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/TerrainLogic.h"
 
@@ -162,7 +161,7 @@ static void parseAllVetLevelsAsciiString( INI* ini, void* /*instance*/, void * s
 //-------------------------------------------------------------------------------------------------
 /* The laser object is looked up when the weapon fires, so a name nothing defines draws no beam.  A
 	 patch file loads after every object: one naming a laser the loaded data lacks (FixesReforged.ini's
-	 Lazr_PatriotLaserBeam on data without it) leaves the weapon the beam it had. */
+	 Lazr_PatriotLaserBeam under Contra) leaves the weapon the beam it had. */
 static void parseLaserName( INI* ini, void* /*instance*/, void * store, const void* /*userData*/ )
 {
 	AsciiString name = ini->getNextAsciiString();
@@ -1134,39 +1133,12 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 
 	Coord3D projectileDestination = *victimPos; //Need to copy this, as we have a pointer to their actual position
 	Real scatterRadius = 0.0f;
-	/* Turkiye's rockets fly on radar.  Aimed where no radar of the firer's player or an ally's reaches
-		 (RadarCoverageBehavior), a shot keeps its target only RadarBlindHitChance of the time, or
-		 RadarBlindHitUpgradeChance once the player has RadarBlindHitUpgrade.  The rest come down on the
-		 ground beside the target, past its edge and the blast, so they miss.  The radars, the upgrade and
-		 the roll are all logic state and the logic stream. */
-	// A gun in its mark-and-rain burst (MarkAndRainBehavior) is guided by the eye that saw the kill:
-	// no radar-blind miss and no scatter against infantry.  A logic flag, as the radars are.
-	const Bool guided = sourceObj && sourceObj->testWeaponBonusCondition( WEAPONBONUSCONDITION_MARK_AND_RAIN );
-	const Real infantryInaccuracyDist = guided ? 0.0f : m_infantryInaccuracyDist;
-	Bool radarMiss = FALSE;
-	if( m_radarBlindHitChance < 1.0f && !isProjectileDetonation && sourceObj && !guided &&
-			!RadarCoverageBehavior::isCovered( sourceObj->getControllingPlayer(), victimPos ) )
-	{
-		Real hitChance = m_radarBlindHitChance;
-		if( m_radarBlindHitUpgrade.isNotEmpty() &&
-				sourceObj->getControllingPlayer()->hasUpgradeComplete( TheUpgradeCenter->findUpgrade( m_radarBlindHitUpgrade ) ) )
-			hitChance = m_radarBlindHitUpgradeChance;
-		radarMiss = GameLogicRandomValueReal( 0.0f, 1.0f ) >= hitChance;
-	}
-	if( radarMiss || m_scatterRadius > 0.0f || infantryInaccuracyDist > 0.0f && victimObj && victimObj->isKindOf( KINDOF_INFANTRY ) )
+	if( m_scatterRadius > 0.0f || m_infantryInaccuracyDist > 0.0f && victimObj && victimObj->isKindOf( KINDOF_INFANTRY ) )
 	{
 		// This weapon scatters, so clear the victimObj, as we are no longer shooting it directly,
 		// and find a random point within the radius to shoot at as victimPos
 		scatterRadius = m_scatterRadius;
-		Real minScatterRadius = 0.0f;
-		if( radarMiss )
-		{
-			// clear of the target's edge and of the blast, and out to as far again
-			minScatterRadius = max( getPrimaryDamageRadius( bonus ), getSecondaryDamageRadius( bonus ) );
-			if( victimObj )
-				minScatterRadius += victimObj->getGeometryInfo().getBoundingCircleRadius();
-			scatterRadius = 2.0f * minScatterRadius;
-		}
+		const Real minScatterRadius = 0.0f;
 
 		// if it's an object, aim at the center, not the ground part (srj)
 		PathfindLayerEnum targetLayer = LAYER_GROUND;
@@ -1176,11 +1148,11 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 			{
 				victimObj->getGeometryInfo().getCenterPosition(*victimObj->getPosition(), projectileDestination);
 			}
-			if( infantryInaccuracyDist > 0.0f && victimObj->isKindOf( KINDOF_INFANTRY ) )
+			if( m_infantryInaccuracyDist > 0.0f && victimObj->isKindOf( KINDOF_INFANTRY ) )
 			{
 				//If we are firing a weapon that is considered inaccurate against infantry, then add it to
 				//the scatter radius!
-				scatterRadius += infantryInaccuracyDist;
+				scatterRadius += m_infantryInaccuracyDist;
 			}
 			targetLayer = victimObj->getLayer();
 		}
@@ -1218,17 +1190,10 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 
 		ObjectID damageID = getDamageDealtAtSelfPosition() ? INVALID_ID : victimID;
 		const Coord3D* damagePos = getDamageDealtAtSelfPosition() ? sourcePos : victimPos;
-		// A radar-blind miss only moved the point a projectile flies to; with no projectile the hit still
-		// went to the victim, so an instant weapon never missed. It lands on the ground beside it instead.
-		if( radarMiss && !getDamageDealtAtSelfPosition() )
-		{
-			damageID = INVALID_ID;
-			damagePos = &projectileDestination;
-		}
 
 		if( firingWeapon->isLaser() )
 		{
-			if( !radarMiss && ( scatterRadius <= getPrimaryDamageRadius( bonus ) || scatterRadius <= getSecondaryDamageRadius( bonus ) ) )
+			if( scatterRadius <= getPrimaryDamageRadius( bonus ) || scatterRadius <= getSecondaryDamageRadius( bonus ) )
 			{
 				//The laser is close enough to damage the object, so just hit it directly. Some victim objects
 				//adjust the laser's position to prevent it from hitting the ground.
@@ -1833,6 +1798,9 @@ WeaponTemplate *WeaponStore::findWeaponTemplatePrivate( NameKeyType key ) const
 	if( it != m_weaponTemplateHashMap.end() )
 		return it->second;
 
+	NameKeyType retailKey;
+	if( TheModNamespace.findRetailKey( key, MODNAME_WEAPON, &retailKey ) )
+		return findWeaponTemplatePrivate( retailKey );
 	return NULL;
 
 }
@@ -2091,8 +2059,8 @@ void WeaponStore::postProcessLoad()
 		else
 		{
 			/* The first definition stands and the block is read and dropped.  WeaponReforged.ini keeps
-				 copies of EA weapons FixesReforged.ini hands out; where the loaded data has the weapon, its
-				 own wins.
+				 copies of EA weapons FixesReforged.ini hands out, for a mod whose Weapon.ini leaves them out
+				 (Contra has no Demo_DestroyedWeapon); where the loaded data has the weapon, its own wins.
 				 This used to return mid-block, and the next field line stopped the load as an unknown block.
 				 A map.ini block lands here too, as it did in retail: EA parsed it into a copy nothing pointed
 				 at, and the campaign was tuned with those edits lost.  Applying them gave Generals USA04's
@@ -2107,7 +2075,7 @@ void WeaponStore::postProcessLoad()
 	}
 	else if (ini->getLoadType() == INI_LOAD_MULTIFILE)
 	{
-		// A Weapon.ini without this weapon: the block is read into a scratch template and
+		// A mod's Weapon.ini without this weapon: the block is read into a scratch template and
 		// dropped, as ThingFactory::parseObjectDefinition does for a missing object.
 		DEBUG_LOG(("[LINE: %d in '%s'] Weapon '%s' is patched but was never defined; the block is skipped.\n", ini->getLineNum(), ini->getFilename().str(), c));
 		WeaponTemplate *scratch = newInstance(WeaponTemplate);
@@ -3168,7 +3136,7 @@ Bool Weapon::privateFireWeapon(
 			// go through other weapons in weapon set
 			// set their m_whenWeCanFireAgain to this guy's delay
 			// set their m_status to this guy's status
-			// Only a weapon of the set itself: a FireWeaponUpdate gun is not one, and a Patriot's
+			// Only a weapon of the set itself: a FireWeaponUpdate gun is not one, and ShockWave's EMP Patriot
 			// emitter firing every 750 ms held the battery's missiles in their wait for good.
 
 			if ( sourceObj->isReloadTimeShared() && sourceObj->getWeaponInWeaponSlot( m_wslot ) == this )

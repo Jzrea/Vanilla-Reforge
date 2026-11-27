@@ -262,6 +262,12 @@ static void dressQuitMenu( WindowLayout *layout )
 	GameWindow *parent = layout ? layout->getFirstWindow() : NULL;
 	if( parent == NULL )
 		return;
+	if( TheGlobalData != NULL && TheGlobalData->modReplacesRetail() )
+	{
+		// A full -mod keeps its own quit window art and placement; only button wiring stays shared.
+		freeQuitWords();
+		return;
+	}
 	GameWindow *returnWin = TheWindowManager->winGetWindowFromId( parent, buttonReturn );
 	GameWindow *stay[ 3 ] = { returnWin, buttonSaveLoadWin, buttonOptionsWin };
 	GameWindow *leave[ 2 ] = { buttonRestartWin, buttonExitWin };

@@ -419,6 +419,9 @@ namespace UIStyle
 	/// 20 px off each corner, one cyan accent over the title.  panel is on the screen; the ticks are
 	/// placed by the board's scale.  It dims the world outside the panel itself (dimOutside 120).
 	void frameA( const IRegion2D &panel );
+	/// sample-based chrome for frame A: pass frame 0 to clear; edge or edgeLit 0 falls back to frame / edge
+	void setFrameChrome( Color frame, Color edge, Color edgeLit );
+	void clearFrameChrome( void );
 	/// the length at 1080 of the tick index steps of 8 px from the corner: 14, 8 or 4
 	Int frameTickLength( Int index );
 	const Int FRAME_TICK_STEP = 8;

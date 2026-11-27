@@ -4200,6 +4200,19 @@ static void prepareClassRates( const std::vector<const ThingTemplate *> &units )
 		(Int)targets[ AITHREAT_VEHICLE ].size(), (Int)targets[ AITHREAT_INFANTRY ].size(), (Int)targets[ AITHREAT_AIR ].size() ));
 }
 
+static Int playerArmyMod( const Player *player )
+{
+	const PlayerTemplate *faction = player->getPlayerTemplate();
+	return faction != NULL ? faction->getModIndex() : -1;
+}
+
+/** A mod's America carries retail's side name, so a scan of every template by side or by kind walks
+ * into the other army: a retail Ranger's job went to a mod's cheaper rifleman nobody can train here. */
+static Bool isOwnArmy( const Player *player, const ThingTemplate *tmpl )
+{
+	return tmpl->getModIndex() == playerArmyMod( player );
+}
+
 /*static*/ void AIPlayer::prepareMatchupTables( void )
 {
 	theFramesToKillCache.clear();
@@ -4211,13 +4224,14 @@ static void prepareClassRates( const std::vector<const ThingTemplate *> &units )
 	theClassRates.clear();
 
 	Bool skirmishAI = FALSE;
-	std::vector<AsciiString> sides;
+	typedef std::pair<AsciiString, Int> SideInMod;
+	std::vector<SideInMod> sides;
 	for( Int i = 0; i < ThePlayerList->getPlayerCount(); ++i )
 	{
 		Player *player = ThePlayerList->getNthPlayer( i );
 		if( player->isSkirmishAIPlayer() )
 			skirmishAI = TRUE;
-		const AsciiString side = player->getSide();
+		const SideInMod side( player->getSide(), playerArmyMod( player ) );
 		if( std::find( sides.begin(), sides.end(), side ) == sides.end() )
 			sides.push_back( side );
 	}
@@ -4244,7 +4258,7 @@ static void prepareClassRates( const std::vector<const ThingTemplate *> &units )
 	{
 		if( tmpl->friend_getBuildCost() <= 0 || tmpl->isKindOf( KINDOF_STRUCTURE ) || tmpl->getBuildable() == BSTATUS_NO )
 			continue;
-		if( std::find( sides.begin(), sides.end(), tmpl->getDefaultOwningSide() ) != sides.end() )
+		if( std::find( sides.begin(), sides.end(), SideInMod( tmpl->getDefaultOwningSide(), tmpl->getModIndex() ) ) != sides.end() )
 			units.push_back( tmpl );
 	}
 	for( size_t a = 0; a < units.size(); ++a )
@@ -4640,7 +4654,7 @@ static Bool unlocksStealthUnit( const Player *player, ScienceType science )
 {
 	for( const ThingTemplate *tmpl = TheThingFactory->firstTemplate(); tmpl; tmpl = tmpl->friend_getNextTemplate() )
 	{
-		if( !templateCanStealth( tmpl ) )
+		if( !templateCanStealth( tmpl ) || !isOwnArmy( player, tmpl ) )
 			continue;
 		for( Int p = 0; p < tmpl->getPrereqCount(); ++p )
 		{
@@ -12462,11 +12476,11 @@ static AsciiString doctrineKey( const ThingTemplate *tmpl )
 }
 
 /** Every fighting unit a side's buildings offer, in template order. */
-static void doctrineRoster( const AsciiString &side, std::vector<const ThingTemplate *> *out )
+static void doctrineRoster( const AsciiString &side, Int mod, std::vector<const ThingTemplate *> *out )
 {
 	for( const ThingTemplate *building = TheThingFactory->firstTemplate(); building; building = building->friend_getNextTemplate() )
 	{
-		if( !building->isKindOf( KINDOF_STRUCTURE ) || building->getDefaultOwningSide() != side )
+		if( !building->isKindOf( KINDOF_STRUCTURE ) || building->getModIndex() != mod || building->getDefaultOwningSide() != side )
 			continue;
 		const CommandSet *commandSet = TheCommandStore->findCommandSet( building->friend_getCommandSetString() );
 		for( Int i = 0; commandSet && i < MAX_COMMANDS_PER_SET; ++i )
@@ -12543,6 +12557,7 @@ void AIPlayer::ensureDoctrine( void )
 	if( faction == NULL || !runsOwnAI() )
 		return;
 
+	const Int mod = faction->getModIndex();
 	const std::vector<AsciiString> &named = faction->getAIDoctrine();
 	for( size_t n = 0; n < named.size(); ++n )
 	{
@@ -12556,16 +12571,16 @@ void AIPlayer::ensureDoctrine( void )
 	if( named.empty() )
 	{
 		std::vector<const ThingTemplate *> mine;
-		doctrineRoster( faction->getSide(), &mine );
+		doctrineRoster( faction->getSide(), mod, &mine );
 		std::vector< std::vector<const ThingTemplate *> > siblings;
 		for( Int i = 0; i < ThePlayerTemplateStore->getPlayerTemplateCount(); ++i )
 		{
 			const PlayerTemplate *other = ThePlayerTemplateStore->getNthPlayerTemplate( i );
-			if( other == faction || !other->isPlayableSide() || other->isObserver() ||
+			if( other == faction || !other->isPlayableSide() || other->isObserver() || other->getModIndex() != mod ||
 					other->getBaseSide() != faction->getBaseSide() || other->getSide() == faction->getSide() )
 				continue;
 			std::vector<const ThingTemplate *> roster;
-			doctrineRoster( other->getSide(), &roster );
+			doctrineRoster( other->getSide(), mod, &roster );
 			if( !roster.empty() )
 				siblings.push_back( roster );
 		}
@@ -22810,7 +22825,7 @@ static const ThingTemplate *cheapestScoutTemplate( Player *player )
 			continue;		// those have a job
 		if( t->isKindOf( KINDOF_AIRCRAFT ) || t->isKindOf( KINDOF_IMMOBILE ) )
 			continue;
-		if( !player->canBuild( t ) )
+		if( !isOwnArmy( player, t ) || !player->canBuild( t ) )
 			continue;
 
 		Int cost = t->calcCostToBuild( player );
@@ -23283,7 +23298,7 @@ static const ThingTemplate *cheapestCapturerTemplate( Player *player )
 	{
 		if( !t->isKindOf( KINDOF_INFANTRY ) || t->isKindOf( KINDOF_DOZER ) )
 			continue;
-		if( !player->canBuild( t ) )
+		if( !isOwnArmy( player, t ) || !player->canBuild( t ) )
 			continue;
 
 		const Int cost = t->calcCostToBuild( player );
@@ -23739,7 +23754,7 @@ static const ThingTemplate *cheapestHijackerTemplate( Player *player )
 
 	for( const ThingTemplate *t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate() )
 	{
-		if( !t->isKindOf( KINDOF_INFANTRY ) || !couldBuildUnit( player, t ) )
+		if( !t->isKindOf( KINDOF_INFANTRY ) || !isOwnArmy( player, t ) || !couldBuildUnit( player, t ) )
 			continue;
 
 		const Int cost = t->calcCostToBuild( player );

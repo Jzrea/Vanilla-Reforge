@@ -542,6 +542,31 @@ UnicodeString ControlBar_metaKeySuffix( Int meta );
 /// `label` formatted with that suffix for its %s: the command tabs' tooltips
 UnicodeString ControlBar_withMetaKey( const UnicodeString& label, Int meta );
 
+/** Which command set slot each of `count` bar windows shows, -1 for none: `types` is what each slot
+	* holds, GUI_COMMAND_NONE for an empty one, and `windowed` whether ControlBar.wnd has that slot's
+	* window.  A slot with a window shows itself.  A mod drawn for a bigger bar (Contra's eighteen, whose
+	* units keep attack move, guard and stop in 15, 17 and 18) names slots our fourteen have no window
+	* for; such a button moves to an empty window, the three orders to Zero Hour's own 11, 13 and 14
+	* when free, anything else to the first empty one. */
+void ControlBar_fitCommandSlots( const Int *types, const Bool *windowed, Int count, Int *shown );
+
+enum
+{
+	COMMAND_GRID_NARROW_SLOTS = 14,		///< ButtonCommand01 to 14, the bar every set of Zero Hour's fits
+	COMMAND_GRID_WIDE_STEP = 92,			///< one column of two cells, at the 1920x1080 the bar was drawn at
+};
+
+/** TRUE when one command set, `types` as ControlBar_fitCommandSlots takes them, shows more buttons
+	* than the fourteen-slot grid has windows for, so ControlBar_fitCommandSlots would have to drop
+	* some: a mod drawn for ControlBar Pro's eighteen (Contra's edit).  A promotion screen's set, the
+	* only one of Zero Hour's with a slot past 14, is laid out on its own screen and never counts. */
+Bool ControlBar_needsWideCommandGrid( const Int *types, Int count );
+
+/** Whether the bar uses its window for `slot`.  spareWindows: our layout's 15 to 18 stand hidden past
+	* the plate, which a mod's own ControlBar.wnd does not do; wide: ControlBar::isCommandGridWide.  Our
+	* narrow bar is the only one that leaves windows out. */
+Bool ControlBar_usesCommandWindow( Int slot, Bool spareWindows, Bool wide );
+
 /** The page's keys past attack, hold position and move, which no command set has a button for either. */
 enum OrderKeyExtra
 {
@@ -1107,6 +1132,11 @@ public:
 		* HudWidth option: HudLayoutForScreen (GameClient/Display.h).  Under Classic only the area is set. */
 	void getHudLayoutRects( HudLayoutRects *out ) const;
 
+	/** TRUE when the loaded command sets need all eighteen command windows and our ControlBar.wnd
+		* is the layout: the grid is then nine columns, one more at each end of the plate, and the
+		* scheme draws its painting's <name>Wide copy.  Fixed when the windows are looked up. */
+	Bool isCommandGridWide( void ) const { return m_commandGridWide; }
+
 	static void startStructurePlacement( const CommandButton *button, Object *builder, Drawable *source = NULL );	///< a structure on the cursor for builder (source: its drawable when NULL), refused with the bar's message on no money, full queue or cap
 
 	/// Whether command set slot `slot` has a window on this bar, for what lays a set out without an object.
@@ -1401,6 +1431,7 @@ protected:
 
 	IRegion2D m_panelRect[ CB_PANEL_COUNT ];				///< screen rect of each panel, filled by layoutPanels()
 	ICoord2D m_panelOrigin;													///< where the frame was put, so the plates can follow it
+	Bool m_commandGridWide;												///< see isCommandGridWide
 	Bool m_UIDirty;																///< the context UI must be re-evaluated
 
 	// the sidebar layout (ControlBarSidebarLayout.cpp)

@@ -35,6 +35,7 @@
 class AsciiString;
 
 void parseCommandLine(int argc, char *argv[]); ///< Parse command-line parameters
+void parseModCommandLine(int argc, char *argv[]); ///< Parse only -mod/-modpatch/-modfactions and load mod layers
 
 /// "maps\foo.map" -> "maps\foo\foo.map".  Exposed so a test can hand it a path with no map file
 /// in it; that used to run until AsciiString's length ceiling threw out of parseCommandLine.

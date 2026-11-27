@@ -607,7 +607,7 @@ def turn_pieces():
 # circles, polygons and radius profiles in the finish of the side that owns the power, and the parts
 # are a handful of shapes laid by the code. America keeps the band above.
 
-SIDE_STEEL = {"China": (0.62, 0.58, 0.53), "Gla": (0.52, 0.50, 0.46), "Tur": (0.50, 0.53, 0.48)}
+SIDE_STEEL = {"China": (0.62, 0.58, 0.53), "Gla": (0.52, 0.50, 0.46)}
 RUST = np.array((0.46, 0.25, 0.12))
 
 
@@ -629,11 +629,6 @@ def side_bands():
             m = np.clip((np.abs(d) - 2.6) / 2.0, 0, 1)[..., None]
             colour = steel[None, None] * (1 - 0.75 * m) + RUST[None, None] * (0.75 * m)
             colour = colour * (1 - 0.35 * cov(np.abs(d - 3.1) - 0.25, px))[..., None]
-        else:                               # Turkiye: one wide flat facet, matte
-            dl = np.abs(d) - 5.5
-            Hf = 1.5 * T * np.clip(-dl / 3.6, 0, 1)
-            shell, inlay = 9.0, 1.1
-            colour = steel[None, None] * np.ones((h, 8, 1))
         L = Layer(8, h)
         L.over(DARK, cov(np.abs(d) - shell, px) * 0.76)
         piece("MarkerBandShell" + side, L, kind="strip", across_k=20, blend="alpha", tint=False)
@@ -645,7 +640,7 @@ def side_bands():
         L = Layer(8, h)
         L.over((1, 1, 1), cov(np.abs(d) - inlay, px))
         piece("MarkerBandInlay" + side, L, kind="strip", across_k=20, blend="alpha", tint=True)
-    # a tinted hairline with its keyline, 4k across: tracks, fire lines, the Turkiye LED line
+    # a tinted hairline with its keyline, 4k across: tracks, fire lines, cursor outlines
     h = int(4 * T)
     d = (h / 2 - (np.arange(h) + 0.5))[:, None] / T * np.ones((1, 8))
     L = Layer(8, h)
@@ -683,18 +678,6 @@ def side_studs():
     colour = np.array(SIDE_STEEL["Gla"]) * 0.7 + RUST * 0.3
     L.over(colour[None, None] * bevel(2.2 * T * np.clip(-hexd / 1.8, 0, 1))[..., None], cov(hexd, px))
     piece("MarkerStudGla", L, kind="quad", size_k=[18, 18], anchor=[0.5, 0.5], blend="alpha", tint=False)
-    # Turkiye: flush, a dark ring round a recessed hex
-    L = Layer(s, s)
-    L.over(np.array(SIDE_STEEL["Tur"]), cov(r - 5.6, px))
-    L.over(DARK, cov(np.abs(r - 5.0) - 0.8, px) * 0.85)
-    qx, qy = np.abs(X), np.abs(Y)
-    dd = np.minimum(kx * qx + ky * qy, 0)
-    qx, qy = qx - 2 * dd * kx, qy - 2 * dd * ky
-    qx = qx - np.clip(qx, -kz * 2.6, kz * 2.6)
-    hexd = np.hypot(qx, qy - 2.6) * np.sign(qy - 2.6)
-    L.over(np.array(SIDE_STEEL["Tur"])[None, None] * 0.8 * bevel(-1.2 * T * np.clip(-hexd / 1.2, 0, 1))[..., None],
-           cov(hexd, px))
-    piece("MarkerStudTur", L, kind="quad", size_k=[18, 18], anchor=[0.5, 0.5], blend="alpha", tint=False)
 
 
 def shapes():

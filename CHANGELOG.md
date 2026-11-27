@@ -8,6 +8,21 @@ found and fixed, EA's own, not port damage.**
 
 ---
 
+## Turkiye experimental faction removed (`main`)
+
+- The fourth playable side (Turkiye) and its exclusive units, powers, AI, voices, and art are gone.
+  Classic skirmish, LAN, and Online again list Zero Hour's retail armies only. Direct Strike,
+  Apocalypse, balance, talents for America/China/GLA, bugfixes, and the rest of Reforge stay.
+
+## GenLauncher mods load again
+
+- `-mod`, `-modpatch`, and `-modfactions` are on the command line. Point `-mod` at a mod version folder under your GenLauncher library and add `-modpatch` for each patch or addon folder, in stack order. Quote paths that contain spaces or `&`.
+- A GenLauncher library is read in place: `GLM\<Mod>\<Version>\*.gib`, with that mod's `Patches\` and `Addons\` beside its version folders. The engine opens `.gib` and `.big` archives. When two layers carry an archive with the same file name, the later layer wins and the earlier archive is not opened, which is how patch stubs such as Hanpatch replace a mod's own archives of the same name.
+- By default, a full `-mod` loads like original Zero Hour: the mod's data replaces retail in the merged view, including maps and `GameData.ini`, and Reforged's gameplay `*Reforged.ini` overlays are skipped. The mod's maps, shell map, menus, and HUD are used; the Options screen stays Reforged's. Add `-modfactions` for the older beside-retail mode where mod factions are namespaced next to retail and Reforged's gameplay overlays still load. A `mod.json` in the version folder names the mod and its version for replays when it is present.
+- Classic skirmish and LAN list the mod's armies with `-mod` alone, or mod factions beside retail with `-modfactions`; a LAN room still checks that every player loaded the same mod. The Online button stays disabled while any mod is loaded. Direct Strike and Apocalypse are not available with a mod loaded.
+- `Tools/ModManager` is the Game Launcher: a Tauri 2 desktop app with a pure Rust egui UI, built with Cargo only (no Svelte, React, Vue, or other JS front end, and no pnpm or npm step). **Home** shows `Install_Final.bmp`, cycles window mode, **Launch**, and **Quick start**; **Game Settings** edits **Options.ini** like the in-game Options tabs; **Mod Selector** uses Mods / Patches / Addons cards under `<generals.exe parent>/Mods/` with folder or archive import; **Game Path** picks `generals.exe`. Click the selected mod again for retail. Launch backs up and swaps the game splash when a mod is loaded. It remembers the last stack. It does not download mods, serve a catalog, or verify signatures.
+- Example stack for Rise of the Reds: `-mod "...\GLM\Rise of the Reds\1.87 Public Build 2.0\"`, then `-modpatch "...\Patches\Hanpatch\32.1\"` and `-modpatch "...\Addons\Controlbar Pro 18 Button\v1\"`.
+
 ## The game room in the new menu look
 
 - The room you set up every skirmish, LAN game and online custom game in is the next screen in the new menu look: the thin lit frame with its ruler ticks, one lit key (Play Game, Start or Accept), and every drop-down and check box drawn in the same lines instead of EA's 2003 art.
@@ -1327,6 +1342,7 @@ Late in a match four more turned up. A tank saved while crossing a bridge came b
 ## No more mods
 
 - The game no longer loads mods. EA's own `-mod` switch is gone, and so are `-modpatch` and `-modfactions`; what you play is Zero Hour's data with Reforged's changes on it, the same on every machine in the room.
+- On `main`, mod loading is back; see [GenLauncher mods load again](#genlauncher-mods-load-again) at the top of this file.
 
 ## One interface
 

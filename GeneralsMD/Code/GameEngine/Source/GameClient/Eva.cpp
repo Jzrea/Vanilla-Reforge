@@ -174,8 +174,8 @@ void INI::parseEvaEvent( INI* ini )
 	const char* c = ini->getNextToken();
 	name.set( c );	
 	
-	// A name already defined is parsed into the event that holds it, so a later file adds a side
-	// (EvaReforged.ini gives Turkiye its own SideSounds) and keeps every field it does not name.
+	// A name already defined is parsed into the event that holds it, so a later file can add a side
+	// and keep every field it does not name.
 	EvaCheckInfo *check = TheEva->newEvaCheckInfo( name );
 
 	// parse the ini definition
@@ -272,9 +272,6 @@ void Eva::init()
 	// parse the INI here, etc.
 	INI ini;
 	ini.load( AsciiString( "Data\\INI\\Eva.ini" ), INI_LOAD_OVERWRITE, NULL);
-
-	// the fork's own announcers, Turkiye's: a side added to EA's events; not in any checksum
-	ini.load( AsciiString( "Data\\INI\\EvaReforged.ini" ), INI_LOAD_OVERWRITE, NULL);
 }
 
 //-------------------------------------------------------------------------------------------------

@@ -471,7 +471,7 @@ def watch(side):
 # whose height follows the seats, a dossier card left of the board while a seat is picked.  Each module is the
 # common frame's chip, its sides on the screen's edge open (no rim, the glass to the edge), the notch only on a
 # corner facing the battlefield.  The code writes every word and number; these are the frames, the heat scale, the
-# icons it tints, Turkiye's badge and the operator keys.
+# icons it tints, the observer badge and the operator keys.
 OBS_RADAR, OBS_KEY, OBS_STAT_KEY, OBS_HEAT = 250, (45, 28), (28, 28), (192, 10)
 OBS_KEYS = {"Free": "free", "Follow": "follow", "Director": "director", "VisAll": "vis_all", "VisTeam": "vis_team",
             "VisPlayer": "vis_player", "HideRadar": "hide_radar", "HideBoard": "hide_board", "HideDossier": "hide_dossier",
@@ -509,16 +509,9 @@ def heat_scale():
     return img
 
 
-def badge_turkiye():
-    """Turkiye's badge: its PlayerTemplate names America's observer picture, so the seat takes the side's own Command
-    Center cameo (TRCameoCommandCenter_L), squared and keylined as the SSObserver pictures are."""
-    rect = H.read_mapped(None, name="TRCameos")["TRCameoCommandCenter_L"]
-    cc = Image.open(os.path.join(DATA, TEXTURES, "TRCameos.tga")).convert("RGBA").crop(rect)
-    s = min(cc.size)
-    cc = cc.crop(((cc.width - s) // 2, (cc.height - s) // 2, (cc.width + s) // 2, (cc.height + s) // 2))
-    out = Image.new("RGBA", (22, 24), T.INK["keyline"] + (255,))
-    out.paste(cc.resize((20, 22), Image.LANCZOS), (1, 1))
-    return out
+def badge_america():
+    """America's observer seat badge: a small USA-styled steel chip (DirectStrikeTheme ObsBadgeAmerica)."""
+    return T.chip("America", 22, 24, 3)
 
 
 def obs_radar(side):
@@ -610,7 +603,7 @@ def observer(side):
     """The observer HUD's pieces, the names InGameUI.cpp's console reads (Piece OBS_*)."""
     s = T.master(side)
     out = {"ObsRadar": obs_radar(side), "ObsBoardHead": obs_board_head(side), "ObsHeat": heat_scale(),
-           "ObsBadgeTurkiye": badge_turkiye()}
+           "ObsBadgeAmerica": badge_america()}
     out.update(observer_neutral(side))
     out.update(slices("ObsBoard", lambda st: T.nine(side, obs_board(side, s))))
     s32 = T.master(side, CARD_NINE)

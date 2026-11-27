@@ -391,8 +391,6 @@ static PoolSizeRec sizes[] =
 	{ "DemoralizeSpecialPower", 16, 16, },
 #endif
 	{ "CashHackSpecialPower", 32, 32 },
-	{ "SwarmStrikeSpecialPower", 32, 32 },
-	{ "RadarJamSpecialPower", 32, 32 },
 	{ "CommandSetUpgrade", 32, 32 },
 	{ "PassengersFireUpgrade", 32, 32 },
 	{ "GrantUpgradeCreate", 256, 32 },
@@ -402,8 +400,6 @@ static PoolSizeRec sizes[] =
 	{ "SpyVisionSpecialPower", 256, 32 },
 	{ "StealthDetectorUpdate", 256, 32 },
 	{ "JammerUpdate", 32, 32 },
-	{ "RadarCoverageBehavior", 32, 32 },
-	{ "MarkAndRainBehavior", 32, 32 },
 	{ "IdleHackerUpdate", 64, 32 },
 	{ "StealthUpdate", 512, 128 },
 	{ "StealthUpgrade", 256, 32 },

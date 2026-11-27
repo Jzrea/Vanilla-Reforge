@@ -13,7 +13,7 @@ Each side has two textures and one mapped INI, MappedImages/HandCreated/Reforged
                                    PowersCell 78x64, PowersTop/Bottom 78x8, PowersEdge 8x64, PowersJoint 8x8 and
                                    PowersCornerTop/Bottom 8x8
     ReforgedHud<Side>SidebarStrip  2048x128: Strip 1600x64
-named <Prefix>Sidebar<Piece> (AmericaPro, ChinaPro, GLAPro, TurkiyePro).  The pieces' places are SHEET_AT, the same on
+named <Prefix>Sidebar<Piece> (AmericaPro, ChinaPro, GLAPro).  The pieces' places are SHEET_AT, the same on
 every side; the INI is written by hand from them and check_mapped() holds it to them.
 
 What the code has to know about the art:
@@ -29,7 +29,7 @@ What the code has to know about the art:
     the money's "$" is painted on the plate at screen x MONEY_SIGN_X (1700), the readout starts at MONEY_TEXT_X (1712)
     a superweapon row's countdown fills SW_GROOVE (34..270 x 19..24 in the row), name and clock in SW_TEXT
 
-    python Tools/hud_sidebar.py --out DIR [--side all|America|China|Gla|Turkiye] [--dds Data/Art/Textures]
+    python Tools/hud_sidebar.py --out DIR [--side all|America|China|Gla] [--dds Data/Art/Textures]
 """
 import argparse
 import os
@@ -41,12 +41,11 @@ from scipy import ndimage
 
 import hud_command_bar as H
 from hud_command_bar import (Painter, Offset, shade, bar_finish, plate, shape, grow, regular, rotated, sheet, curve,
-                             star8, led, icon, page_arrow_glyph, STEEL, ACCENT, GOLDM, INKM, BRIGHT, DARK, HILITE,
-                             BAR_LOOKS, COMMAND_TAB_OPEN, MOUNT_GLYPH, MOUNT_GLYPH_BUILD, BEZEL_SCALE, PAPER, GOLD,
-                             TURQ, AMBER, SS)
+                             icon, page_arrow_glyph, STEEL, ACCENT, GOLDM, INKM, BRIGHT, DARK, HILITE,
+                             BAR_LOOKS, COMMAND_TAB_OPEN, MOUNT_GLYPH, MOUNT_GLYPH_BUILD, BEZEL_SCALE, PAPER, GOLD, SS)
 
-SIDES = ("America", "China", "Gla", "Turkiye")
-PREFIX = {"America": "AmericaPro", "China": "ChinaPro", "Gla": "GLAPro", "Turkiye": "TurkiyePro"}
+SIDES = ("America", "China", "Gla")
+PREFIX = {"America": "AmericaPro", "China": "ChinaPro", "Gla": "GLAPro"}
 FONT_DIR = os.path.join(os.environ.get("WINDIR", "C:/Windows"), "Fonts")
 
 
@@ -152,16 +151,6 @@ def fastener(o, x, y, r=2.6):
     o.bump([regular(x, y, r * 0.55, 6)], 0.6, 0.6, STEEL)
 
 
-def camo(p, seed=5):
-    """Turkiye's faint pixel camouflage on the steel, 4 texel cells."""
-    h, w = p.h.shape
-    n = ndimage.gaussian_filter(np.random.default_rng(seed).standard_normal((h // (4 * SS) + 1, w // (4 * SS) + 1)), 1.4)
-    n /= n.std()
-    tone = np.kron(np.where(n < -0.5, 0.92, np.where(n > 0.6, 1.07, 1.0)).astype(np.float32), np.ones((4 * SS, 4 * SS), np.float32))[:h, :w]
-    sel = (p.mat == STEEL) & p.alpha
-    p.tint[sel] *= tone[sel]
-
-
 def swept(x, y0, y1, w, t, s):
     """The bar's swept chevron, pointing along x (s 1 right, -1 left)."""
     ym = (y0 + y1) / 2
@@ -178,9 +167,8 @@ PL = 8                                          # the plate is drawn 8 texels in
 
 
 #   each side's tiers: shell top, lip top, the lip's inset from the outline and its bevel.  America a thin satin lip
-#   on a wide shell, China a tall lip stepped up sharply (a terrace), the GLA a sheet edge barely bent, Turkiye one
-#   wide flat chamfer
-TIERS = {"America": (4, 7, 5, 2.6), "China": (4, 9, 6, 0.9), "Gla": (4, 7, 3, 0.9), "Turkiye": (4, 7, 6, 5.0)}
+#   on a wide shell, China a tall lip stepped up sharply (a terrace), the GLA a sheet edge barely bent
+TIERS = {"America": (4, 7, 5, 2.6), "China": (4, 9, 6, 0.9), "Gla": (4, 7, 3, 0.9)}
 FLOOR = (1606, 418, 1914, 1076)                 # the production well: tabs, rail, picker, cameos, arrows, 2 round the
                                                 # tab row; plain under the grid, where the code lays CameoWell under
                                                 # every cell
@@ -282,39 +270,7 @@ def sb_gla(o, p):
         o.bolt(1917, y, r, seed=50 + i)
 
 
-def sb_turkiye(o, p):
-    """Modern defence armour: wide 30 degree chamfers, an armour ledge with panel gaps and recessed fasteners, an
-    optic housing at its end, range ticks round the radar, one faint girih etch, turquoise LED lines (sidebar_lights)
-    and a faint pixel camouflage."""
-    col = [(1600, 0), (1920, 0), (1920, 1080), (1600, 1080), (1600, 418), (1606, 408), (1606, 404), (1600, 400),
-           (1600, 52), (1605, 44), (1600, 40)]
-    o.tiers([col], OPEN_COL, *TIERS["Turkiye"])
-    o.tiers([[(1600, 0), (1920, 0), (1920, 50), (1614, 50), (1600, 42)]], (True, False, False, True), 6, 9, 4.0, 3.5)   # an armour header
-    o.bump([shape("faceted", *grow(RADAR, 5), 6)], 2.4, 1.6, STEEL)
-    radar_glass(o)
-    sidebar_common(o, "faceted", 4)
-    o.inlay([plate(1915, y, 1917 if i % 5 else 1918.5, y + 1) for i, y in enumerate(range(62, 358, 8))], INKM, 0.6)
-    o.tiers([[(1600, 418), (1600, 413), (1612, 405), (1920, 405), (1920, 418)]], (False, False, False, True), 9, 12, 3.4, 1.8)
-    o.inlay([plate(x, 406, x + 1, 418) for x in (1690, 1800, 1872)], INKM, 0.9)         # the armour panels' gaps
-    for x in (1618, 1700, 1792, 1864):
-        fastener(o, x, 411, 2.2)
-    o.tiers([plate(1880, 403, 1912, 419, tl=("cut", 3), tr=("cut", 5))], CLOSED, 5, 8, 2.2, 1.2, 1.6)     # the optic
-    o.sink([regular(1902, 411, 3.6, 16)], 3, 1.0)
-    o.inlay([star8(x, 411, 3.0) for x in range(1716, 1790, 12)], DARK, 0.25)              # the one girih etch
-    o.inlay([plate(x, 50.5, x + 1, 52.5 if i % 5 else 53.5) for i, x in enumerate(range(1626, 1900, 8))], INKM, 0.6)
-    fastener(o, 1768, 1058)
-    camo(p)
-
-
-def sidebar_lights(img):
-    S = lambda x, y: (x - SB + PL, y)         # noqa: E731
-    lines = [(S(1622, 415.5), S(1688, 415.5)), (S(1702, 415.5), S(1790, 415.5)), (S(1616, 49.5), S(1906, 49.5)),
-             (S(1612, 365), S(1626, 365)), (S(1898, 365), S(1912, 365))]
-    lamps = [(*S(1902, 411), TURQ), (*S(1874, 411), AMBER)]
-    return led(img, lines, lamps)
-
-
-SIDEBARS = {"America": sb_america, "China": sb_china, "Gla": sb_gla, "Turkiye": sb_turkiye}
+SIDEBARS = {"America": sb_america, "China": sb_china, "Gla": sb_gla}
 
 
 def money_sign(img, x, y, size=20):
@@ -372,8 +328,6 @@ def sidebar_plate(side):
     SIDEBARS[side](o, p)
     powers_socket(o, look["build"])
     img = bar_finish(shade(p, look, shadow=True), p, look)
-    if side == "Turkiye":
-        img = sidebar_lights(img)
     img = img.crop((PL, 0, PL + 320, 1080))
     img = band(img, 0, *PLATE_FLAT)
     return money_sign(img, MONEY_SIGN_X - SB, (MONEY[1] + MONEY[3]) / 2)
@@ -457,22 +411,7 @@ def st_gla(o, p):
         o.bolt(x, y, r, seed=10 + i)
 
 
-def st_turkiye(o, p):
-    """Modern armour: a 30 degree chamfered notch each side of the band, range ticks down every gap, recessed
-    fasteners under the wells, the LED line along the top (strip_plate), the camouflage."""
-    top = [(0, 1016), (881, 1016), (886.2, 1019), (891.8, 1019), (897, 1016), (1507, 1016), (1512.2, 1019), (1517.8, 1019),
-           (1523, 1016), (1600, 1016), (1600, 1080), (0, 1080)]
-    o.tiers([welded_top(top)], OPEN_STRIP, 4, 7, 4, 3.5)
-    strip_common(o, "faceted", 4)
-    o.inlay([plate(x - 0.5, y, x + 0.5, y + (1 if (y - 1030) % 18 else 2)) for x in GAPS for y in range(1030, 1068, 6)],
-            INKM, 0.6)                                                               # range ticks down every gap
-    for i in (2, 6, 10):
-        fastener(o, GAPS[i], FOOT_Y, 1.6)
-    o.inlay([plate(x, 1076, x + 1, 1077.6 if i % 5 else 1079.2) for i, x in enumerate(range(486, 600, 6))], INKM, 0.6)
-    camo(p, 6)
-
-
-STRIPS = {"America": st_america, "China": st_china, "Gla": st_gla, "Turkiye": st_turkiye}
+STRIPS = {"America": st_america, "China": st_china, "Gla": st_gla}
 
 
 def strip_plate(side):
@@ -481,8 +420,6 @@ def strip_plate(side):
     o = Offset(p, 0, PT - 1016)
     STRIPS[side](o, p)
     img = bar_finish(shade(p, look, shadow=True, falloff=False), p, look)      # no falloff: the card's foot meets it level
-    if side == "Turkiye":
-        img = led(img, [((CARD[2] + 6, PT + 1), (1594, PT + 1))], [(3.5, PT + 32, TURQ)])
     return band(img.crop((0, PT, 1600, PT + 64)), 1, *STRIP_FLAT)
 
 
@@ -553,17 +490,7 @@ def cd_gla(o, p):
         o.bolt(x, y, r, seed=20 + i)
 
 
-def cd_turkiye(o, p):
-    o.tiers([[(L_, F_), (L_, 896), (118, 896), (136, 906), (136, 932), (430, 932), (470, 955), (470, F_)]], OPEN_CARD, 4, 7, 4.4, 3.5)
-    medallion(o, plate(L_, 896, 136, F_, tr=("slant", 7)), (7, 11, 5, 3.5))
-    card_common(o, "faceted", 4)
-    for x, y in ((130, 1008), (465.4, 996)):
-        fastener(o, x, y, 1.8)
-    o.inlay([plate(x, 963.2, x + 1, 964.4 if i % 5 else 965.4) for i, x in enumerate(range(146, 462, 8))], INKM, 0.6)
-    camo(p, 7)
-
-
-CARDS = {"America": cd_america, "China": cd_china, "Gla": cd_gla, "Turkiye": cd_turkiye}
+CARDS = {"America": cd_america, "China": cd_china, "Gla": cd_gla}
 CARD_W, CARD_H = CARD[2] - CARD[0], CARD[3] - CARD[1]
 
 
@@ -574,9 +501,6 @@ def card_frame(side):
     o = Offset(p, pad - CARD[0], pad - CARD[1])
     CARDS[side](o, p)
     img = bar_finish(shade(p, look, shadow=True, falloff=False), p, look, gloss=False)     # level with the strip
-    if side == "Turkiye":
-        S = lambda x, y: (x - CARD[0] + pad, y - CARD[1] + pad)   # noqa: E731
-        img = led(img, [(S(146, 934.6), S(410, 934.6))], [(*S(130, 912), TURQ)])
     return img.crop((pad, pad, pad + CARD_W, pad + CARD_H))
 
 
@@ -626,7 +550,7 @@ def key(side, w, h, state, layers=(), k=1.0, corner=1.0, dx=0.0, dy=0.0, look=No
     if state == "H":
         p.inlay([plate(o + i + 4, o + h - i - 2.5, o + w - i - 4, o + h - i - 1)], HILITE, 0.2)
     # each build's fitting on the bezel, as the button sheets have them: America a blue hairline over the face, China a
-    # rivet in each wing, the GLA one bolt in its top right, Turkiye triangle markers pointing in from the wings
+    # rivet in each wing, the GLA one bolt in its top right
     my = o + h / 2
     if build == "machined" and w >= 40:
         p.inlay([plate(o + w / 2 - min(16, w / 5), o + 2.0, o + w / 2 + min(16, w / 5), o + 2.8)], ACCENT, 0.3)
@@ -659,7 +583,7 @@ def key(side, w, h, state, layers=(), k=1.0, corner=1.0, dx=0.0, dy=0.0, look=No
         img.alpha_composite(layer)
     if layers:
         off = 0.8 if down else 0.0
-        colour = {"": MOUNT_GLYPH[side] if side == "Turkiye" else PAPER, "H": GOLD, "P": (14, 16, 22), "I": (92, 96, 100)}[state]
+        colour = {"": PAPER, "H": GOLD, "P": (14, 16, 22), "I": (92, 96, 100)}[state]
         img.alpha_composite(flat_glyph(w, h, layers, (h - 2 * i) / 14.5 * k, w / 2 + dx + off, h / 2 + dy + off - (1.2 if down else 0),
                                        colour))
     return img
@@ -680,7 +604,7 @@ def flat_glyph(w, h, layers, kk, cx, cy, colour, big=8):
 # The four tabs' glyphs (the owner's order of 2026-11-15: an icon on each tab, no word), each side in its own language,
 # in a 22 box round (11, 11): (polys, 255) raised, (polys, 0) cut back out.  America machined, 45 degree shoulders and
 # octagons; China terraced, stepped blocks and roofs whose eaves flick up; the GLA scrap, lopsided and crooked, a
-# technical for its vehicle; Turkiye faceted, wedges and 30 degree chamfers.  The key letter keeps the top left, so
+# technical for its vehicle.  The key letter keeps the top left, so
 # the glyph stands right of the middle (TAB_GLYPH_AT).
 TAB_KINDS = ("Buildings", "Defenses", "Infantry", "Vehicles")
 TAB_KEYS = dict(Buildings="Q", Defenses="W", Infantry="E", Vehicles="R")
@@ -823,7 +747,7 @@ def chip_glyph(build, kind):
 
 def sell_glyph(build):
     """Sell, in a 22 box: America a block dollar sign cut at 45, China one in square steps on a plinth, the GLA a price
-    tag hung crooked, Turkiye a hexagon coin with the dollar sign cut through it."""
+    tag hung crooked."""
     R, I = 255, 0
 
     def dollar(c=0.0):
@@ -911,7 +835,7 @@ def sw_row(side, enemy):
     if enemy:
         x0, y0, x1, y1 = SW_LAMP
         P.inlay([[(x, y1 - 1), (x + 3, y0 + 1), (x + 4.5, y0 + 1), (x + 1.5, y1 - 1)] for x in np.arange(x0 + 0.5, x1 - 3, 3.2)],
-                (ACCENT if side != "Turkiye" else INKM), 0.2)
+                ACCENT, 0.2)
     img = bar_finish(shade(p, look, shadow=False, falloff=False), p, look, scan=False, gloss=False).crop((o, o, o + w, o + h))
     cx, cy = (SW_LAMP[0] + SW_LAMP[2]) / 2, (SW_LAMP[1] + SW_LAMP[3]) / 2
     lay = Image.new("RGBA", (w * 4, h * 4), (0, 0, 0, 0))
@@ -986,14 +910,7 @@ def powers_wing(side):
         p.bump([plate(j + 1.5, t - 4, end - 1, b + 4)], 1.6, 0.6, STEEL)
         for y in range(t - 8, b + 8, R):
             p.bump([regular(j + 1.4, y + 2.2, 1.1, 7, 0.3), regular(j + 1.0, y + 6.0, 1.0, 7, 1.1)], 1.1, 0.9, DARK)
-    else:                                        # a recessed groove for the LED line
-        p.bump([plate(j + 1, t - 4, end - 1, b + 4)], 2.2, 2.0, STEEL)
-        p.inlay([plate(j + 3, t - 4, j + 5, b + 4)], INKM, 0.8)
-    if build == "faceted":
-        camo(p, 8)
     img = bar_finish(shade(p, look, shadow=False, falloff=False), p, look, gloss=False)
-    if build == "faceted":
-        img = led(img, [((j + 4, t - 4), (j + 4, b + 4))], [])
     mx, my = c0 + CW, c0 + CH                    # the middle cell's left and top
     cuts = {"PowersCell": (mx, my, mx + CW, my + CH), "PowersTop": (mx, t, mx + CW, c0), "PowersBottom": (mx, b - R, mx + CW, b),
             "PowersEdge": (e, my, c0, my + CH), "PowersJoint": (j, my, end, my + R),

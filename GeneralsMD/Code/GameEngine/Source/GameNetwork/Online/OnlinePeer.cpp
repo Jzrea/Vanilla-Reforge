@@ -1789,7 +1789,9 @@ Bool OnlineIsEnabled( void )
 {
 	if (OnlineSession::get().capture)
 		return TRUE;
-	return TheGlobalData && !TheGlobalData->m_onlineHost.isEmpty() && TheGlobalData->m_onlinePort != 0;
+	if (TheGlobalData == NULL || !TheGlobalData->m_mods.empty())
+		return FALSE;
+	return !TheGlobalData->m_onlineHost.isEmpty() && TheGlobalData->m_onlinePort != 0;
 }
 
 GameSpyPeerMessageQueueInterface *OnlineCreatePeerQueue( void )

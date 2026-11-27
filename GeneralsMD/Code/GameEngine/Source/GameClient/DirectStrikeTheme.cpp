@@ -112,7 +112,7 @@ namespace
 		"ObsBoardTL", "ObsBoardT", "ObsBoardTR", "ObsBoardL", "ObsBoardC", "ObsBoardR", "ObsBoardBL", "ObsBoardB", "ObsBoardBR",
 		"ObsCardTL", "ObsCardT", "ObsCardTR", "ObsCardL", "ObsCardC", "ObsCardR", "ObsCardBL", "ObsCardB", "ObsCardBR",
 		"ObsHeat",
-		"ObsBadgeTurkiye",
+		"ObsBadgeAmerica",
 		"ObsIconPower",
 		"ObsIconCrown",
 		"ObsIconStar",

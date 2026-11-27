@@ -1,4 +1,4 @@
-"""The SIHA recon marks of GameClient/RadarContactMarks.cpp, as the approved still recon_v1 has them.
+"""The SIHA recon marks art sheets (ReforgedRecon*.tga), as the approved still recon_v1 has them.
 
 ReforgedReconArea.tga is the ground decal of a recon area: a dashed ring with range ticks pointing in,
 a long one every quarter.  The game tints it green and stretches it to the area's diameter, so it is
@@ -14,7 +14,7 @@ ReforgedReconHud.ini maps every piece.  No national symbol anywhere.
 
     python Tools/recon_marks.py      # writes Data/Art/Textures/ReforgedRecon*.tga and the INI
 
-Drawn eight times too big and brought down, which is the antialiasing (radar_marks.py does the same)."""
+Drawn eight times too big and brought down, which is the antialiasing."""
 import math
 import os
 
@@ -178,7 +178,7 @@ def mapped(name, box):
 def ini():
     blocks = [mapped("ReforgedReconGlyph%s" % kind, (i * GLYPH, 0, GLYPH, GLYPH)) for i, kind in enumerate(GLYPHS)]
     blocks += [mapped("ReforgedReconChip", CHIP), mapped("ReforgedReconTray", TRAY), mapped("ReforgedReconBar", BAR)]
-    head = ("; The SIHA recon marks' 2D pieces (GameClient/RadarContactMarks.cpp).  Written by\n"
+    head = ("; The SIHA recon marks' 2D pieces.  Written by\n"
             "; Tools/recon_marks.py with Art/Textures/ReforgedReconHud.tga; do not edit by hand.  Mapped\n"
             "; images are not in the multiplayer INI checksum.\n\n")
     return head + "\n".join(blocks)

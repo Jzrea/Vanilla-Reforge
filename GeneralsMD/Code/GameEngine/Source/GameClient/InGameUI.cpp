@@ -106,7 +106,6 @@
 #include "GameClient/WindowLayout.h"
 #include "GameClient/LookAtXlat.h"
 #include "GameClient/ParticleSys.h"
-#include "GameClient/RadarContactMarks.h"
 #include "GameClient/ReachOverlay.h"
 #include "GameClient/SelectionXlat.h"
 #include "GameClient/Shadow.h"
@@ -115,7 +114,6 @@
 #include "GameClient/DirectStrikeHud.h"
 #include "GameClient/MatchClock.h"
 #include "GameClient/DirectStrikeEndScreen.h"
-#include "GameClient/AirliftPanel.h"
 #include "GameClient/UIStyle.h"
 #include "GameClient/DirectStrikeTheme.h"
 #include "GameClient/ObserverHudLayout.h"
@@ -267,7 +265,8 @@ struct HudTray
 	* the border alone, as its shipped column does.  What else is the side's is the plate under every
 	* readout, a piece of its own button sheet (<side>ProHudCellPlate in ReforgedHud<side>Powers).  A
 	* sheet without the plate yet gets HudReadout_draw's solid one.  An observer wears his own bar's
-	* (ObserverPro, ReforgedHudObsPieces); a side no build is named for wears America's. */
+	* (ObserverPro, ReforgedHudObsPieces); a side no build is named for, a mod's or anyone else's
+	* with no build named, wears America's. */
 //-------------------------------------------------------------------------------------------------
 struct HudCellStyle
 {
@@ -439,8 +438,6 @@ static HudCellStyle hudCellStyle( void )
 		prefix = "China";
 	else if( side.startsWith( "GLA" ) )
 		prefix = "Gla";
-	else if( side.startsWith( "Turkiye" ) )
-		prefix = "Turkiye";
 	else if( side.startsWith( "Observer" ) )
 		prefix = "Observer";
 
@@ -680,7 +677,7 @@ static void drawHudTab( const Image *art, const IRegion2D &tab, Int hangs, Displ
 //-------------------------------------------------------------------------------------------------
 /** The cameo a special power is fired from.  A SpecialPowerTemplate carries no art of its own -
 	* the picture lives on whichever command button launches it - so the button list is what has to
-	* be asked.  A power with no button anywhere (a scripted one) draws as an empty box
+	* be asked.  A power with no button anywhere (a scripted one, a mod's) draws as an empty box
 	* with its countdown in it, which is still the timer it was asked for. */
 //-------------------------------------------------------------------------------------------------
 static const CommandButton *powerButton( const SpecialPowerTemplate *powerTemplate )
@@ -778,7 +775,7 @@ static void drawOwnerRing( const IRegion2D &cameo, Color owner, Int margin )
 	* INVALID_BUILD_PLACEMENT are two names in CursorININames[] that no shipped Mouse.ini ever
 	* defines, so asking for them left m_cursorInfo empty and drew nothing at all - the pointer
 	* simply vanished for as long as something was being placed.  Honour the build cursors when art
-	* for them does exist, and otherwise fall back to cursors that are always
+	* for them does exist (a mod may add it), and otherwise fall back to cursors that are always
 	* there: the crosshair for a spot that can be built on, the no-go pointer for one that cannot. */
 //-------------------------------------------------------------------------------------------------
 static Mouse::MouseCursor placementCursor( Bool legal )
@@ -2207,7 +2204,7 @@ void InGameUI::setRadiusCursor(RadiusCursorType cursorType, const SpecialPowerTe
 		// EA's guard marker is one picture, the ring with the shield in its middle, so sizing it to
 		// the wheeled radius stretched the shield too.  The two are drawn apart (Tools/guard_marker.py):
 		// the ring at the radius, the shield, half the picture's width, at the size it has unwheeled.
-		// any other marker texture stays one picture
+		// A mod's own marker stays one picture
 		m_radiusCursors[cursorType].createRadiusDecal(pos, radius, controller, m_curRadiusCursor, "ReforgedGuardRing");
 		m_radiusCursors[cursorType].createRadiusDecal(pos, unwheeled * 0.5f, controller, m_curRadiusCursorCentre, "ReforgedGuardCentre");
 	}
@@ -3100,11 +3097,9 @@ static Color rackColour( const Player *player )
 }
 
 /// under the cells' pass stamp, as a click on the panel is (handleHudCellClick)
-Bool InGameUI::handleAirliftWheel( const ICoord2D *mouse, Real notches )
+Bool InGameUI::handleAirliftWheel( const ICoord2D * /*mouse*/, Real /*notches*/ )
 {
-	if( m_hudCellDrawnPass + 1 != m_hudCellPass )
-		return FALSE;
-	return AirliftPanel_wheel( mouse, notches > 0.0f );
+	return FALSE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3462,10 +3457,6 @@ void InGameUI::preDraw( void )
 
 	// draw the floating text first;
 	drawFloatingText();
-
-	// the SIHA recon chips and trays, and the glyphs beside classified radar rings; a tray stays
-	// clear of the command bar and the radar's frame, the highest of it
-	RadarContactMarks_draw( radarFrameTop() );
 
 	// draw world animations
 	updateAndDrawWorldAnimations();
@@ -3895,9 +3886,6 @@ void InGameUI::reset( void )
 	TheObserverCamera.reset();
 	CinemaDirector_forgetHudHidden();
 	clearSignalMarks();
-	RadarContactMarks_reset();
-	// a load half picked does not outlive its match
-	AirliftPanel_close();
 	m_armedSignal = SIGNAL_KIND_COUNT;
 	m_dozerCheckFrame = 0;
 	for( Int index = 0; index < MAX_PLAYER_COUNT; index++ )
@@ -6181,17 +6169,9 @@ const Coord3D *InGameUI::attackListSpot( const Object *obj, const Player *local 
 		return NULL;
 	if( local->getRelationship( obj->getTeam() ) != ENEMIES )
 		return NULL;
-	const Coord3D *spot = obj->getPosition();
 	if( isHiddenByShroud( obj ) )
-	{
-		spot = NULL;
-		const std::vector<RadarContact> &rings = RadarContactMarks_fresh();
-		for( size_t i = 0; i < rings.size() && spot == NULL; ++i )
-			if( rings[ i ].id == obj->getID() )
-				spot = &rings[ i ].pos;
-		if( spot == NULL )
-			return NULL;
-	}
+		return NULL;
+	const Coord3D *spot = obj->getPosition();
 
 	//
 	// Shroud is only half of invisible. A stealthed tank sitting in ground the player has
@@ -9280,9 +9260,6 @@ void InGameUI::postDraw( void )
 	// a Direct Strike map's own HUD, in the command bar's place, and over it the match's end
 	DirectStrikeHud_draw();
 	DirectStrikeEndScreen_draw();
-
-	// an airlift power's load being picked, over everything else at its spot
-	AirliftPanel_draw();
 
 	// draw named timers
 	if (TheGameLogic->getFrame() > 0 && m_showNamedTimers)
@@ -14566,10 +14543,6 @@ Bool InGameUI::handleHudCellClick( const ICoord2D *mouse, Bool cancel )
 	{
 		return mouse->x >= box.lo.x && mouse->x < box.hi.x && mouse->y >= box.lo.y && mouse->y < box.hi.y;
 	};
-
-	// the airlift panel lies over everything else
-	if( AirliftPanel_click( mouse, cancel ) )
-		return TRUE;
 
 	// a "+N" tab stands for no one item
 	if( inside( m_productionListTab ) || inside( m_superweaponTab ) )

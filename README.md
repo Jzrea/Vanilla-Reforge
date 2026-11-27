@@ -14,7 +14,7 @@ the tables below.
 [![last commit](https://img.shields.io/github/last-commit/olcayseygan/CnCGeneralsZH-Reforged/main?style=for-the-badge&label=last%20commit&labelColor=0c1220&color=4459b6)](https://github.com/olcayseygan/CnCGeneralsZH-Reforged/commits/main)
 [![license](https://img.shields.io/badge/license-GPL--3.0%20%2B%20EA%20terms-4459b6?style=for-the-badge&labelColor=0c1220)](LICENSE.md)
 
-[zerohour.gg](https://zerohour.gg) · [Play it](#play-it) · [What is in it](#what-is-in-it) · [Every change](CHANGELOG.md) · [Build it](#build-it) · [How it is tested](#how-it-is-tested) · [Not there yet](#not-there-yet) · [Help out](#help-out) · [Discussions](https://github.com/olcayseygan/CnCGeneralsZH-Reforged/discussions)
+[zerohour.gg](https://zerohour.gg) · [Play it](#play-it) · [Mods and GenLauncher](#mods-and-genlauncher) · [What is in it](#what-is-in-it) · [Every change](CHANGELOG.md) · [Build it](#build-it) · [How it is tested](#how-it-is-tested) · [Not there yet](#not-there-yet) · [Help out](#help-out) · [Discussions](https://github.com/olcayseygan/CnCGeneralsZH-Reforged/discussions)
 
 <img src=".github/media/hero.jpg" alt="A beach battle around two oil derricks: American tanks and Humvees on the left, Chinese tanks and GLA infantry on the right, a Chinese Helix and a MiG overhead, no interface on screen" width="100%">
 
@@ -113,7 +113,6 @@ yet. [CHANGELOG.md](CHANGELOG.md) has the measurements behind every line.
 | A tank shell that hits a soldier does the 60 it does to a tank, where it did 6 | 3.2.0 |
 | Missiles weave a few degrees in flight, the weave fading as they close in | 3.2.0 |
 | A hacker left without orders for ten seconds walks into an Internet Center with a free seat or opens its laptop where it stands | 3.3.0 |
-| Turkiye, a fourth side listed as experimental: an army of its own that kills from range and cannot see for itself, with rockets that hit as aimed only inside the circle of one of its radars | 3.3.0 |
 | Tanks, cars and bikes drive on EA's own movement code and numbers again, and soldiers turn and stop on their feet | 3.5.0 |
 | Vehicles swing round half as fast again and roll through a bend where they used to stop and pivot | 3.8.0 |
 | Regular, Veteran, Elite and Heroic on EA's kills and bonuses, with EA's chevrons | 3.6.0 |
@@ -179,7 +178,7 @@ or `help`, `attack` or `money` typed in chat asks them for it.
 | Music follows the fight, calm tracks while nothing happens and harder ones as guns open up, with a Master Volume slider and a device and speaker picker | 3.4.0 |
 | Sound without the tunnel: the 2.6-second echo every map carried is gone, and Legacy Sound brings the original mix back | 3.6.0 |
 | Five more player colours, and on `main` eight new ones, Teal, Lime, Navy, Magenta, Brown, Lavender, Coral and Olive, in place of Crimson, Azure and Salmon: sixteen in all | 3.6.0, sixteen `main` |
-| Each side's command bar painted in its own style: America's plates cut like an aircraft's, China's upturned eaves in red lacquer and gold, the GLA's crooked scrap, Turkiye's armour with turquoise lights | 3.6.0 |
+| Each side's command bar painted in its own style: America's plates cut like an aircraft's, China's upturned eaves in red lacquer and gold, the GLA's crooked scrap | 3.6.0 |
 | The bar redrawn in dark steel in three tiers and three boxes flush on the screen's edges, the radar in a box of its own, larger money behind a gold dollar sign | `main` |
 | Four idle buttons, worker, infantry, vehicle and aircraft, each picks the next unit standing without an order and turns the camera to it | 3.6.0 |
 | What your base is building shows as pictures over the radar, and superweapon countdowns as pictures at the right edge, soonest first, with a border in the owner's colour on `main` | 3.6.0 |
@@ -206,6 +205,21 @@ A replay is watched the way an observer watches a match (2.2.0). A strip along t
 time reached and the whole length; click anywhere on it to jump there. Beside it are pause and five
 speeds, from half to eight times the speed the match was played at. Every match is archived under its
 own date-and-time name.
+
+### Mods
+
+| What | Since |
+|:--|:--|
+| `-mod <folder>` loads a mod version's archives and its loose `Data` and `Art` files; repeat for several mods, and a later switch wins on the same file | `main` |
+| `-modpatch <folder>` changes only the mod named before it, or Zero Hour's own files when it comes first | `main` |
+| `.gib` and `.big` archives in the stack; when two layers ship an archive with the same file name, the later layer wins and the earlier one is not opened | `main` |
+| A `mod.json` names the mod and its version, and the names go into every replay | 3.0.0 |
+| Reforged's balance, fixes, AI and menus load after the mod and win where both touch the same thing | 3.0.0 |
+| Mod armies stand beside Zero Hour's in Classic skirmish and LAN rooms; the Online button stays off while any mod is loaded | `main` |
+| `Tools/ModManager`: the Game Launcher (Tauri 2, pure Rust egui, Cargo only) — Home splash, launch controls, Options.ini Game Settings, Mod Selector beside `generals.exe`/`Mods/` | `main` |
+
+The **Mods** key on the main menu still opens Direct Strike and Apocalypse only. Content mods are a
+command-line load, not a separate lobby mode.
 
 ## Play it
 
@@ -275,6 +289,58 @@ No install to point it at? `./extract-game.sh <iso|folder> [target]` lays the ga
 Run it once per disc. It needs `7z` or `bsdtar` for an `.iso`, and `unshield` for InstallShield discs.
 Discs carry 1.00 and the engine is 1.04's, so files from a 1.04 install (Steam, the EA app) are safer.
 
+### Mods and GenLauncher
+
+Many mod collections are kept as a **GenLauncher library**: a folder tree the game reads in place,
+without copying gigabytes of `.gib` archives. A typical layout is
+`GLM\<Mod>\<Version>\*.gib`, with that mod's `Patches\` and `Addons\` folders beside its version
+folders under the same mod name.
+
+Point `-mod` at one version folder and add `-modpatch` for each patch or addon, in the order they
+should stack. **By default**, a full `-mod` loads the mod the way original Zero Hour did: data layers
+are retail, then this fork, then each mod path on the command line, and **the mod's file wins** on
+the same path, including maps and the mod's `GameData.ini`. Reforged's gameplay overlays (the
+`*Reforged.ini` layers for armies, balance, weapons, and similar) are **not** loaded while a full
+`-mod` is active. The mod's maps, shell map, menus, and in-game HUD are used; the **Options** screen
+stays Reforged's, because that is where this build's engine settings live.
+
+Add **`-modfactions`** when you want beside-retail loading: mod factions sit namespaced next to Zero
+Hour's retail sides, Reforged's gameplay overlays still apply, and the fork keeps its maps and
+interface over the mod, as in earlier Reforged builds. Patch and addon folders remain plain
+`-modpatch` layers under the same stacking rules.
+
+Quote any path that contains spaces or `&`. Starting `generals.exe` yourself also needs `-rk7` (the
+token the official launcher passes); without it the game exits with “Please start Zero Hour Reforged
+from its launcher.”
+
+```console
+generals.exe -rk7 -mod "...\GLM\Rise of the Reds\1.87 Public Build 2.0\"
+generals.exe -rk7 -mod "...\GLM\Rise of the Reds\1.87 Public Build 2.0\" -modpatch "...\Patches\Hanpatch\32.1\"
+generals.exe -rk7 -mod "...\GLM\Rise of the Reds\1.87 Public Build 2.0\" -modpatch "...\Patches\Hanpatch\32.1\" -modpatch "...\Addons\Controlbar Pro 18 Button\v1\"
+generals.exe -rk7 -mod "...\GLM\Some Mod\1.0\" -modfactions
+```
+
+The standalone **Game Launcher** (still in [`Tools/ModManager`](Tools/ModManager)) is a **Tauri 2**
+shell around a **pure Rust egui** interface: no Svelte, React, or other JS UI, and no pnpm or npm
+step. **Home** shows a hero from `Install_Final.bmp`, a window-mode cycle toggle (**Full Screen** /
+Windowed / Borderless), **Launch**, and **Quick start**. The bottom bar opens **Game Settings**
+(Options.ini, same tabs as in-game Options), **Mod Selector** (Mods / Patches / Addons GenLauncher
+layout under `<generals.exe parent>/Mods/`, import from folder or archive), or **Game Path** to pick
+`generals.exe`. Launch copies the mod splash beside the exe when needed. It remembers mod, version,
+patches, and addons. It does not download mods, host a catalog, or verify signatures.
+
+Build and run it with Cargo from that folder:
+
+```console
+cargo tauri dev
+cargo tauri build
+```
+
+While a mod is loaded, **Online** is disabled so a modded build never joins the official lobby.
+Classic skirmish and LAN list the mod's armies (the mod's player templates with `-mod` alone, or
+mod factions beside retail with `-modfactions`). **Direct Strike** and **Apocalypse** are not
+available with a mod loaded.
+
 ### Command line
 
 | Switch | What it does |
@@ -285,6 +351,9 @@ Discs carry 1.00 and the engine is 1.04's, so files from a 1.04 install (Steam, 
 | `-xres <w>` `-yres <h>` | the resolution for this run |
 | `-msaa [N]` | multisampling; bare is 4x, a number asks for N from 2 to 16 |
 | `-language english\|turkish\|german\|ukrainian\|russian\|french` | the language for this run, over the one Options saved |
+| `-mod <folder>` | loads a mod version folder; repeat for several, the later one wins on the same file; quote paths with spaces or `&`; by default the mod replaces retail data like original Zero Hour |
+| `-modfactions` | opt-in beside-retail mod loading with Reforged gameplay overlays; only with `-mod` |
+| `-modpatch <folder>` | a patch for the mod given before it, or for Zero Hour's files when it comes first |
 | `-replay <name>` | opens a replay from the replay folder, extension optional |
 | `-loadsave <name>` | opens a save game the same way |
 | `-quickstart` | skips the intro movie, the shell map and the menu animations |
@@ -484,7 +553,7 @@ block rather than an edit to `Object`.
 | `GeneralsMD/Code/Tools/` | the vendor scripts, packaging and the build fingerprint |
 | `GeneralsMD/Run/` | where the exe lands, where your `*.big` go, and the only place the game starts |
 | `Generals/` | the base game's tree as EA released it; nothing here builds it |
-| `Tools/` | side tools in Python, PathLab for movement ideas and the balance harness among them |
+| `Tools/` | side tools in Python, PathLab for movement ideas and the balance harness, and ModManager (Game Launcher: Tauri 2, Rust egui, `Mods/` beside `generals.exe`) |
 
 A network join no longer compares the exe's bytes. It hashes a CRC-32 over the sources listed in
 `GeneralsMD/Code/BuildFingerprint.manifest`, so two builds of the same source agree whatever compiled

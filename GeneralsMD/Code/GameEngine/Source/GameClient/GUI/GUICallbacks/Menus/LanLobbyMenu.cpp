@@ -299,6 +299,7 @@ static GameWindow *staticToolTip = NULL;
 static GameWindow *textEntryPlayerName = NULL;
 static GameWindow *textEntryChat = NULL;
 static GameWindow *staticTextGameInfo = NULL;
+static GameWindow *buttonMods = NULL;  // Fork-added control; NULL if mod is loaded or control absent
 
 // Create Game makes a classic room; Mods asks the mode (AskGameMode) and its answer comes here too, for a room
 // that stands on a Direct Strike island or an Apocalypse map from the start (TheHostGameMode, spent by the room)
@@ -391,6 +392,7 @@ void LanLobbyMenuInit( WindowLayout *layout, void *userData )
 	buttonClear = TheWindowManager->winGetWindowFromId( NULL,  buttonClearID);
 	buttonHost = TheWindowManager->winGetWindowFromId( NULL, buttonHostID );
 	buttonJoin = TheWindowManager->winGetWindowFromId( NULL, buttonJoinID );
+	buttonMods = TheWindowManager->winGetWindowFromId( NULL, buttonModsID );  // Fork-added; NULL if absent
 	buttonDirectConnect = TheWindowManager->winGetWindowFromId( NULL, buttonDirectConnectID );
 	buttonEmote = TheWindowManager->winGetWindowFromId( NULL,buttonEmoteID  );
 	staticToolTip = TheWindowManager->winGetWindowFromId( NULL, staticToolTipID );
@@ -805,12 +807,12 @@ WindowMsgHandledType LanLobbyMenuSystem( GameWindow *window, UnsignedInt msg,
 				{
 					hostRoom( HOST_MODE_CLASSIC );
 
-				}//else if ( controlID == buttonHostID )
-				else if ( controlID == buttonModsID )
-				{
-					// which mode the room is for; the answer creates it (hostRoom)
-					AskGameMode( hostRoom );
-				}
+			}//else if ( controlID == buttonHostID )
+			else if ( buttonMods != NULL && controlID == buttonModsID )
+			{
+				// which mode the room is for; the answer creates it (hostRoom)
+				AskGameMode( hostRoom );
+			}
 				else if ( controlID == buttonClearID )
 				{
 					GadgetTextEntrySetText(textEntryPlayerName, UnicodeString::TheEmptyString);

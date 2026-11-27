@@ -14,7 +14,7 @@ Bands, rails, studs, chevrons and ticks are drawn at 4 texels a k, the flags at 
 its machining at the closest zoom. Every side plants its own flag: a pole with its own foot and
 finial, and a cloth of its own cut (America an arrow point with swept chevrons, China a stepped fly
 with a lacquer band and rivets, the GLA a torn, out of square rag with a bullet hole and a welded
-patch, Turkiye a 30 degree parallelogram with an LED hairline). The cloth is grey and takes the
+patch). The cloth is grey and takes the
 owner's colour from the vertex colour; the game ripples it.
 
     python rally_markers.py --out DIR [--dds Data/Art/Textures] [--ini Data/INI/MappedImages/HandCreated]
@@ -36,7 +36,7 @@ from ground_markers import (DARK, LIGHT, LP, STEEL, Layer, bevel, chev, cov, gri
 W, H = 1024, 1024
 T = 4.0             # texels per k: bands, rails, studs, chevrons, ticks
 F = 8.0             # texels per k: poles and cloths
-SIDES = ("America", "China", "Gla", "Turkiye")
+SIDES = ("America", "China", "Gla")
 PIECES = {}
 
 
@@ -165,16 +165,10 @@ def pole(side):
         r = np.hypot(X, Y - 30)
         hexa = r * np.cos((a + math.pi / 6) % (math.pi / 3) - math.pi / 6) - 1.5
         top = np.minimum(hexa, np.hypot(X - 1.6, Y - rod_top) - 1.1)
-    else:                        # Turkiye: a flat hexagon foot, a faceted spear tip
-        a = np.arctan2(Y, X)
-        r = np.hypot(X, Y)
-        foot = r * np.cos(a % (math.pi / 3) - math.pi / 6) - 3.0
-        top = sd_poly(X, Y, [(-1.9, 36.4), (1.9, 36.4), (0, 42.0)])
+    else:
+        raise ValueError(side)
     for d in (foot, top):
         machined(L, d, STEEL[0] * 1.2, Hk=1.0)
-    if side == "Turkiye":        # the spear's two facets
-        right = (X > 0) & (top < 0)
-        L.c[right] *= 0.72
     piece("RallyPole" + side, L, kind="quad", size_k=[POLE_W, POLE_H], anchor=[0.5, 1 - POLE_FOOT / POLE_H],
           tint=False, hoist_k=[0.85, HOIST_Y])
 
@@ -214,11 +208,7 @@ def cloth(side):
             bolt = np.hypot(X - bx, Y - by) - 0.75
             machined(L, bolt, 1.0, Hk=0.5)
     else:
-        d = sd_poly(X, Y, [(0, 0), (26, 0), (17.34, -15), (0, -15)])
-        inner = sd_poly(X, Y, [(1.6, -1.6), (23.2, -1.6), (16.4, -13.4), (1.6, -13.4)])
-        machined(L, d, 0.78)
-        led = cov(np.abs(inner) - 0.32, 1 / F) * (d < 0)
-        L.over(np.ones(3), led)      # the LED hairline: full white, so the owner's colour lights it
+        raise ValueError(side)
     piece("RallyCloth" + side, L, kind="quad", size_k=[CLOTH_W, CLOTH_H],
           anchor=[CLOTH_PAD / CLOTH_W, CLOTH_PAD / CLOTH_H], tint=True)
 

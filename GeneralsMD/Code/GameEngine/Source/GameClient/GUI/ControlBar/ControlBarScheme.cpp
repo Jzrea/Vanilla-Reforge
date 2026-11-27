@@ -1256,12 +1256,7 @@ void ControlBarSchemeManager::init( void )
 	// Read from INI all the ControlBarSchemes
 	ini.load( AsciiString( "Data\\INI\\Default\\ControlBarScheme.ini" ), INI_LOAD_OVERWRITE, NULL );
 	ini.load( AsciiString( "Data\\INI\\ControlBarScheme.ini" ), INI_LOAD_OVERWRITE, NULL );
-	// the fork's edits to EA's schemes, each block naming only what it changes
 	ini.load( AsciiString( "Data\\INI\\ControlBarSchemeReforged.ini" ), INI_LOAD_MULTIFILE, NULL );
-	// ControlBar Pro's schemes, the bar every side wears: each replaces EA's of the same name whole,
-	// so nothing above reaches it (a Debug build asserts once a scheme, newControlBarScheme).  A
-	// scheme of a name it does not have stays EA's, so the ones read here are marked and
-	// findSchemeForFaction picks among them only.
 	m_loadingControlBarPro = TRUE;
 	ini.load( AsciiString( "Data\\INI\\ControlBarProReforged.ini" ), INI_LOAD_OVERWRITE, NULL );
 	m_loadingControlBarPro = FALSE;
@@ -1390,22 +1385,105 @@ ControlBarScheme *ControlBarSchemeManager::findSchemeForSide( const AsciiString&
 }
 
 //-----------------------------------------------------------------------------
-/** The bar follows the country, and is always ControlBar Pro's.  A side with a ControlBar Pro scheme of
-	* its own (Boss and Observer among them) wears it; any other wears its country's by name, the way
-	* ControlBarPlateForSide reads a side, so a ChinaTankGeneral without one gets China's.  A side of no
-	* country we know (the civilians) wears America's.  The squished bar does not come here. */
+/** The owner's call: a mod's faction gets our American power tray, whatever .wnd the mod names.  Its
+	* buttons, cameos and portrait are still the mod's.  That is a faction with a mod index, or any
+	* faction under patches with no full -mod.  The observer is none. */
+//-----------------------------------------------------------------------------
+Bool ControlBarIsModFaction( const PlayerTemplate *pt )
+{
+	if( pt == NULL || pt->getSide().isEmpty() || pt->getSide().compareNoCase( "Observer" ) == 0 )
+		return FALSE;
+	return pt->getModIndex() >= 0 || ( !TheGlobalData->m_mods.empty() && !TheGlobalData->m_modFactions );
+}
+
+//-----------------------------------------------------------------------------
+/** How each family of side pictures is named.  SSObserver and SSScore take the template's name less a
+	* leading "Faction" and a trailing "General" (SSScoreAmericaLaser), FactionPicker the whole name
+	* (FactionPickerFactionAmericaLaserGeneral); the country's own picture is the retail name where
+	* retail has one (GameinfoAMRCA). */
+//-----------------------------------------------------------------------------
+struct SideImageNames
+{
+	const char *prefix;
+	Bool wholeName;
+	const char *country[ 3 ];	///< USA, China, GLA
+};
+static const SideImageNames theSideImageNames[] =
+{
+	{ "SSObserver", FALSE, { "USA", "China", "GLA" } },
+	{ "SSScore", FALSE, { "USA", "China", "GLA" } },
+	{ "FactionPicker", TRUE, { "FactionAmerica", "FactionChina", "FactionGLA" } },
+	{ "Gameinfo", FALSE, { "AMRCA", "CHINA", "GLA" } },
+};
+
+//-----------------------------------------------------------------------------
+/** Looked up by name, so a sheet that adds a picture for a general needs no INI edit and the player
+	* templates (in the INI checksum) stay as they are.  Names are case blind, so GameinfoBoss finds
+	* retail's GameinfoBOSS.  A mod's faction is named M<n>~ and never
+	* matches, so it gets the country its base side names, as does any general without a picture. */
+//-----------------------------------------------------------------------------
+const Image *ControlBarSideImage( const PlayerTemplate *pt, const char *prefix )
+{
+	const SideImageNames *names = NULL;
+	for( Int each = 0; each < ARRAY_SIZE( theSideImageNames ); each++ )
+	{
+		if( strcmp( theSideImageNames[ each ].prefix, prefix ) == 0 )
+			names = &theSideImageNames[ each ];
+	}
+	DEBUG_ASSERTCRASH( names != NULL, ( "ControlBarSideImage: no names for prefix %s", prefix ) );
+
+	static const std::string LEADING = "Faction";
+	static const std::string TRAILING = "General";
+	std::string general = pt->getName().str();
+	if( !names->wholeName )
+	{
+		if( general.compare( 0, LEADING.size(), LEADING ) == 0 )
+			general.erase( 0, LEADING.size() );
+		if( general.size() >= TRAILING.size() && general.compare( general.size() - TRAILING.size(), TRAILING.size(), TRAILING ) == 0 )
+			general.erase( general.size() - TRAILING.size() );
+	}
+	AsciiString name;
+	name.format( "%s%s", prefix, general.c_str() );
+	const Image *image = TheMappedImageCollection->findImageByName( name );
+	if( image != NULL )
+		return image;
+
+	const AsciiString side = pt->getBaseSide().isEmpty() ? pt->getSide() : pt->getBaseSide();
+	Int country = -1;
+	if( side.startsWithNoCase( "America" ) || side.startsWithNoCase( "USA" ) )
+		country = 0;
+	else if( side.startsWithNoCase( "China" ) )
+		country = 1;
+	else if( side.startsWithNoCase( "GLA" ) )
+		country = 2;
+	if( country < 0 )
+		return NULL;
+	name.format( "%s%s", prefix, names->country[ country ] );
+	return TheMappedImageCollection->findImageByName( name );
+}
+
+//-----------------------------------------------------------------------------
+const Image *ControlBarSideEmblem( const PlayerTemplate *pt )
+{
+	const Image *emblem = ControlBarSideImage( pt, "SSObserver" );
+	return emblem != NULL ? emblem : pt->getEnabledImage();
+}
+
+//-----------------------------------------------------------------------------
+/** The bar follows Control Bar Pro's country pick (and that side's country fallback). */
 //-----------------------------------------------------------------------------
 ControlBarScheme *ControlBarSchemeManager::findSchemeForFaction( const AsciiString& side ) const
 {
-	ControlBarScheme *scheme = findSchemeForSide( side, TRUE );
+	const Bool proOnly = TRUE;
+	ControlBarScheme *scheme = findSchemeForSide( side, proOnly );
 	if( scheme != NULL )
 		return scheme;
 
 	if( side.startsWithNoCase( "China" ) )
-		return findSchemeForSide( AsciiString( "China" ), TRUE );
+		return findSchemeForSide( AsciiString( "China" ), proOnly );
 	if( side.startsWithNoCase( "GLA" ) )
-		return findSchemeForSide( AsciiString( "GLA" ), TRUE );
-	return findSchemeForSide( AsciiString( "America" ), TRUE );
+		return findSchemeForSide( AsciiString( "GLA" ), proOnly );
+	return findSchemeForSide( AsciiString( "America" ), proOnly );
 }
 
 Bool ControlBarSchemeManager::isCurrentSchemePainted( void ) const

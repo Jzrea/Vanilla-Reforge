@@ -888,7 +888,7 @@ static void handleStartingCashSelection()
 {
   GameInfo *myGame = TheGameSpyInfo->getCurrentStagingRoom();
   
-  if (myGame)
+  if (myGame && comboBoxStartingCash)
   {
     Int selIndex;
     GadgetComboBoxGetSelectedPos(comboBoxStartingCash, &selIndex);
@@ -1363,14 +1363,14 @@ void WOLDisplayGameOptions( void )
 
   //If our display does not match the current state of game settings, update the checkbox.
   Bool isUsingStats = TheGameSpyInfo->getCurrentStagingRoom()->getUseStats() ? TRUE : FALSE;
-  if (GadgetCheckBoxIsChecked(checkBoxUseStats) != isUsingStats)
+  if (checkBoxUseStats && GadgetCheckBoxIsChecked(checkBoxUseStats) != isUsingStats)
   {
   	GadgetCheckBoxSetChecked(checkBoxUseStats, isUsingStats);
     checkBoxUseStats->winSetTooltip( TheGameText->fetch( isUsingStats ? "TOOLTIP:UseStatsOn" : "TOOLTIP:UseStatsOff" ) );
   }
 
   Bool oldFactionsOnly = theGame->oldFactionsOnly();
-  if (GadgetCheckBoxIsChecked(checkBoxLimitArmies) != oldFactionsOnly)
+  if (checkBoxLimitArmies && GadgetCheckBoxIsChecked(checkBoxLimitArmies) != oldFactionsOnly)
   {
     GadgetCheckBoxSetChecked(checkBoxLimitArmies, oldFactionsOnly);
     // Repopulate the lists of available armies, since the old list is now wrong
@@ -1389,26 +1389,29 @@ void WOLDisplayGameOptions( void )
     UpdateSuperweaponComboBox( comboBoxSuperweapons, theGame, superweaponIsTheHostsToPick() );
 
 
-  Int itemCount = GadgetComboBoxGetLength(comboBoxStartingCash);
-  Int index;
-  for ( index = 0; index < itemCount; index++ )
+  if ( comboBoxStartingCash )
   {
-    Int value  = (Int)(intptr_t)GadgetComboBoxGetItemData(comboBoxStartingCash, index);
-    if ( value == theGame->getStartingCash().countMoney() )
+    Int itemCount = GadgetComboBoxGetLength(comboBoxStartingCash);
+    Int index;
+    for ( index = 0; index < itemCount; index++ )
     {
-      // Note: must check if combobox is already correct to avoid infinite recursion
-      Int selectedIndex;
-      GadgetComboBoxGetSelectedPos( comboBoxStartingCash, &selectedIndex );
-      if ( index != selectedIndex )
-        GadgetComboBoxSetSelectedPos(comboBoxStartingCash, index, TRUE);
+      Int value  = (Int)(intptr_t)GadgetComboBoxGetItemData(comboBoxStartingCash, index);
+      if ( value == theGame->getStartingCash().countMoney() )
+      {
+        // Note: must check if combobox is already correct to avoid infinite recursion
+        Int selectedIndex;
+        GadgetComboBoxGetSelectedPos( comboBoxStartingCash, &selectedIndex );
+        if ( index != selectedIndex )
+          GadgetComboBoxSetSelectedPos(comboBoxStartingCash, index, TRUE);
 
-      break;
+        break;
+      }
     }
+    
+    // see LanGameOptionsMenu: an amount from the player's INI that the list does not carry
+    if ( index == itemCount )
+      PopulateStartingCashComboBox( comboBoxStartingCash, theGame );
   }
-  
-  // see LanGameOptionsMenu: an amount from the player's INI that the list does not carry
-  if ( index == itemCount )
-    PopulateStartingCashComboBox( comboBoxStartingCash, theGame );
 
   // UpdatePeaceTimeComboBox only writes when the selection actually changes, which is what keeps
   // this out of the same recursion the two above are guarding against
@@ -1581,8 +1584,9 @@ void InitWOLGameGadgets( void )
   if ( comboBoxSuperweapons )
     PopulateSuperweaponComboBox( comboBoxSuperweapons, TheGameSpyGame, superweaponIsTheHostsToPick() );
   comboBoxStartingCash = TheWindowManager->winGetWindowFromId( parentWOLGameSetup, comboBoxStartingCashID );
-  DEBUG_ASSERTCRASH(windowMap, ("Could not find the GameSpyGameOptionsMenu.wnd:ComboBoxStartingCash" ));
-  PopulateStartingCashComboBox( comboBoxStartingCash, TheGameSpyGame );
+  DEBUG_ASSERTCRASH(comboBoxStartingCash, ("Could not find the GameSpyGameOptionsMenu.wnd:ComboBoxStartingCash" ));
+  if ( comboBoxStartingCash )
+    PopulateStartingCashComboBox( comboBoxStartingCash, TheGameSpyGame );
   // the fork's own control; a stale Run/Window has EA's layout, which does not carry it
   comboBoxPeaceTime = TheWindowManager->winGetWindowFromId( parentWOLGameSetup, comboBoxPeaceTimeID );
   DEBUG_ASSERTCRASH(comboBoxPeaceTime, ("Could not find the GameSpyGameOptionsMenu.wnd:ComboBoxPeaceTime" ));
@@ -1618,31 +1622,41 @@ void InitWOLGameGadgets( void )
   if ( comboBoxGameSpeed )
     PopulateGameSpeedComboBox( comboBoxGameSpeed, TheGameSpyGame, superweaponIsTheHostsToPick() );
   checkBoxLimitArmies = TheWindowManager->winGetWindowFromId( parentWOLGameSetup, checkBoxLimitArmiesID );
-  DEBUG_ASSERTCRASH(windowMap, ("Could not find the GameSpyGameOptionsMenu.wnd:CheckBoxLimitArmies" ));
+  DEBUG_ASSERTCRASH(checkBoxLimitArmies, ("Could not find the GameSpyGameOptionsMenu.wnd:CheckBoxLimitArmies" ));
 
   // Limit Armies can ONLY be set in the Host Game window (PopupHostGame.wnd)
-  checkBoxLimitArmies->winEnable( false );
+  if ( checkBoxLimitArmies )
+    checkBoxLimitArmies->winEnable( false );
   // Ditto use stats
-  checkBoxUseStats->winEnable( false );
+  if ( checkBoxUseStats )
+    checkBoxUseStats->winEnable( false );
 	Int isUsingStats = TheGameSpyGame->getUseStats();
-  GadgetCheckBoxSetChecked(checkBoxUseStats, isUsingStats );
-  checkBoxUseStats->winSetTooltip( TheGameText->fetch( isUsingStats ? "TOOLTIP:UseStatsOn" : "TOOLTIP:UseStatsOff" ) );
+  if ( checkBoxUseStats )
+  {
+    GadgetCheckBoxSetChecked(checkBoxUseStats, isUsingStats );
+    checkBoxUseStats->winSetTooltip( TheGameText->fetch( isUsingStats ? "TOOLTIP:UseStatsOn" : "TOOLTIP:UseStatsOff" ) );
+  }
 
   if ( !TheGameSpyGame->amIHost() )
   {
-    comboBoxStartingCash->winEnable( false );
+    if ( comboBoxStartingCash )
+      comboBoxStartingCash->winEnable( false );
 		NameKeyType labelID = TheNameKeyGenerator->nameToKey(AsciiString("GameSpyGameOptionsMenu.wnd:StartingCashLabel"));
-		TheWindowManager->winGetWindowFromId(parentWOLGameSetup, labelID)->winEnable( FALSE );
+		if ( GameWindow *label = TheWindowManager->winGetWindowFromId(parentWOLGameSetup, labelID) )
+			label->winEnable( FALSE );
   }
 
 	if (isUsingStats)
 	{
 		// Recorded stats games can never limit superweapons, limit armies, or have inflated starting cash.
 		// This should probably be enforced at the gamespy level as well, to prevent expoits.
-		comboBoxStartingCash->winEnable( FALSE );
-		checkBoxLimitArmies->winEnable( FALSE );
+		if ( comboBoxStartingCash )
+			comboBoxStartingCash->winEnable( FALSE );
+		if ( checkBoxLimitArmies )
+			checkBoxLimitArmies->winEnable( FALSE );
 		NameKeyType labelID = TheNameKeyGenerator->nameToKey(AsciiString("GameSpyGameOptionsMenu.wnd:StartingCashLabel"));
-		TheWindowManager->winGetWindowFromId(parentWOLGameSetup, labelID)->winEnable( FALSE );
+		if ( GameWindow *label = TheWindowManager->winGetWindowFromId(parentWOLGameSetup, labelID) )
+			label->winEnable( FALSE );
 	}
 
 	//Added By Sadullah Nader
@@ -2177,7 +2191,8 @@ void WOLGameSetupMenuInit( WindowLayout *layout, void *userData )
 		buttonStart->winSetText(TheGameText->fetch("GUI:Accept"));
 		buttonStart->winEnable( FALSE );
 		buttonSelectMap->winEnable( FALSE );
-    comboBoxStartingCash->winEnable( FALSE );      // Can look but only host can touch
+    if ( comboBoxStartingCash )
+      comboBoxStartingCash->winEnable( FALSE );      // Can look but only host can touch
     // the superweapon box is UpdateSuperweaponComboBox's to enable; see superweaponIsTheHostsToPick
     // the peace time box is UpdatePeaceTimeComboBox's to enable; see peaceTimeIsTheHostsToPick
 		initialAcceptEnable = FALSE;

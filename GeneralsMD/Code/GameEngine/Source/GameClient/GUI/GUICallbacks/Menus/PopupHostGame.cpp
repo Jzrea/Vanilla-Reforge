@@ -318,6 +318,12 @@ void PopulateCustomLadderComboBox( void )
 //-------------------------------------------------------------------------------------------------
 void PopupHostGameInit( WindowLayout *layout, void *userData )
 {
+	if (!TheGlobalData->m_mods.empty()
+		&& (TheHostGameMode == HOST_MODE_DIRECT_STRIKE || TheHostGameMode == HOST_MODE_APOCALYPSE))
+	{
+		TheHostGameMode = HOST_MODE_CLASSIC;
+	}
+
 	parentPopupID = TheNameKeyGenerator->nameToKey(AsciiString("PopupHostGame.wnd:ParentHostPopUp"));
 	parentPopup = TheWindowManager->winGetWindowFromId(NULL, parentPopupID);
 
@@ -365,20 +371,28 @@ void PopupHostGameInit( WindowLayout *layout, void *userData )
 	if (OnlineIsEnabled())
 	{
 		usingStats = FALSE;
-		checkBoxUseStats->winHide( TRUE );
+		if ( checkBoxUseStats )
+			checkBoxUseStats->winHide( TRUE );
 	}
-  GadgetCheckBoxSetChecked( checkBoxUseStats, usingStats );
+  if ( checkBoxUseStats )
+    GadgetCheckBoxSetChecked( checkBoxUseStats, usingStats );
 
 	// limit armies is disallowed in "use stats" games
   checkBoxLimitArmiesID = TheNameKeyGenerator->nameToKey(AsciiString("PopupHostGame.wnd:CheckBoxLimitArmies"));
   checkBoxLimitArmies = TheWindowManager->winGetWindowFromId(parentPopup, checkBoxLimitArmiesID);
-	checkBoxLimitArmies->winEnable(! usingStats );
-  GadgetCheckBoxSetChecked( checkBoxLimitArmies, usingStats? FALSE : customPref.getFactionsLimited() );
+	if ( checkBoxLimitArmies )
+	{
+		checkBoxLimitArmies->winEnable(! usingStats );
+    GadgetCheckBoxSetChecked( checkBoxLimitArmies, usingStats? FALSE : customPref.getFactionsLimited() );
+	}
 	// a Direct Strike room offers its own three sides; the retail-only army limit means nothing there
 	if (OnlineIsEnabled() && TheHostGameMode == HOST_MODE_DIRECT_STRIKE)
 	{
-		GadgetCheckBoxSetChecked( checkBoxLimitArmies, FALSE );
-		checkBoxLimitArmies->winHide( TRUE );
+		if ( checkBoxLimitArmies )
+		{
+			GadgetCheckBoxSetChecked( checkBoxLimitArmies, FALSE );
+			checkBoxLimitArmies->winHide( TRUE );
+		}
 	}
 
 	TheWindowManager->winSetFocus( parentPopup );
@@ -392,14 +406,18 @@ void PopupHostGameInit( WindowLayout *layout, void *userData )
 //-------------------------------------------------------------------------------------------------
 void PopupHostGameUpdate( WindowLayout * layout, void *userData)
 {
-	if (GadgetCheckBoxIsChecked( checkBoxUseStats ))
+	if (checkBoxUseStats && GadgetCheckBoxIsChecked( checkBoxUseStats ))
 	{
-		checkBoxLimitArmies->winEnable( FALSE );
-		GadgetCheckBoxSetChecked( checkBoxLimitArmies, FALSE );
+		if ( checkBoxLimitArmies )
+		{
+			checkBoxLimitArmies->winEnable( FALSE );
+			GadgetCheckBoxSetChecked( checkBoxLimitArmies, FALSE );
+		}
 	}
 	else
 	{
-		checkBoxLimitArmies->winEnable( TRUE );
+		if ( checkBoxLimitArmies )
+			checkBoxLimitArmies->winEnable( TRUE );
 	}
 }
 
@@ -597,10 +615,10 @@ void createGame( void )
 	req.password = passwd.str();
 	CustomMatchPreferences customPref;
 	Bool aO = GadgetCheckBoxIsChecked(checkBoxAllowObservers);
-  Bool limitArmies = GadgetCheckBoxIsChecked( checkBoxLimitArmies );
-  Bool useStats = !OnlineIsEnabled() && GadgetCheckBoxIsChecked( checkBoxUseStats );
+  Bool limitArmies = checkBoxLimitArmies ? GadgetCheckBoxIsChecked( checkBoxLimitArmies ) : FALSE;
+  Bool useStats = !OnlineIsEnabled() && checkBoxUseStats && GadgetCheckBoxIsChecked( checkBoxUseStats );
 	customPref.setAllowsObserver(aO);
-	if (!checkBoxLimitArmies->winIsHidden())	// a Direct Strike room's leaves the Classic choice alone
+	if (checkBoxLimitArmies && !checkBoxLimitArmies->winIsHidden())	// a Direct Strike room's leaves the Classic choice alone
   customPref.setFactionsLimited( limitArmies );
   customPref.setUseStats( useStats );
 	customPref.write();

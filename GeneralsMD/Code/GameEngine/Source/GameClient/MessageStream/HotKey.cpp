@@ -506,6 +506,40 @@ static WideChar fixedButtonKey( const AsciiString& lowerName, Int commandType, I
 	return 0;
 }
 
+/** The scope Hotkeys.ini names mod `mod`'s buttons by, "<scope>:<button>": the -mod folder's name,
+	* lower case and without spaces.  The launcher's Hotkeys page uses the same (hotkeys.js, modScope). */
+static std::string modScope( Int mod )
+{
+	std::string path( TheGlobalData->m_mods[ mod ].str() );
+	while( !path.empty() && ( path[ path.size() - 1 ] == '\\' || path[ path.size() - 1 ] == '/' ) )
+		path.erase( path.size() - 1 );
+	const size_t slash = path.find_last_of( "\\/" );
+	if( slash != std::string::npos )
+		path.erase( 0, slash + 1 );
+	std::string scope;
+	for( size_t at = 0; at < path.size(); at++ )
+		if( !isspace( (unsigned char)path[ at ] ) )
+			scope += (char)tolower( (unsigned char)path[ at ] );
+	return scope;
+}
+
+/** A lower case button name without the "m<n>~" -modfactions puts on a mod's own names; *mod gets
+	* that mod's index, or -1 for a name with no prefix. */
+static std::string withoutModPrefix( const char *lowerName, Int *mod )
+{
+	*mod = -1;
+	const char *tilde = strchr( lowerName, '~' );
+	if( lowerName[ 0 ] != 'm' || tilde == NULL || tilde == lowerName + 1 )
+		return lowerName;
+	for( const char *digit = lowerName + 1; digit < tilde; digit++ )
+		if( !isdigit( (unsigned char)*digit ) )
+			return lowerName;
+	*mod = atoi( lowerName + 1 ) - 1;
+	return tilde + 1;
+}
+
+static Bool findPlayerKey( const std::map< std::string, WideChar >& keys, const std::string& bare, Int ownMod, WideChar *letter );
+
 /** A letter (upper case) the scheme's table puts a command on bare, KEY_<letter> with no modifier:
 	* Red Alert's Q W E R tabs, D deploy, T, P, N, M, K, L, B, Z.  Classic has no table. */
 static Bool schemeHoldsLetter( Int scheme, WideChar letter )
@@ -519,28 +553,18 @@ static Bool schemeHoldsLetter( Int scheme, WideChar letter )
 	return FALSE;
 }
 
-/** The player's key for a button, into *letter; FALSE leaves it alone. */
-static Bool findPlayerKey( const std::map< std::string, WideChar >& keys, const std::string& bare, WideChar *letter )
-{
-	std::map< std::string, WideChar >::const_iterator it = keys.find( bare );
-	if( it == keys.end() )
-		return FALSE;
-	*letter = it->second;
-	return TRUE;
-}
-
 /** The player's key for a button standing in command bar slot barSlot (-1 off the bar), into *letter:
 	* his "<button>@<barSlot + 1>" there, else his "<button>".  FALSE leaves *letter alone. */
-static Bool findPlayerSlotKey( const std::map< std::string, WideChar >& keys, const std::string& bare, Int barSlot, WideChar *letter )
+static Bool findPlayerSlotKey( const std::map< std::string, WideChar >& keys, const std::string& bare, Int ownMod, Int barSlot, WideChar *letter )
 {
 	if( barSlot >= 0 )
 	{
 		char at[ 16 ];
 		snprintf( at, sizeof( at ), "@%d", barSlot + 1 );
-		if( findPlayerKey( keys, bare + at, letter ) )
+		if( findPlayerKey( keys, bare + at, ownMod, letter ) )
 			return TRUE;
 	}
-	return findPlayerKey( keys, bare, letter );
+	return findPlayerKey( keys, bare, ownMod, letter );
 }
 
 /** How strongly the command button win, in command bar slot barSlot or -1, holds key, the map's
@@ -552,13 +576,43 @@ static Int keyClaim( GameWindow *win, const AsciiString& key, Int barSlot )
 	const CommandButton *command = (const CommandButton *)GadgetButtonGetData( win );
 	AsciiString lower = command->getName();
 	lower.toLower();
+	Int mod = -1;
+	const std::string bare = withoutModPrefix( lower.str(), &mod );
 	WideChar letter = 0;
-	if( findPlayerSlotKey( s_playerButtonKeys, std::string( lower.str() ), barSlot, &letter ) )
+	if( findPlayerSlotKey( s_playerButtonKeys, bare, mod, barSlot, &letter ) )
 		return letter != 0 && HotKeyManager::nameOf( letter ) == key ? 1 : 0;
 	if( s_commandBarGrid && barSlot >= 0 )
 		return 0;
-	const WideChar fixed = fixedButtonKey( lower, command->getCommandType(), schemeOf( -1 ) );
+	const WideChar fixed = fixedButtonKey( AsciiString( bare.c_str() ), command->getCommandType(), schemeOf( -1 ) );
 	return fixed != 0 && HotKeyManager::nameOf( fixed ) == key ? 2 : 0;
+}
+
+/** The player's key for a button, into *letter; FALSE leaves it alone.  A mod's own button (ownMod,
+	* under -modfactions) takes only its mod's "<scope>:<button>" entry.  A plain name, which under a
+	* plain -mod may be any loaded mod's, takes the last loaded mod's scoped entry that exists, then
+	* the unscoped one, which is retail's. */
+static Bool findPlayerKey( const std::map< std::string, WideChar >& keys, const std::string& bare, Int ownMod, WideChar *letter )
+{
+	std::map< std::string, WideChar >::const_iterator it;
+	const Int modCount = TheGlobalData ? (Int)TheGlobalData->m_mods.size() : 0;
+	for( Int mod = modCount - 1; mod >= 0; mod-- )
+	{
+		if( ownMod >= 0 && mod != ownMod )
+			continue;
+		it = keys.find( modScope( mod ) + ":" + bare );
+		if( it != keys.end() )
+		{
+			*letter = it->second;
+			return TRUE;
+		}
+	}
+	if( ownMod >= 0 )
+		return FALSE;
+	it = keys.find( bare );
+	if( it == keys.end() )
+		return FALSE;
+	*letter = it->second;
+	return TRUE;
 }
 
 //-----------------------------------------------------------------------------
@@ -605,7 +659,24 @@ WideChar HotKeyManager::fixedKey( const AsciiString& button, Int commandType, In
 {
 	AsciiString lower = button;
 	lower.toLower();
-	return fixedButtonKey( lower, commandType, schemeOf( scheme ) );
+	Int ownMod = -1;
+	const std::string bare = withoutModPrefix( lower.str(), &ownMod );
+	return fixedButtonKey( AsciiString( bare.c_str() ), commandType, schemeOf( scheme ) );
+}
+
+//-----------------------------------------------------------------------------
+std::string HotKeyManager::fileButtonName( const AsciiString& button )
+{
+	AsciiString lower = button;
+	lower.toLower();
+	Int ownMod = -1;
+	withoutModPrefix( lower.str(), &ownMod );
+	std::string name( button.str() );
+	if( ownMod >= 0 )
+		return modScope( ownMod ) + ":" + name.substr( name.find( '~' ) + 1 );
+	if( !TheGlobalData->m_mods.empty() && !TheGlobalData->m_modFactions )
+		return modScope( (Int)TheGlobalData->m_mods.size() - 1 ) + ":" + name;
+	return name;
 }
 
 //-----------------------------------------------------------------------------
@@ -618,10 +689,12 @@ WideChar HotKeyManager::buttonKeyIn( const AsciiString& button, WideChar labelKe
 		return 0;
 	AsciiString lower = button;
 	lower.toLower();
+	Int ownMod = -1;
+	const std::string bare = withoutModPrefix( lower.str(), &ownMod );
 	// the player's letter first, his for this slot before his for the button, a fixed order's
 	// included: the fixed letter is only its default.  With the grid on, the bar's place is next
 	WideChar letter = labelKey;
-	const Bool chosen = findPlayerSlotKey( keys, std::string( lower.str() ), barSlot, &letter );
+	const Bool chosen = findPlayerSlotKey( keys, bare, ownMod, barSlot, &letter );
 	if( !chosen && s_commandBarGrid && barSlot >= 0 )
 	{
 		const Bool upgrade = commandType == GUI_COMMAND_PLAYER_UPGRADE || commandType == GUI_COMMAND_OBJECT_UPGRADE;
@@ -629,7 +702,7 @@ WideChar HotKeyManager::buttonKeyIn( const AsciiString& button, WideChar labelKe
 	}
 	if( !chosen )
 	{
-		const WideChar fixed = fixedButtonKey( lower, commandType, scheme );
+		const WideChar fixed = fixedButtonKey( AsciiString( bare.c_str() ), commandType, scheme );
 		if( fixed != 0 )
 			return fixed;
 	}

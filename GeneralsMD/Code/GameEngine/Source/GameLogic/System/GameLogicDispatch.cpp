@@ -183,7 +183,6 @@ static Object *pickRepairBuilder( Player *player, const Object *target )
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/OCLSpecialPower.h"
 #include "GameLogic/Module/OpenContain.h"
-#include "GameLogic/Module/RadarCoverageBehavior.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
 #include "GameLogic/ScriptActions.h"
@@ -639,14 +638,10 @@ static Bool BlindOrder_targetWasInReach( const Object *target, Int playerIndex )
 	return FALSE;
 }
 
-/** Could the issuer have clicked the target's radar ring?  The client offers a fogged enemy to an
-	* attack only as a ring from the last sweep (InGameUI::attackListSpot), so the ring is up to a sweep
-	* plus a run-ahead older than the order; the target can have driven that far out of the circle. */
-static Bool BlindOrder_targetOnRadar( const Object *target, const Player *issuer )
+/** Could the issuer have clicked the target's radar ring?  Turkiye radar contacts are excised. */
+static Bool BlindOrder_targetOnRadar( const Object * /*target*/, const Player * /*issuer*/ )
 {
-	const Real slack = BlindOrder_targetSpeed( target )
-		* (Real)( RadarCoverageBehavior::sweepFrames() + BLIND_ORDER_CLICK_WINDOW_FRAMES );
-	return RadarCoverageBehavior::mayShowContact( issuer, target, slack );
+	return FALSE;
 }
 
 //-------------------------------------------------------------------------------------------------

@@ -74,6 +74,44 @@ const Color WORDMARK_BLUE = GameMakeColor( 0x80, 0x95, 0xea, 255 );
 const Color SHADOW = GameMakeColor( 0, 0, 0, 255 );
 const Color SHELL_DIM = GameMakeColor( 2, 4, 12, 120 );
 
+static Bool theFrameChromeSet = FALSE;
+static Color theFrameChromeFrame = 0;
+static Color theFrameChromeEdge = 0;
+static Color theFrameChromeEdgeLit = 0;
+
+static Color chromeFrameColor( void )
+{
+	return theFrameChromeSet ? theFrameChromeFrame : FRAME;
+}
+
+static Color chromeEdgeColor( void )
+{
+	return theFrameChromeSet ? theFrameChromeEdge : EDGE;
+}
+
+static Color chromeEdgeLitColor( void )
+{
+	return theFrameChromeSet ? theFrameChromeEdgeLit : EDGE_LIT;
+}
+
+void setFrameChrome( Color frame, Color edge, Color edgeLit )
+{
+	if( frame == 0 )
+	{
+		theFrameChromeSet = FALSE;
+		return;
+	}
+	theFrameChromeSet = TRUE;
+	theFrameChromeFrame = frame;
+	theFrameChromeEdge = edge != 0 ? edge : frame;
+	theFrameChromeEdgeLit = edgeLit != 0 ? edgeLit : theFrameChromeEdge;
+}
+
+void clearFrameChrome( void )
+{
+	theFrameChromeSet = FALSE;
+}
+
 Int px( Real at1080 )
 {
 	const Real scale = min( TheDisplay->getWidth() / 1920.0f, TheDisplay->getHeight() / 1080.0f );
@@ -94,7 +132,7 @@ void shell( void )
 {
 	const Int width = TheDisplay->getWidth();
 	const Int height = TheDisplay->getHeight();
-	// both are retail art an incomplete install may lack
+	// both are retail art a mod's archives may leave out
 	const Image *still = TheMappedImageCollection->findImageByName( "MainMenuBackdrop" );
 	if( still )
 		TheDisplay->drawImage( still, 0, 0, width, height );
@@ -1479,17 +1517,19 @@ static Color tickColor( Int index )
 {
 	const Int length = frameTickLength( index );
 	if( length == 14 )
-		return withAlpha( EDGE, 230 );
+		return withAlpha( chromeEdgeColor(), 230 );
 	if( length == 8 )
-		return withAlpha( EDGE, 190 );
-	return withAlpha( FRAME, 200 );
+		return withAlpha( chromeEdgeColor(), 190 );
+	return withAlpha( chromeFrameColor(), 200 );
 }
 
 void frameA( const IRegion2D &panel )
 {
 	dimOutside( panel, 120 );
 	const Int x0 = panel.lo.x, y0 = panel.lo.y, x1 = panel.hi.x, y1 = panel.hi.y;
-	litEdge( panel, EDGE );
+	const Color edge = chromeEdgeColor();
+	const Color edgeLit = chromeEdgeLitColor();
+	litEdge( panel, edge );
 
 	// the scale, read from the top left corner
 	for( Int i = 0; ; i++ )
@@ -1514,17 +1554,17 @@ void frameA( const IRegion2D &panel )
 	// the corners' returns: an L standing FRAME_RETURN off each corner, its arms three returns long
 	const Int r = menuPx( (Real)FRAME_RETURN );
 	const Int arm = 3 * r;
-	litLine( x0 - r, y0 - r, arm, 1, EDGE );
-	litLine( x0 - r, y0 - r, 1, arm, EDGE );
-	litLine( x1 + r - arm, y0 - r, arm, 1, EDGE );
-	litLine( x1 + r - 1, y0 - r, 1, arm, EDGE );
-	litLine( x0 - r, y1 + r - 1, arm, 1, EDGE );
-	litLine( x0 - r, y1 + r - arm, 1, arm, EDGE );
-	litLine( x1 + r - arm, y1 + r - 1, arm, 1, EDGE );
-	litLine( x1 + r - 1, y1 + r - arm, 1, arm, EDGE );
+	litLine( x0 - r, y0 - r, arm, 1, edge );
+	litLine( x0 - r, y0 - r, 1, arm, edge );
+	litLine( x1 + r - arm, y0 - r, arm, 1, edge );
+	litLine( x1 + r - 1, y0 - r, 1, arm, edge );
+	litLine( x0 - r, y1 + r - 1, arm, 1, edge );
+	litLine( x0 - r, y1 + r - arm, 1, arm, edge );
+	litLine( x1 + r - arm, y1 + r - 1, arm, 1, edge );
+	litLine( x1 + r - 1, y1 + r - arm, 1, arm, edge );
 
 	// the one accent, over the title
-	litLine( x0 + menuPx( 32.0f ), y0 - menuPx( 2.0f ), menuPx( 200.0f ), menuPx( 3.0f ), EDGE_LIT );
+	litLine( x0 + menuPx( 32.0f ), y0 - menuPx( 2.0f ), menuPx( 200.0f ), menuPx( 3.0f ), edgeLit );
 }
 
 void menuHeader( DisplayString *title, DisplayString *subtitle )
@@ -1548,7 +1588,7 @@ void menuHeader( DisplayString *title, DisplayString *subtitle )
 		subtitle->draw( x, middle - h / 2, MUTED, black( 160 ) );
 	}
 	const IRegion2D rule = boardRect( MENU_PANEL_LEFT + 2, MENU_HEADER_RULE, MENU_PANEL_RIGHT - 2, MENU_HEADER_RULE + 2 );
-	litLine( rule.lo.x, rule.lo.y, rule.hi.x - rule.lo.x, max( 1, rule.hi.y - rule.lo.y ), FRAME );
+	litLine( rule.lo.x, rule.lo.y, rule.hi.x - rule.lo.x, max( 1, rule.hi.y - rule.lo.y ), chromeFrameColor() );
 }
 
 void menuTab( const IRegion2D &box, DisplayString *label, Bool open, Bool hovered )

@@ -32,6 +32,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 
 
+#include "Common/GlobalData.h"
 #include "Common/PlayerTemplate.h"
 #include "Common/RandomMapGenerator.h"
 #include "Common/GameEngine.h"
@@ -1039,7 +1040,7 @@ void InitLanGameGadgets( void )
 	if (checkBoxUnitLimit)
 		UpdateUnitLimitCheckBox(checkBoxUnitLimit, TheLAN->GetMyGame(), TheLAN->AmIHost());
   checkBoxProRules = TheWindowManager->winGetWindowFromId( parentLanGameOptions, checkBoxProRulesID );
-  DEBUG_ASSERTCRASH(checkBoxProRules, ("Could not find the checkBoxProRules"));
+  // Fork-added control; NULL if mod is loaded or control absent
 	if (checkBoxProRules)
 		UpdateProRulesCheckBox(checkBoxProRules, TheLAN->GetMyGame(), TheLAN->AmIHost());
   checkBoxDayNight = TheWindowManager->winGetWindowFromId( parentLanGameOptions, checkBoxDayNightID );
@@ -1220,6 +1221,11 @@ void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
 		: ( TheLAN->GetMyGame() != NULL && IsDirectStrikeMap( TheLAN->GetMyGame()->getMap() ) );
 	s_apocalypse = TheLAN->AmIHost() ? TheHostGameMode == HOST_MODE_APOCALYPSE
 		: ( TheLAN->GetMyGame() != NULL && IsApocalypseMap( TheLAN->GetMyGame()->getMap() ) );
+	if (!TheGlobalData->m_mods.empty())
+	{
+		s_directStrike = FALSE;
+		s_apocalypse = FALSE;
+	}
 	TheHostGameMode = HOST_MODE_CLASSIC;	// Direct Connect's room and the next Create Game ask again
 
 	LANbuttonPushed = false;
@@ -1708,11 +1714,11 @@ WindowMsgHandledType LanGameOptionsMenuSystem( GameWindow *window, UnsignedInt m
 					break;
 				}
 
-				if ( controlID == checkBoxProRulesID )
-				{
-					handleProRulesSelection();
-					break;
-				}
+			if ( checkBoxProRules != NULL && controlID == checkBoxProRulesID )
+			{
+				handleProRulesSelection();
+				break;
+			}
 
 				if ( controlID == checkBoxDayNightID )
 				{

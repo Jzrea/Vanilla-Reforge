@@ -39,7 +39,6 @@
 #include "Common/PlayerList.h"
 #include "Common/NameKeyGenerator.h"
 #include "Common/ThingTemplate.h"
-#include "GameClient/AirliftPanel.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/Display.h"
 #include "GameClient/Drawable.h"
@@ -806,18 +805,7 @@ static void handleCommand( const AsciiString &command )
 		 client's own, so a picture can be taken of the panel; only OK reaches the logic, as a message. */
 	if (strncmp( command.str(), "airliftopen ", 12 ) == 0)
 	{
-		Coord3D at;
-		at.zero();
-		if (sscanf( command.str() + 12, "%f %f", &at.x, &at.y ) != 2 || TheTerrainLogic == NULL)
-		{
-			replyError( "airliftopen <x> <y>" );
-			return;
-		}
-		at.z = TheTerrainLogic->getGroundHeight( at.x, at.y );
-		if (AirliftPanel_openForLocalPlayer( &at ))
-			replyOk( "\"airlift\":\"open\"" );
-		else
-			replyError( "the local player has no airlift power" );
+		replyError( "airlift panel removed" );
 		return;
 	}
 
@@ -862,11 +850,7 @@ static void handleCommand( const AsciiString &command )
 
 	if (command == "airliftpanel")
 	{
-		char members[ 3072 ];
-		AirliftPanel_describe( members, sizeof( members ) );
-		char reply[ 3200 ];
-		snprintf( reply, sizeof( reply ), "{\"ok\":true,%s}", members );
-		sendText( reply );
+		replyError( "airlift panel removed" );
 		return;
 	}
 

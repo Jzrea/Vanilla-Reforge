@@ -1,4 +1,4 @@
-﻿/*
+/*
  * GameEngine boot coverage: the Phase 3 checkpoint.
  *
  * Linking gameengine.lib proves nothing on its own, so this brings up the
@@ -6408,6 +6408,140 @@ TEST(controlbar_command_places_go_in_rows_by_what_they_are_for)
 		CHECK_EQ( places[ slot ], manyPlaces[ slot ] );
 }
 
+TEST(controlbar_mod_slots_past_the_bar_fit_its_windows)
+{
+	enum { SLOTS = MAX_COMMANDS_PER_SET, WINDOWS = 14 };
+	const Int N = GUI_COMMAND_NONE, U = GUI_COMMAND_OBJECT_UPGRADE, W = GUI_COMMAND_SWITCH_WEAPON;
+	Bool windowed[ SLOTS ];
+	for( Int slot = 0; slot < SLOTS; slot++ )
+		windowed[ slot ] = slot < WINDOWS;
+	Int shown[ SLOTS ];
+
+	/* Contra's Cybr_AmericaInfantryRangerCommandSet: five drones, capture, two weapon switches, and
+	   attack move, guard and stop in 15, 17 and 18, which our fourteen windows lack.  The orders go to
+	   Zero Hour's 11, 13 and 14, the rest stay put */
+	const Int ranger[ SLOTS ] = { U, U, U, U, U, N, GUI_COMMAND_SPECIAL_POWER, W, N, W, N, N, N, N,
+		GUI_COMMAND_ATTACK_MOVE, N, GUI_COMMAND_GUARD, GUI_COMMAND_STOP };
+	ControlBar_fitCommandSlots( ranger, windowed, SLOTS, shown );
+	const Int rangerShown[ SLOTS ] = { 0, 1, 2, 3, 4, -1, 6, 7, -1, 9, 14, -1, 16, 17, -1, -1, -1, -1 };
+	for( Int slot = 0; slot < SLOTS; slot++ )
+		CHECK_EQ( shown[ slot ], rangerShown[ slot ] );
+
+	/* 11 taken by the mod's own button: attack move takes the first empty window, and a stray button
+	   past the bar comes after the orders */
+	const Int busy[ SLOTS ] = { U, N, N, N, N, N, N, N, N, N, U, N, N, N, U, GUI_COMMAND_ATTACK_MOVE, N, N };
+	ControlBar_fitCommandSlots( busy, windowed, SLOTS, shown );
+	CHECK_EQ( shown[ 0 ], 0 );
+	CHECK_EQ( shown[ 10 ], 10 );
+	CHECK_EQ( shown[ 1 ], 15 );
+	CHECK_EQ( shown[ 2 ], 14 );
+
+	/* a retail set never goes past fourteen and comes back slot for slot */
+	const Int humvee[ SLOTS ] = { U, U, U, N, N, N, N, N, GUI_COMMAND_EVACUATE, N, GUI_COMMAND_ATTACK_MOVE, N,
+		GUI_COMMAND_GUARD, GUI_COMMAND_STOP, N, N, N, N };
+	ControlBar_fitCommandSlots( humvee, windowed, SLOTS, shown );
+	for( Int slot = 0; slot < SLOTS; slot++ )
+		CHECK_EQ( shown[ slot ], humvee[ slot ] != N && slot < WINDOWS ? slot : -1 );
+}
+
+TEST(controlbar_wide_grid_only_for_a_set_past_fourteen)
+{
+	enum { SLOTS = MAX_COMMANDS_PER_SET };
+	const Int N = GUI_COMMAND_NONE, B = GUI_COMMAND_DOZER_CONSTRUCT, P = GUI_COMMAND_PURCHASE_SCIENCE;
+
+	/* Stealth's Arms Dealer: twelve buttons, one of them in 15, which the fourteen windows still hold */
+	const Int armsDealer[ SLOTS ] = { N, B, B, B, B, B, N, B, N, B, B, B, B, B, B, N, N, N };
+	CHECK( !ControlBar_needsWideCommandGrid( armsDealer, SLOTS ) );
+
+	/* a promotion screen's set has its own screen, however many slots it fills */
+	Int science[ SLOTS ];
+	for( Int slot = 0; slot < SLOTS; slot++ )
+		science[ slot ] = P;
+	CHECK( !ControlBar_needsWideCommandGrid( science, SLOTS ) );
+
+	/* fourteen fit, fifteen do not */
+	Int full[ SLOTS ];
+	for( Int slot = 0; slot < SLOTS; slot++ )
+		full[ slot ] = slot < 14 ? B : N;
+	CHECK( !ControlBar_needsWideCommandGrid( full, SLOTS ) );
+	full[ 16 ] = B;
+	CHECK( ControlBar_needsWideCommandGrid( full, SLOTS ) );
+}
+
+/* What the options menu's Hotkeys page lists for a set: each window's letter, in the steps findBars and
+   buttonKeyText take, on the windows the game's decision leaves the bar.  0 for an empty window. */
+static void hotkeysPageLetters( const Int *types, Bool spareWindows, Bool wide,
+	const std::map< std::string, WideChar >& keys, WideChar *letters )
+{
+	enum { SLOTS = MAX_COMMANDS_PER_SET };
+	Bool windowed[ SLOTS ];
+	Int shown[ SLOTS ], windowTypes[ SLOTS ], ranks[ SLOTS ];
+	for( Int slot = 0; slot < SLOTS; slot++ )
+		windowed[ slot ] = ControlBar_usesCommandWindow( slot, spareWindows, wide );
+	ControlBar_fitCommandSlots( types, windowed, SLOTS, shown );
+	for( Int slot = 0; slot < SLOTS; slot++ )
+		windowTypes[ slot ] = shown[ slot ] >= 0 ? types[ shown[ slot ] ] : GUI_COMMAND_NONE;
+	HotKeyManager::commandBarUpgradeRanks( windowTypes, SLOTS, ranks );
+	for( Int slot = 0; slot < SLOTS; slot++ )
+		letters[ slot ] = shown[ slot ] >= 0
+			? HotKeyManager::buttonKeyIn( AsciiString( "Command_Synthetic" ), 'Z', windowTypes[ slot ], keys, slot, ranks[ slot ] ) : 0;
+}
+
+/* The expected letters, one a window, '.' for an empty one */
+static void checkHotkeysPageLetters( const WideChar *letters, const char *expected )
+{
+	for( Int slot = 0; slot < MAX_COMMANDS_PER_SET; slot++ )
+		CHECK_EQ( letters[ slot ], (WideChar)( expected[ slot ] == '.' ? 0 : expected[ slot ] ) );
+}
+
+/* A synthetic mod.  Its sets are made up for this test, shaped like a mod drawn for eighteen windows;
+   no mod's data is read here */
+TEST(hotkeys_page_shows_the_wide_bar_windows_and_letters)
+{
+	enum { SLOTS = MAX_COMMANDS_PER_SET };
+	const Int N = GUI_COMMAND_NONE, B = GUI_COMMAND_UNIT_BUILD, U = GUI_COMMAND_OBJECT_UPGRADE, W = GUI_COMMAND_SWITCH_WEAPON;
+	const Int A = GUI_COMMAND_ATTACK_MOVE, G = GUI_COMMAND_GUARD, S = GUI_COMMAND_STOP, P = GUI_COMMAND_SPECIAL_POWER;
+	std::map< std::string, WideChar > keys;
+	WideChar letters[ SLOTS ];
+
+	// the set that makes the bar wide: seventeen buttons, the columns' letters past fourteen
+	const Int factory[ SLOTS ] = { B, B, B, B, B, B, B, B, B, B, B, B, B, B, A, N, G, S };
+	CHECK( ControlBar_needsWideCommandGrid( factory, SLOTS ) );
+	// a bar is wide for all its sets: this one needs no wide bar and still stands on one
+	const Int soldier[ SLOTS ] = { U, U, U, U, U, N, P, W, N, W, N, N, N, N, A, N, G, S };
+	CHECK( !ControlBar_needsWideCommandGrid( soldier, SLOTS ) );
+
+	HotKeyManager::setCommandBarGrid( TRUE );
+	hotkeysPageLetters( factory, TRUE, TRUE, keys, letters );
+	checkHotkeysPageLetters( letters, "QAWSEDRFTGYHUJI.OL" );
+	hotkeysPageLetters( soldier, TRUE, TRUE, keys, letters );
+	checkHotkeysPageLetters( letters, "XCVBN.RF.G....I.OL" );
+
+	// the same sets on fourteen windows: the orders move, and three of the factory's seventeen have no window
+	hotkeysPageLetters( factory, TRUE, FALSE, keys, letters );
+	checkHotkeysPageLetters( letters, "QAWSEDRFTGYHUJ...." );
+	hotkeysPageLetters( soldier, TRUE, FALSE, keys, letters );
+	checkHotkeysPageLetters( letters, "XCVBN.RF.GY.UJ...." );
+
+	// a mod's own ControlBar.wnd keeps all it drew, whatever the sets need
+	hotkeysPageLetters( soldier, FALSE, FALSE, keys, letters );
+	checkHotkeysPageLetters( letters, "XCVBN.RF.G....I.OL" );
+
+	// a key for a window past fourteen counts on the wide bar alone
+	keys[ "command_synthetic@15" ] = 'M';
+	hotkeysPageLetters( soldier, TRUE, TRUE, keys, letters );
+	CHECK_EQ( letters[ 14 ], (WideChar)'M' );
+	hotkeysPageLetters( soldier, TRUE, FALSE, keys, letters );
+	checkHotkeysPageLetters( letters, "XCVBN.RF.GY.UJ...." );
+	keys.clear();
+	HotKeyManager::setCommandBarGrid( FALSE );
+
+	// a set of Zero Hour's on its bar: every button stays in its window, the fixed letters on the orders
+	const Int humvee[ SLOTS ] = { U, U, U, N, N, N, N, N, GUI_COMMAND_EVACUATE, N, A, N, G, S, N, N, N, N };
+	hotkeysPageLetters( humvee, TRUE, FALSE, keys, letters );
+	checkHotkeysPageLetters( letters, "ZZZ.....V.A.GS...." );
+}
+
 TEST(hotkeys_force_attack_button_gone_from_the_bar_still_loads_from_a_file)
 {
 	/* Force Attack is Ctrl: the English label's F stays off the button */
@@ -9282,9 +9416,8 @@ static Bool drawIs( Int pick, Bool oldFactionsOnly, const std::vector<Int> &want
 
 // A seat's Random narrowed to a pool rides in its faction number, which every lobby message, slot
 // string, save and replay already carries, so the pool has to come back out of the number whole and
-// the draw has to be that pool on every machine.  Turkiye's RandomExcluded, read from the shipped
-// master, keeps it out of a plain Random and out of the default pool; a pool can still tick it in.
-TEST(random_pool_round_trips_and_plain_random_leaves_out_turkiye)
+// the draw has to be that pool on every machine.
+TEST(random_pool_round_trips_and_plain_random_draws_retail_armies)
 {
 	CHECK( bootOnce() );
 	PlayerTemplateStore *savedStore = ThePlayerTemplateStore;
@@ -9294,52 +9427,23 @@ TEST(random_pool_round_trips_and_plain_random_leaves_out_turkiye)
 	ThePlayerTemplateStore = NEW PlayerTemplateStore;
 	ThePlayerTemplateStore->init();
 
-	// Turkiye's block as the master ships it, the fields the draw reads
-	std::string turkiye;
-	{
-		std::ifstream master( std::string( ZH_CODE_DIR ) + "/Data/INI/PlayerTemplateReforged.ini" );
-		CHECK( master.good() );
-		std::string line;
-		Bool inBlock = FALSE;
-		while( std::getline( master, line ) )
-		{
-			std::istringstream words( line );
-			std::string first, second;
-			words >> first >> second;
-			if( first == "PlayerTemplate" )
-				inBlock = second == "FactionTurkiye";
-			if( !inBlock )
-				continue;
-			if( first == "PlayerTemplate" || first == "Side" || first == "StartingBuilding" || first == "OldFaction" || first == "RandomExcluded" || first == "End" )
-				turkiye += line + "\n";
-			if( first == "End" )
-				inBlock = FALSE;
-		}
-	}
-	CHECK( turkiye.find( "RandomExcluded" ) != std::string::npos );
-
-	std::string text =
+	const std::string text =
 		"PlayerTemplate FactionObserver\n  Side = Observer\nEnd\n"
 		"PlayerTemplate FactionAmerica\n  Side = America\n  StartingBuilding = AmericaCommandCenter\n  OldFaction = Yes\nEnd\n"
 		"PlayerTemplate FactionAmericaAirForceGeneral\n  Side = AmericaAirForceGeneral\n  StartingBuilding = AirF_AmericaCommandCenter\nEnd\n"
 		"PlayerTemplate FactionChina\n  Side = China\n  StartingBuilding = ChinaCommandCenter\n  OldFaction = Yes\nEnd\n";
-	text += turkiye;
 	writeFile( TEST_INI, text.c_str() );
 	CHECK( loadIni( TEST_INI ) );
-	CHECK_EQ( ThePlayerTemplateStore->getPlayerTemplateCount(), 5 );
-	CHECK( ThePlayerTemplateStore->getNthPlayerTemplate( 4 )->isRandomExcluded() );
+	CHECK_EQ( ThePlayerTemplateStore->getPlayerTemplateCount(), 4 );
 
-	// the observer has no command center, so the pool's bits are America, Air Force, China, Turkiye
+	// the observer has no command center, so the pool's bits are America, Air Force, China
 	std::vector<Int> candidates;
 	GetRandomPoolCandidates( candidates );
-	const Int four[] = { 1, 2, 3, 4 };
-	CHECK( candidates == std::vector<Int>( four, four + 4 ) );
+	const Int three[] = { 1, 2, 3 };
+	CHECK( candidates == std::vector<Int>( three, three + 3 ) );
 	CHECK_EQ( GetDefaultRandomPool(), 0x7u );
 
-	// plain Random never lands on Turkiye, and the old-factions rule narrows it further; the plain
-	// draw is also Quick Match's army list, so Turkiye is not offered there
-	// (populateQMSideComboBox in WOLQuickMatchMenu.cpp)
-	const Int three[] = { 1, 2, 3 };
+	// plain Random draws every army in the pool; the old-factions rule narrows it further (Quick Match's list)
 	const Int old[] = { 1, 3 };
 	CHECK( drawIs( PLAYERTEMPLATE_RANDOM, FALSE, std::vector<Int>( three, three + 3 ) ) );
 	CHECK( drawIs( PLAYERTEMPLATE_RANDOM, TRUE, std::vector<Int>( old, old + 2 ) ) );
@@ -9349,16 +9453,16 @@ TEST(random_pool_round_trips_and_plain_random_leaves_out_turkiye)
 	CHECK_EQ( EncodeRandomPool( 0 ), (Int)PLAYERTEMPLATE_RANDOM );
 	CHECK_EQ( DecodeRandomPool( PLAYERTEMPLATE_RANDOM ), 0x7u );
 
-	// America and Turkiye: the pick is a Random, a valid faction number, and gives the pool back
-	const Int pick = EncodeRandomPool( 0x9 );
+	// America and China: the pick is a Random, a valid faction number, and gives the pool back
+	const Int pick = EncodeRandomPool( 0x5 );
 	CHECK( pick < PLAYERTEMPLATE_RANDOM_POOL );
 	CHECK( IsRandomPlayerTemplate( pick ) );
 	CHECK( IsValidPlayerTemplatePick( pick ) );
-	CHECK_EQ( DecodeRandomPool( pick ), 0x9u );
-	const Int ticked[] = { 1, 4 };
+	CHECK_EQ( DecodeRandomPool( pick ), 0x5u );
+	const Int ticked[] = { 1, 3 };
 	CHECK( drawIs( pick, FALSE, std::vector<Int>( ticked, ticked + 2 ) ) );
-	// Turkiye alone in a limited-armies game leaves nothing, so it draws as plain Random
-	CHECK( drawIs( EncodeRandomPool( 0x8 ), TRUE, std::vector<Int>( old, old + 2 ) ) );
+	// Air Force alone in an old-factions game leaves nothing, so it draws as plain Random
+	CHECK( drawIs( EncodeRandomPool( 0x2 ), TRUE, std::vector<Int>( old, old + 2 ) ) );
 
 	// the widest pool still round-trips; one past it, and the unused negatives, are refused
 	const UnsignedInt widest = ( 1u << RANDOM_POOL_BITS ) - 1;
@@ -9369,14 +9473,14 @@ TEST(random_pool_round_trips_and_plain_random_leaves_out_turkiye)
 	CHECK( !IsValidPlayerTemplatePick( PLAYERTEMPLATE_RANDOM_POOL ) );
 	CHECK( !IsValidPlayerTemplatePick( 5 ) );
 	CHECK( IsValidPlayerTemplatePick( PLAYERTEMPLATE_OBSERVER ) );
-	CHECK( IsValidPlayerTemplatePick( 4 ) );
+	CHECK( !IsValidPlayerTemplatePick( 4 ) );
 	// a template with no command center is no seat's army: a saved Civilian computer seat (retail's
 	// number 0) crashed the match start in 4.0.0
 	CHECK( !IsValidPlayerTemplatePick( 0 ) );
 	CHECK( !IsValidPlayerTemplatePick( PlayerTemplateFromSlotField( AsciiString( "0" ) ) ) );
 
 	// the slot string carries a pool as its mask in hex, nine bytes at the widest where the number was eleven
-	CHECK_STR( PlayerTemplateSlotField( pick ).str(), "P9" );
+	CHECK_STR( PlayerTemplateSlotField( pick ).str(), "P5" );
 	CHECK_STR( PlayerTemplateSlotField( PLAYERTEMPLATE_RANDOM ).str(), "-1" );
 	CHECK_STR( PlayerTemplateSlotField( 3 ).str(), "3" );
 	CHECK_EQ( PlayerTemplateSlotField( EncodeRandomPool( widest ) ).getLength(), 9 );
@@ -9387,10 +9491,10 @@ TEST(random_pool_round_trips_and_plain_random_leaves_out_turkiye)
 	CHECK( !IsValidPlayerTemplatePick( PlayerTemplateFromSlotField( AsciiString( "PFFFFFFFF" ) ) ) );
 
 	// the preferences keep a pool by names, so a template added in front of them leaves the pool its armies
-	CHECK_STR( PlayerTemplatePreference( pick ).str(), "Random:FactionAmerica,FactionTurkiye" );
+	CHECK_STR( PlayerTemplatePreference( pick ).str(), "Random:FactionAmerica,FactionChina" );
 	CHECK_STR( PlayerTemplatePreference( 2 ).str(), "2" );
 	CHECK_EQ( PlayerTemplateFromPreference( PlayerTemplatePreference( pick ) ), pick );
-	CHECK_EQ( PlayerTemplateFromPreference( AsciiString( "Random:FactionTurkiye,FactionGone" ) ), EncodeRandomPool( 0x8 ) );
+	CHECK_EQ( PlayerTemplateFromPreference( AsciiString( "Random:FactionChina,FactionGone" ) ), EncodeRandomPool( 0x4 ) );
 	CHECK_EQ( PlayerTemplateFromPreference( AsciiString( "Random:FactionGone" ) ), (Int)PLAYERTEMPLATE_RANDOM );
 	CHECK_EQ( PlayerTemplateFromPreference( AsciiString( "3" ) ), 3 );
 	// a pool a build before the names wrote by number is dropped, its bits being anyone's now
@@ -11603,7 +11707,7 @@ TEST(artillery_barrage_guns_hang_no_altitude_line)
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_AIRCRAFT, KINDOF_UNATTACKABLE, KINDOF_IGNORED_IN_GUI ) ) == FALSE );
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_AIRCRAFT, KINDOF_SELECTABLE ) ) == TRUE );
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_AIRCRAFT, KINDOF_TRANSPORT, KINDOF_IGNORED_IN_GUI ) ) == TRUE );
-	// the Kargu drone is UNATTACKABLE and a real, drawn aircraft
+	// an unattackable drone keeps an altitude line when it is a real, drawn aircraft
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_VEHICLE, KINDOF_AIRCRAFT, KINDOF_UNATTACKABLE ) ) == TRUE );
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_AIRCRAFT, KINDOF_PROJECTILE ) ) == FALSE );
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_AIRCRAFT, KINDOF_PARACHUTE ) ) == FALSE );
@@ -26773,8 +26877,7 @@ TEST(the_superweapon_rule_is_a_mode_with_one_exception)
 		{ "FactionGLA", "GLAScudStorm", SUPERWEAPON_CAP_BANNED },
 		{ "FactionGLAToxinGeneral", "Chem_GLAScudStorm", SUPERWEAPON_CAP_BANNED },
 		{ "FactionGLADemolitionGeneral", "Demo_GLAScudStorm", SUPERWEAPON_CAP_BANNED },
-		{ "FactionGLAStealthGeneral", "Slth_GLAScudStorm", SUPERWEAPON_CAP_BANNED },
-		{ "FactionTurkiye", "TurkiyeKarguBase", SUPERWEAPON_CAP_BANNED }
+		{ "FactionGLAStealthGeneral", "Slth_GLAScudStorm", SUPERWEAPON_CAP_BANNED }
 	};
 	for ( Int r = 0; r < ARRAY_SIZE( noRows ); ++r )
 	{
@@ -26924,7 +27027,7 @@ TEST(lan_options_fit_eight_humans_on_a_generated_template_map)
 	CHECK_EQ( shortestHumanName( replay ), 12 );
 	CHECK( strstr( replay.str(), "M=00userdata/maps/rmg_v17_2147483647_8p_672c_tffffffff_bombardment beach;" ) != NULL );
 
-	// eight seats on a pool as wide as retail's armies and Turkiye (13 bits, "P1FFF") cost three bytes
+	// eight seats on a pool as wide as retail's armies (13 bits, "P1FFF") cost three bytes
 	// a seat; a wider one that does not fit is turned back to Random by the host (LANAPI::OnGameOptions)
 	for( Int i = 0; i < MAX_SLOTS; ++i )
 		game.getSlot( i )->setPlayerTemplate( PLAYERTEMPLATE_RANDOM_POOL - 0x1FFF );
@@ -28287,6 +28390,714 @@ TEST(unsigned_text_parses_as_windows_32_bit_strtoul)
 	CHECK_EQ(strtoulAsWindows(""), 0u);
 	CHECK_EQ(strtoulAsWindows("x1"), 0u);
 	CHECK_EQ(strtoulAsWindows("-"), 0u);
+}
+
+// No -mod replaces what the fork ships.  The set is Code/Data as the build copies it into Run, less
+// the three trees that never ship, so a new master that FileSystem::isForkOwnedPath does not cover
+// fails here instead of letting a mod quietly win over it.  Retail's own loose files stay the mod's.
+TEST(every_shipped_master_is_fork_owned_and_retail_files_are_not)
+{
+	const std::filesystem::path data = std::filesystem::path(ZH_CODE_DIR) / "Data";
+	Int masters = 0;
+	for (std::filesystem::recursive_directory_iterator it(data), end; it != end; ++it)
+	{
+		if (!it->is_regular_file())
+			continue;
+		std::string relative = std::filesystem::relative(it->path(), data).generic_string();
+		if (relative.rfind("Scenarios/", 0) == 0 || relative.rfind("Cinema/", 0) == 0 || relative == "dx11shaders.shipped")
+			continue;
+		// shipped, but the one master a mod may replace: its skirmish AI is written for its own generals
+		if (relative == "Scripts/SkirmishScripts.scb")
+			continue;
+		// the post-build copy keeps Data\ in front of these and puts the rest at the top of Run
+		const char *underData[] = { "INI/", "Scripts/", "Turkish/", "German/", "Ukrainian/", "Russian/", "French/" };
+		Bool keepsData = relative == "Patch.str";
+		for (const char *prefix : underData)
+			keepsData = keepsData || relative.rfind(prefix, 0) == 0;
+		const std::string runPath = keepsData ? "Data/" + relative : relative;
+		if (!FileSystem::isForkOwnedPath(AsciiString(runPath.c_str())))
+			printf("    not fork-owned: %s\n", runPath.c_str());
+		CHECK(FileSystem::isForkOwnedPath(AsciiString(runPath.c_str())));
+		++masters;
+	}
+	CHECK(masters > 20);
+
+	CHECK(FileSystem::isForkOwnedPath(AsciiString("Art\\Textures\\ReforgedBarGLALeft.tga")));
+	CHECK(!FileSystem::isForkOwnedPath(AsciiString("Data\\Scripts\\MultiplayerScripts.scb")));
+	CHECK(!FileSystem::isForkOwnedPath(AsciiString("Data\\Scripts\\SkirmishScripts.scb")));
+	CHECK(!FileSystem::isForkOwnedPath(AsciiString("Data\\Scripts\\Scripts.ini")));
+	CHECK(!FileSystem::isForkOwnedPath(AsciiString("Data\\INI\\GameData.ini")));
+	CHECK(!FileSystem::isForkOwnedPath(AsciiString("Data\\INI\\Object\\AmericaTankReforged.ini")));
+	CHECK(!FileSystem::isForkOwnedPath(AsciiString("Data\\English\\Movies\\EA_LOGO.bik")));
+	CHECK(!FileSystem::isForkOwnedPath(AsciiString("Art\\Textures\\AVPaladin.tga")));
+}
+
+// -modfactions: a mod's own names get its prefix everywhere but the line's first word, a name it does
+// not define stays retail's, and a side name stays text even when the mod also calls a block that.
+TEST(modfactions_prefix_only_the_mods_own_names)
+{
+	bootOnce();
+	ModNamespace names;
+	names.scanLine( 0, "Object AmericaRanger ; the mod's own" );
+	names.scanLine( 0, "Weapon RangerGun" );
+	names.scanLine( 0, "  Weapon = PRIMARY RetailGun" );		// a field, not a definition
+	names.scanLine( 0, "CommandSet GLA CommandSet" );				// The End of Days really has this line
+	names.scanLine( 0, "  Side = GLA" );
+	names.scanLine( 0, "ObjectCreationList OCL_Mine" );
+	names.finishScan( 0 );
+	names.setActive( 0 );
+
+	char line[ 64 ];
+	strcpy( line, "Object AmericaRanger" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "Object M1~AmericaRanger" );
+	// a colon parser's keyword stays the parser's, the name after it is the mod's; a label is neither
+	strcpy( line, "  FactionOCL = Faction:GLA OCL:OCL_Mine" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  FactionOCL = Faction:GLA OCL:M1~OCL_Mine" );
+	strcpy( line, "  DisplayName = OBJECT:OCL_Mine" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  DisplayName = OBJECT:OCL_Mine" );
+	strcpy( line, "  Weapon = PRIMARY RangerGun" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Weapon = PRIMARY M1~RangerGun" );
+	strcpy( line, "  Weapon = SECONDARY RetailGun" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Weapon = SECONDARY RetailGun" );
+	strcpy( line, "  Side = GLA" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Side = GLA" );
+	strcpy( line, "RangerGun = RangerGun" );						// the first word is the field
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "RangerGun = M1~RangerGun" );
+	strcpy( line, "Object AmericaRanger" );
+	CHECK( !names.rewriteLine( line, 23 ) );						// "Object M1~AmericaRanger" needs 24
+	CHECK_STR( line, "Object AmericaRanger" );
+
+	// a finder's miss: the mod's own name stays a miss, anything else is retail's
+	AsciiString retail;
+	CHECK( !names.findRetailName( AsciiString( "M1~AmericaRanger" ), MODNAME_OBJECT, &retail ) );
+	CHECK( names.findRetailName( AsciiString( "M1~RangerGun" ), MODNAME_OBJECT, &retail ) );
+	CHECK_STR( retail.str(), "RangerGun" );
+	CHECK( !names.findRetailName( AsciiString( "M1~RangerGun" ), MODNAME_WEAPON, &retail ) );
+	CHECK( !names.findRetailName( AsciiString( "M2~AmericaRanger" ), MODNAME_OBJECT, &retail ) );	// no second mod
+	CHECK( !names.findRetailName( AsciiString( "AmericaRanger" ), MODNAME_OBJECT, &retail ) );
+	NameKeyType key;
+	CHECK( names.findRetailKey( NAMEKEY( "M1~Upgrade_Retail" ), MODNAME_UPGRADE, &key ) );
+	CHECK_EQ( key, NAMEKEY( "Upgrade_Retail" ) );
+}
+
+// Shockwave Chaos's BlackMarketTank.ini has a 1019-character BuildVariations line of 43 of its own
+// tanks. It fits the file reader, but three characters of "M2~" on each name took it past a buffer of
+// that size, and the game stopped at startup whenever Chaos ran beside another full mod.
+TEST(modfactions_prefixed_line_outgrows_the_raw_line)
+{
+	bootOnce();
+	ModNamespace names;
+	std::string line = "  BuildVariations =";
+	for (Int i = 0; i < 43; ++i)
+	{
+		char name[ 32 ];
+		snprintf( name, sizeof( name ), "ChaosVariationTank_X%02d", i );
+		names.scanLine( 1, (std::string( "Object " ) + name).c_str() );
+		line += " ";
+		line += name;
+	}
+	names.finishScan( 1 );
+	names.setActive( 1 );
+	CHECK( (Int)line.size() < INI_MAX_CHARS_PER_LINE );
+
+	char buffer[ INI_MAX_CHARS_PER_PREFIXED_LINE + 1 ];
+	strcpy( buffer, line.c_str() );
+	CHECK( !names.rewriteLine( buffer, INI_MAX_CHARS_PER_LINE + 1 ) );		// the old buffer
+	CHECK( names.rewriteLine( buffer, sizeof( buffer ) ) );
+	CHECK_EQ( (Int)strlen( buffer ), (Int)line.size() + 43 * 3 );
+	CHECK( (Int)strlen( buffer ) > INI_MAX_CHARS_PER_LINE );
+	CHECK( strstr( buffer, " M2~ChaosVariationTank_X00 " ) != NULL );
+	CHECK( strstr( buffer, " M2~ChaosVariationTank_X42" ) != NULL );
+
+	// the worst a full line can do: a one-letter name in every other character, mod 99's prefix on each
+	ModNamespace worst;
+	worst.scanLine( 98, "Object A" );
+	worst.finishScan( 98 );
+	worst.setActive( 98 );
+	std::string full = "X";
+	while ((Int)full.size() + 2 < INI_MAX_CHARS_PER_LINE)
+		full += " A";
+	strcpy( buffer, full.c_str() );
+	CHECK( worst.rewriteLine( buffer, sizeof( buffer ) ) );
+}
+
+// The Power of the West defines "FXList No", and -modfactions made every "IsGrantable = No" an
+// "M2~No" that parseBool refused: a word the parser reads for itself is never the mod's name.
+TEST(modfactions_never_prefix_a_reserved_word)
+{
+	bootOnce();
+	ModNamespace names;
+	names.scanLine( 0, "FXList No" );
+	names.scanLine( 0, "Upgrade None" );
+	names.scanLine( 0, "FXList FX_Nope" );
+	names.finishScan( 0 );
+	names.setActive( 0 );
+
+	char line[ 64 ];
+	strcpy( line, "  IsGrantable = No" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  IsGrantable = No" );
+	strcpy( line, "  PrerequisiteSciences = None" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  PrerequisiteSciences = None" );
+	strcpy( line, "  FX = FX_Nope" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  FX = M1~FX_Nope" );
+
+	// and a name it gave a block that is also an engine word ("ParticleSystem Explosion") still reads as
+	// that word where only engine words go
+	CHECK( INI::scanBool( "M2~Yes" ) );
+	CHECK_EQ( INI::scanIndexList( "M2~SMALL_ARMS", DamageTypeFlags::getBitNames() ), (Int)DAMAGE_SMALL_ARMS );
+	CHECK_STR( INI::withoutModPrefix( "M~Explosion" ), "M~Explosion" );
+	CHECK_STR( INI::withoutModPrefix( "MX2~Explosion" ), "MX2~Explosion" );
+}
+
+class ModTestArchiveFile : public ArchiveFile
+{
+public:
+	ModTestArchiveFile() { m_file = NULL; }	// the base leaves it to the device's archive to set
+	void add( const char *directory, const char *file )
+	{
+		ArchivedFileInfo info;
+		info.m_filename = file;
+		addFile( AsciiString( directory ), &info );
+	}
+	virtual Bool getFileInfo( const AsciiString&, FileInfo* ) const { return FALSE; }
+	virtual File* openFile( const Char*, Int ) { return NULL; }
+	virtual void closeAllFiles( void ) {}
+	virtual AsciiString getName( void ) { return AsciiString::TheEmptyString; }
+	virtual AsciiString getPath( void ) { return AsciiString::TheEmptyString; }
+	virtual void setSearchPriority( Int ) {}
+	virtual void close( void ) {}
+};
+
+class ModTestArchiveFileSystem : public ArchiveFileSystem
+{
+public:
+	virtual void init( void ) {}
+	virtual void update( void ) {}
+	virtual void reset( void ) {}
+	virtual void postProcessLoad( void ) {}
+	virtual ArchiveFile* openArchiveFile( const Char* ) { return NULL; }
+	virtual void closeArchiveFile( const Char* ) {}
+	virtual void closeAllArchiveFiles( void ) {}
+	virtual void closeAllFiles( void ) {}
+	virtual Bool loadBigFilesFromDirectory( AsciiString, AsciiString, Bool, Bool ) { return FALSE; }
+
+	void addRetail( ArchiveFile *archive, const char *name )
+	{
+		loadIntoDirectoryTree( archive, AsciiString( name ) );
+		m_archiveFileMap[ AsciiString( name ) ] = archive;
+	}
+	using ArchiveFileSystem::keepModsApart;
+	using ArchiveFileSystem::addModArchive;
+};
+
+// -modfactions' focus: retail sees the tree from before any -mod, a mod its own archives, nothing else
+TEST(modfactions_focus_sees_one_set_of_archives)
+{
+	bootOnce();
+	ModTestArchiveFileSystem archives;
+	ModTestArchiveFile *retail = new ModTestArchiveFile, *one = new ModTestArchiveFile, *two = new ModTestArchiveFile;
+	retail->add( "data\\ini\\", "weapon.ini" );
+	retail->add( "data\\ini\\object\\", "a.ini" );
+	one->add( "data\\ini\\", "weapon.ini" );
+	one->add( "data\\ini\\object\\", "b.ini" );
+	two->add( "data\\ini\\object\\", "c.ini" );
+	archives.addRetail( retail, "INIZH.big" );
+	archives.keepModsApart( 2 );
+	archives.addModArchive( 0, one, AsciiString( "Mods\\One\\!one.big" ) );
+	archives.addModArchive( 1, two, AsciiString( "Mods\\Two\\!two.big" ) );
+
+	const AsciiString weapon( "Data\\INI\\Weapon.ini" );
+	CHECK_STR( archives.getArchiveFilenameForFile( weapon ).str(), "INIZH.big" );	// the default view is retail's
+	archives.setFocus( FILE_FOCUS_RETAIL );
+	CHECK_STR( archives.getArchiveFilenameForFile( weapon ).str(), "INIZH.big" );
+	archives.setFocus( 0 );
+	CHECK_STR( archives.getArchiveFilenameForFile( weapon ).str(), "Mods\\One\\!one.big" );
+	archives.setFocus( 1 );
+	CHECK( !archives.doesFileExist( weapon.str() ) );
+
+	FilenameList listed;
+	archives.getFileListInDirectory( AsciiString( "" ), AsciiString( "Data\\INI\\Object\\" ), AsciiString( "*.ini" ), listed, TRUE );
+	CHECK_EQ( (Int)listed.size(), 1 );
+	CHECK( listed.begin()->endsWithNoCase( "c.ini" ) );
+	listed.clear();
+	archives.setFocus( FILE_FOCUS_RETAIL );
+	archives.getFileListInDirectory( AsciiString( "" ), AsciiString( "Data\\INI\\Object\\" ), AsciiString( "*.ini" ), listed, TRUE );
+	CHECK_EQ( (Int)listed.size(), 1 );
+	CHECK( listed.begin()->endsWithNoCase( "a.ini" ) );
+	listed.clear();
+	archives.setFocus( FILE_FOCUS_ALL );
+	archives.getFileListInDirectory( AsciiString( "" ), AsciiString( "Data\\INI\\Object\\" ), AsciiString( "*.ini" ), listed, TRUE );
+	CHECK_EQ( (Int)listed.size(), 1 );
+	CHECK( listed.begin()->endsWithNoCase( "a.ini" ) );
+
+	// a mod's own copy by index, whatever the focus: what an "M<n>~" file name asks for
+	archives.setFocus( 1 );
+	CHECK( archives.doesModFileExist( 0, weapon ) );
+	CHECK( !archives.doesModFileExist( 1, weapon ) );
+	CHECK( archives.doesModFileExist( 1, AsciiString( "Data\\INI\\Object\\c.ini" ) ) );
+	CHECK( !archives.doesModFileExist( 0, AsciiString( "Data\\INI\\Object\\a.ini" ) ) );
+	archives.setFocus( FILE_FOCUS_ALL );
+}
+
+// -modfactions: "M<n>~" on a file name's last part names mod n's copy, only with the switch and a mod n
+TEST(modfactions_split_a_mod_file_name)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	TheWritableGlobalData->m_mods.assign( 2, AsciiString( "Mods\\X" ) );
+	Int mod = -1;
+	AsciiString bare;
+	TheWritableGlobalData->m_modFactions = FALSE;
+	CHECK( !FileSystem::splitModName( AsciiString( "Art\\W3D\\M1~AVRanger.w3d" ), &mod, &bare ) );
+	TheWritableGlobalData->m_modFactions = TRUE;
+	CHECK( FileSystem::splitModName( AsciiString( "Art\\W3D\\M1~AVRanger.w3d" ), &mod, &bare ) );
+	CHECK_EQ( mod, 0 );
+	CHECK_STR( bare.str(), "Art\\W3D\\AVRanger.w3d" );
+	CHECK( FileSystem::splitModName( AsciiString( "m2~exsmoke.tga" ), &mod, &bare ) );
+	CHECK_EQ( mod, 1 );
+	CHECK_STR( bare.str(), "exsmoke.tga" );
+	CHECK( !FileSystem::splitModName( AsciiString( "Art\\W3D\\M3~AVRanger.w3d" ), &mod, &bare ) );	// no third mod
+	CHECK( !FileSystem::splitModName( AsciiString( "M1~Art\\W3D\\AVRanger.w3d" ), &mod, &bare ) );	// not the last part
+	CHECK( !FileSystem::splitModName( AsciiString( "Art\\W3D\\Mx~AVRanger.w3d" ), &mod, &bare ) );
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+// -modfactions: a mod's skirmish scripts name its things as the mod's only where the mod defines that
+// kind of thing under that name
+TEST(modfactions_mod_name_by_type)
+{
+	bootOnce();
+	ModNamespace names;
+	names.scanLine( 0, "Object AmericaTankCrusader" );
+	names.scanLine( 0, "Upgrade Upgrade_AmericaTOWMissile" );
+	names.finishScan( 0 );
+	CHECK_STR( names.modName( 0, MODNAME_OBJECT, AsciiString( "AmericaTankCrusader" ) ).str(), "M1~AmericaTankCrusader" );
+	CHECK_STR( names.modName( 0, MODNAME_UPGRADE, AsciiString( "Upgrade_AmericaTOWMissile" ) ).str(), "M1~Upgrade_AmericaTOWMissile" );
+	CHECK_STR( names.modName( 0, MODNAME_UPGRADE, AsciiString( "AmericaTankCrusader" ) ).str(), "AmericaTankCrusader" );	// not an upgrade
+	CHECK_STR( names.modName( 0, MODNAME_OBJECT, AsciiString( "ChinaTankOverlord" ) ).str(), "ChinaTankOverlord" );		// retail's
+	CHECK_STR( names.modName( 1, MODNAME_OBJECT, AsciiString( "AmericaTankCrusader" ) ).str(), "AmericaTankCrusader" );	// no second mod
+}
+
+// -modfactions: an AI on a mod faction reads its own mod's AIData side, under "M<n>~<side>", and
+// retail's of the side when the mod has none; a retail AI never reads a mod's
+TEST(modfactions_ai_side_lookups_take_the_mods_own_first)
+{
+	bootOnce();
+	CHECK_STR( AI::modSideKey( AsciiString( "America" ), -1 ).str(), "America" );
+	CHECK_STR( AI::modSideKey( AsciiString( "America" ), 1 ).str(), "M2~America" );
+
+	TAiData data;
+	AISideInfo *retail = newInstance(AISideInfo);
+	retail->m_side = "America";
+	data.addSideInfo( retail );
+	AISideInfo *shockwave = newInstance(AISideInfo);
+	shockwave->m_side = AI::modSideKey( AsciiString( "America" ), 0 );
+	data.addSideInfo( shockwave );
+	CHECK( data.findSideInfo( AsciiString( "America" ), -1 ) == retail );
+	CHECK( data.findSideInfo( AsciiString( "America" ), 0 ) == shockwave );
+	CHECK( data.findSideInfo( AsciiString( "America" ), 1 ) == retail );		// a mod without its own entry
+	CHECK( data.findSideInfo( AsciiString( "Russia" ), 1 ) == NULL );
+
+	AISideBuildList *russia = newInstance(AISideBuildList)( AI::modSideKey( AsciiString( "Russia" ), 1 ) );
+	data.addFactionBuildList( russia );
+	CHECK( data.findBuildList( AsciiString( "Russia" ), 1 ) == russia );
+	CHECK( data.findBuildList( AsciiString( "Russia" ), 0 ) == NULL );			// another mod's
+	CHECK( data.findBuildList( AsciiString( "Russia" ), -1 ) == NULL );
+}
+
+// A plain Random stays with retail's armies under any mod: a mod's faction plays only when it is picked
+TEST(modfactions_stay_out_of_a_plain_random)
+{
+	PlayerTemplate faction;
+	CHECK( !faction.isRandomExcluded() );
+	faction.setModIndex( 0 );
+	CHECK( faction.isRandomExcluded() );
+}
+
+// -modfactions: which skirmish player's scripts a computer player runs.  Its own mod's of its side
+// beats retail's, retail's stands in for a mod without any, and another mod's never fits
+TEST(modfactions_skirmish_side_fit)
+{
+	const AsciiString america( "America" );
+	CHECK_EQ( SidesList::skirmishSideFit( america, -1, america, -1 ), 2 );
+	CHECK_EQ( SidesList::skirmishSideFit( america, 0, america, 0 ), 2 );
+	CHECK_EQ( SidesList::skirmishSideFit( america, -1, america, 0 ), 1 );
+	CHECK_EQ( SidesList::skirmishSideFit( america, 1, america, 0 ), 0 );
+	CHECK_EQ( SidesList::skirmishSideFit( america, 0, america, -1 ), 0 );
+	CHECK_EQ( SidesList::skirmishSideFit( AsciiString( "China" ), -1, america, -1 ), 0 );
+}
+
+// -modfactions: a word naming a model, texture or sound the mod ships gets its prefix, so WW3D and the
+// FileSystem serve the mod's copy; art it does not ship stays retail's
+TEST(modfactions_prefix_the_mods_own_art)
+{
+	bootOnce();
+	ModNamespace names;
+	names.addAsset( 0, "Art\\W3D\\AVRanger.W3D" );
+	names.addAsset( 0, "Art\\W3D\\AVRanger_STND.w3d" );
+	names.addAsset( 0, "Art\\Textures\\exsmoke.dds" );
+	names.addAsset( 0, "Data\\Audio\\Sounds\\vrange01a.wav" );
+	names.finishScan( 0 );
+	names.setActive( 0 );
+
+	char line[ 96 ];
+	strcpy( line, "  Model = avranger" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Model = M1~avranger" );
+	strcpy( line, "  Animation = AVRanger_SKL.AVRanger_STND" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Animation = M1~AVRanger_SKL.AVRanger_STND" );
+	strcpy( line, "  ParticleName = EXSmoke.tga" );		// INI says .tga, the mod ships the .dds
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  ParticleName = M1~EXSmoke.tga" );
+	strcpy( line, "  ShadowTexture = EXSmoke" );			// a decal names its texture bare, the engine adds .tga
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  ShadowTexture = M1~EXSmoke" );
+	strcpy( line, "  Sounds = vrange01a vrange01b" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Sounds = M1~vrange01a vrange01b" );
+	strcpy( line, "  Model = AVHumvee" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Model = AVHumvee" );
+	strcpy( line, "  ShowSubObject = AVRanger" );			// a sub-object, not a file
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  ShowSubObject = AVRanger" );
+
+	// a texture named like a number leaves the animation's numbers alone
+	names.addAsset( 0, "Art\\Textures\\6.dds" );
+	strcpy( line, "  IdleAnimation = AVRanger_SKL.AVRanger_STND 0 6" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  IdleAnimation = M1~AVRanger_SKL.AVRanger_STND 0 6" );
+}
+
+// -modfactions: the file in a path-shaped word is its last part, past either slash
+TEST(modfactions_last_path_part)
+{
+	CHECK_EQ( (Int)ModNamespace::lastPathPart( "x.mp3" ), 0 );
+	CHECK_EQ( (Int)ModNamespace::lastPathPart( "Sub\\x.mp3" ), 4 );
+	CHECK_EQ( (Int)ModNamespace::lastPathPart( "A\\B/x.mp3" ), 4 );
+	CHECK_EQ( (Int)ModNamespace::lastPathPart( "Sub\\" ), 4 );
+	CHECK_EQ( (Int)ModNamespace::lastPathPart( "" ), 0 );
+}
+
+// -modfactions: a MusicTrack Filename names the whole file, maybe in a subfolder; the prefix goes on the
+// last part, where FileSystem::splitModName looks for it
+TEST(modfactions_prefix_the_last_part_of_a_file_path)
+{
+	bootOnce();
+	ModNamespace names;
+	names.addAsset( 0, "Data\\Audio\\Tracks\\Sub\\Score01.mp3" );
+	names.addAsset( 0, "Data\\Audio\\Tracks\\Score02.mp3" );
+	names.finishScan( 0 );
+	names.setActive( 0 );
+
+	char line[ 96 ];
+	strcpy( line, "  Filename = Sub\\Score01.mp3" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Filename = Sub\\M1~Score01.mp3" );
+	strcpy( line, "  Filename = Score02.mp3" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Filename = M1~Score02.mp3" );
+	strcpy( line, "  Filename = Sub/Score02.mp3" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Filename = Sub/M1~Score02.mp3" );
+	strcpy( line, "  Filename = Sub\\Retail.mp3" );				// not the mod's: untouched
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Filename = Sub\\Retail.mp3" );
+	strcpy( line, "  Sounds = Score01" );						// a sound event still names the base
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Sounds = M1~Score01" );
+
+	// and the file system takes the prefix back off that part
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	TheWritableGlobalData->m_mods.assign( 1, AsciiString( "Mods\\X" ) );
+	TheWritableGlobalData->m_modFactions = TRUE;
+	Int mod = -1;
+	AsciiString bare;
+	CHECK( FileSystem::splitModName( AsciiString( "Data\\Audio\\Tracks\\Sub\\M1~Score01.mp3" ), &mod, &bare ) );
+	CHECK_EQ( mod, 0 );
+	CHECK_STR( bare.str(), "Data\\Audio\\Tracks\\Sub\\Score01.mp3" );
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+/* Directory listing for ArchiveFileSystem::loadMods folder archives. */
+class LoadModsListingFileSystem : public TestLocalFileSystem
+{
+	static Bool matchSearch( const char *name, const char *searchName )
+	{
+		if( searchName == NULL || searchName[ 0 ] == '\0' || strcmp( searchName, "*.*" ) == 0 || strcmp( searchName, "*" ) == 0 )
+			return TRUE;
+		if( searchName[ 0 ] == '*' && searchName[ 1 ] == '.' )
+		{
+			const char *ext = searchName + 2;
+			const size_t nameLen = strlen( name );
+			const size_t extLen = strlen( ext );
+			if( nameLen < extLen + 1 )
+				return FALSE;
+			return strcasecmp( name + nameLen - extLen, ext ) == 0;
+		}
+		return strcasecmp( name, searchName ) == 0;
+	}
+
+public:
+	virtual void getFileListInDirectory( const AsciiString &currentDirectory, const AsciiString &/*originalDirectory*/,
+		const AsciiString &searchName, FilenameList &filenameList, Bool ) const override
+	{
+		std::error_code ec;
+		const std::filesystem::path root( currentDirectory.str() );
+		if( !std::filesystem::is_directory( root, ec ) )
+			return;
+		AsciiString prefix = currentDirectory;
+		if( !prefix.isEmpty() && !prefix.endsWith( "\\" ) && !prefix.endsWith( "/" ) )
+			prefix.concat( "\\" );
+		for( std::filesystem::directory_iterator it( root, ec ), end; it != end; it.increment( ec ) )
+		{
+			if( ec || !it->is_regular_file( ec ) )
+				continue;
+			const std::string leaf = it->path().filename().string();
+			if( !matchSearch( leaf.c_str(), searchName.str() ) )
+				continue;
+			AsciiString full = prefix;
+			full.concat( leaf.c_str() );
+			filenameList.insert( full );
+		}
+	}
+};
+
+class LoadModsTestArchiveFileSystem : public ModTestArchiveFileSystem
+{
+public:
+	virtual ArchiveFile *openArchiveFile( const Char *filename ) override
+	{
+		if( !TheLocalFileSystem->doesFileExist( filename ) )
+			return NULL;
+		return NEW ModTestArchiveFile;
+	}
+};
+
+static void touchModArchive( const char *path )
+{
+	FILE *fp = fopen( path, "wb" );
+	CHECK( fp != NULL );
+	if( fp != NULL )
+		fclose( fp );
+}
+
+static AsciiString archiveKeyWithBaseName( const ArchiveFileMap &map, const char *base )
+{
+	for( ArchiveFileMap::const_iterator it = map.begin(); it != map.end(); ++it )
+	{
+		const char *slash = strrchr( it->first.str(), '\\' );
+		const char *forward = strrchr( it->first.str(), '/' );
+		const char *name = it->first.str();
+		if( slash != NULL && slash + 1 > name )
+			name = slash + 1;
+		if( forward != NULL && forward + 1 > name )
+			name = forward + 1;
+		if( strcasecmp( name, base ) == 0 )
+			return it->first;
+	}
+	return AsciiString::TheEmptyString;
+}
+
+// ArchiveFileSystem::loadMods lists *.gib beside *.big in a -mod folder.
+TEST(loadmods_discovers_gib_archives_in_a_mod_folder)
+{
+	CHECK( bootOnce() );
+	const char *const dir = "test_loadmods_gib\\";
+	std::error_code ec;
+	std::filesystem::remove_all( std::filesystem::path( dir ), ec );
+	std::filesystem::create_directories( std::filesystem::path( dir ), ec );
+	touchModArchive( "test_loadmods_gib\\ModPack.gib" );
+	touchModArchive( "test_loadmods_gib\\extra.big" );
+
+	LoadModsListingFileSystem listing;
+	LocalFileSystem *const localBefore = TheLocalFileSystem;
+	TheLocalFileSystem = &listing;
+	LoadModsTestArchiveFileSystem archives;
+	ArchiveFileSystem *const archiveBefore = TheArchiveFileSystem;
+	TheArchiveFileSystem = &archives;
+
+	GlobalData *const saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	TheWritableGlobalData->m_mods.push_back( AsciiString( dir ) );
+	TheWritableGlobalData->m_modFactions = FALSE;
+
+	archives.loadMods();
+
+	CHECK( archives.getArchiveFileMap().count( AsciiString( "test_loadmods_gib\\ModPack.gib" ) ) == 1 );
+	CHECK( archives.getArchiveFileMap().count( AsciiString( "test_loadmods_gib\\extra.big" ) ) == 1 );
+
+	TheWritableGlobalData = saved;
+	TheArchiveFileSystem = archiveBefore;
+	TheLocalFileSystem = localBefore;
+	std::filesystem::remove_all( std::filesystem::path( dir ), ec );
+}
+
+// A later -mod layer's archive with the same base name shadows an earlier layer's copy (Hanpatch-style).
+TEST(loadmods_later_layer_shadows_same_basename_archive)
+{
+	CHECK( bootOnce() );
+	const char *const early = "test_loadmods_early\\";
+	const char *const late = "test_loadmods_late\\";
+	std::error_code ec;
+	std::filesystem::remove_all( std::filesystem::path( early ), ec );
+	std::filesystem::remove_all( std::filesystem::path( late ), ec );
+	std::filesystem::create_directories( std::filesystem::path( early ), ec );
+	std::filesystem::create_directories( std::filesystem::path( late ), ec );
+	touchModArchive( "test_loadmods_early\\OnlyEarly.big" );
+	touchModArchive( "test_loadmods_early\\SharedPatch.big" );
+	touchModArchive( "test_loadmods_late\\SharedPatch.big" );
+
+	LoadModsListingFileSystem listing;
+	LocalFileSystem *const localBefore = TheLocalFileSystem;
+	TheLocalFileSystem = &listing;
+	LoadModsTestArchiveFileSystem archives;
+	ArchiveFileSystem *const archiveBefore = TheArchiveFileSystem;
+	TheArchiveFileSystem = &archives;
+
+	GlobalData *const saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	TheWritableGlobalData->m_mods.push_back( AsciiString( early ) );
+	TheWritableGlobalData->m_mods.push_back( AsciiString( late ) );
+	TheWritableGlobalData->m_modFactions = FALSE;
+
+	archives.loadMods();
+
+	const AsciiString shared = archiveKeyWithBaseName( archives.getArchiveFileMap(), "SharedPatch.big" );
+	CHECK( shared.isNotEmpty() );
+	CHECK( shared.endsWithNoCase( "test_loadmods_late\\SharedPatch.big" ) );
+	CHECK( archives.getArchiveFileMap().count( AsciiString( "test_loadmods_early\\SharedPatch.big" ) ) == 0 );
+	CHECK( archives.getArchiveFileMap().count( AsciiString( "test_loadmods_early\\OnlyEarly.big" ) ) == 1 );
+	CHECK_STR( archives.modLayerOf( shared ).str(), late );
+
+	TheWritableGlobalData = saved;
+	TheArchiveFileSystem = archiveBefore;
+	TheLocalFileSystem = localBefore;
+	std::filesystem::remove_all( std::filesystem::path( early ), ec );
+	std::filesystem::remove_all( std::filesystem::path( late ), ec );
+}
+
+TEST(mod_switches_keep_modfactions_opt_in)
+{
+	CHECK( bootOnce() );
+	const std::filesystem::path modDir = std::filesystem::current_path() / "test_mod_switches";
+	std::error_code ec;
+	std::filesystem::remove_all( modDir, ec );
+	std::filesystem::create_directories( modDir, ec );
+	const std::filesystem::path modModFile = modDir / "Only.big";
+	touchModArchive( modModFile.string().c_str() );
+
+	LoadModsListingFileSystem listing;
+	LocalFileSystem *const localBefore = TheLocalFileSystem;
+	TheLocalFileSystem = &listing;
+	LoadModsTestArchiveFileSystem archives;
+	ArchiveFileSystem *const archiveBefore = TheArchiveFileSystem;
+	TheArchiveFileSystem = &archives;
+
+	GlobalData *const saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	char exe[] = "generals.exe";
+	char mod[] = "-mod";
+	std::string modPathValue = modModFile.string();
+	std::vector<char> modPathStorage( modPathValue.begin(), modPathValue.end() );
+	modPathStorage.push_back( '\0' );
+	char *modPath = &modPathStorage[0];
+	char *argvMod[] = { exe, mod, modPath };
+	parseModCommandLine( 3, argvMod );
+	CHECK( TheGlobalData->m_mods.size() == 1 );
+	CHECK( !TheGlobalData->m_modFactions );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	char modfactions[] = "-modfactions";
+	char *argvModFactions[] = { exe, modfactions, mod, modPath };
+	parseModCommandLine( 4, argvModFactions );
+	CHECK( TheGlobalData->m_mods.size() == 1 );
+	CHECK( TheGlobalData->m_modFactions );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+	TheArchiveFileSystem = archiveBefore;
+	TheLocalFileSystem = localBefore;
+	std::filesystem::remove_all( modDir, ec );
+}
+
+TEST(mod_maps_are_kept_in_merged_tree_without_modfactions)
+{
+	CHECK( bootOnce() );
+	ModTestArchiveFileSystem merged;
+	ModTestArchiveFile *modArchive = new ModTestArchiveFile;
+	modArchive->add( "maps\\rotr\\", "shell.map" );
+
+	GlobalData *const saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	TheWritableGlobalData->m_mods.push_back( AsciiString( "Mods\\ROTR\\" ) );
+	TheWritableGlobalData->m_modFactions = FALSE;
+	merged.addModArchive( 0, modArchive, AsciiString( "Mods\\ROTR\\Maps.big" ) );
+	CHECK( merged.doesFileExist( "Maps\\ROTR\\Shell.map" ) );
+
+	ModTestArchiveFileSystem apart;
+	ModTestArchiveFile *modArchiveApart = new ModTestArchiveFile;
+	modArchiveApart->add( "maps\\rotr\\", "shell.map" );
+	TheWritableGlobalData->m_modFactions = TRUE;
+	apart.addModArchive( 0, modArchiveApart, AsciiString( "Mods\\ROTR\\Maps.big" ) );
+	CHECK( !apart.doesFileExist( "Maps\\ROTR\\Shell.map" ) );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+TEST(mod_loose_copy_of_a_fork_owned_path_wins_without_modfactions)
+{
+	CHECK( bootOnce() );
+	const char *const root = "test_mod_loose_owned";
+	const char *const modRoot = "test_mod_loose_owned\\Mod\\";
+	std::error_code ec;
+	std::filesystem::remove_all( std::filesystem::path( root ), ec );
+	std::filesystem::create_directories( std::filesystem::path( modRoot ), ec );
+	std::filesystem::create_directories( std::filesystem::path( "test_mod_loose_owned\\Data\\INI" ), ec );
+	std::filesystem::create_directories( std::filesystem::path( "test_mod_loose_owned\\Mod\\Data\\INI" ), ec );
+	writeFile( "test_mod_loose_owned\\Data\\INI\\RankReforged.ini", "Retail fork-owned copy\n" );
+	writeFile( "test_mod_loose_owned\\Mod\\Data\\INI\\RankReforged.ini", "Mod copy\n" );
+
+	LoadModsListingFileSystem listing;
+	LocalFileSystem *const localBefore = TheLocalFileSystem;
+	TheLocalFileSystem = &listing;
+	ModTestArchiveFileSystem archives;
+	ArchiveFileSystem *const archiveBefore = TheArchiveFileSystem;
+	TheArchiveFileSystem = &archives;
+	const std::filesystem::path home = std::filesystem::current_path();
+	std::filesystem::current_path( std::filesystem::path( root ) );
+
+	GlobalData *const saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	TheWritableGlobalData->m_mods.push_back( AsciiString( "Mod\\" ) );
+	TheWritableGlobalData->m_modFactions = FALSE;
+	CHECK( TheFileSystem->modLooseFile( AsciiString( "Data\\INI\\RankReforged.ini" ) ).isNotEmpty() );
+
+	TheWritableGlobalData->m_modFactions = TRUE;
+	CHECK( TheFileSystem->modLooseFile( AsciiString( "Data\\INI\\RankReforged.ini" ) ).isEmpty() );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+	std::filesystem::current_path( home );
+	TheArchiveFileSystem = archiveBefore;
+	TheLocalFileSystem = localBefore;
+	std::filesystem::remove_all( std::filesystem::path( root ), ec );
 }
 
 #include "Common/GameState.h"
@@ -29760,7 +30571,7 @@ namespace {
 	}
 }
 
-/* A Türkiye model is loose (the master, every player has it) and again in ReforgedTurkiye.big with
+/* A fork model is loose (the master, every player has it) and again in a Reforged batch .big with
 	 its LODs, the full level a high-resolution rebuild.  The batch's copy is drawn only when it changes
 	 nothing the logic reads: the animations byte for byte, the hierarchy too but for WHEEL_[LR]<nn>
 	 pivots hung off the master's, the HLOD's names, every record naming a mesh the file defines, and
@@ -29858,7 +30669,7 @@ TEST(reforged_lod_copy_is_drawn_only_when_it_keeps_what_the_logic_reads)
 		familyFallback[0], familyWheeled[1], familyFallback[1] };
 	MountOrderFileSystem fs;
 	fs.mountRetail( new ServingArchive( retail, retailBytes ), "W3DZH.big", FALSE );
-	fs.mountReforged( new ServingArchive( batch, batchBytes ), "ReforgedTurkiye.big" );
+	fs.mountReforged( new ServingArchive( batch, batchBytes ), "ReforgedGLA.big" );
 
 	ArchiveFileSystem *const before = TheArchiveFileSystem;
 	TheArchiveFileSystem = &fs;
@@ -29958,7 +30769,7 @@ TEST(a_retail_texture_comes_only_from_the_games_own_sources)
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedSkins.big" ) ) );
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedFracture.big" ) ) );
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "C:\\Run\\reforgedusa.BIG" ) ) );
-	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedTurkiye.big" ) ) );
+	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedGLA.big" ) ) );
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedNeutralG.big" ) ) );
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedTextures.big" ) ) );
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedTerrain.big" ) ) );
@@ -30311,7 +31122,7 @@ TEST(a_designator_ends_on_the_face_of_the_target_it_sees)
 	CHECK_NEAR( edge.x, 100.0f, 0.001f );
 }
 
-/** Turkiye's two weapon bonuses resolve by the names the INI writes (WeaponBonus = MARK_AND_RAIN ...,
+/** Fork weapon bonuses resolve by the names the INI writes (WeaponBonus = MARK_AND_RAIN ...,
 	 BonusCondition = FORWARD_POST), the name table ends where the enum does, and the enum still fits the
 	 32-bit WeaponBonusConditionFlags. */
 TEST(weapon_bonus_names_resolve_mark_and_rain_and_forward_post)
@@ -30322,248 +31133,6 @@ TEST(weapon_bonus_names_resolve_mark_and_rain_and_forward_post)
 	CHECK_EQ( INI::scanIndexList( "MARK_AND_RAIN", TheWeaponBonusNames ), (Int)WEAPONBONUSCONDITION_MARK_AND_RAIN );
 	CHECK_EQ( INI::scanIndexList( "FORWARD_POST", TheWeaponBonusNames ), (Int)WEAPONBONUSCONDITION_FORWARD_POST );
 	CHECK_EQ( INI::scanIndexList( "ENTHUSIASTIC", TheWeaponBonusNames ), (Int)WEAPONBONUSCONDITION_ENTHUSIASTIC );
-}
-
-#include <set>
-#include "Common/AudioEventInfo.h"
-
-/* A wav's format chunk, read the way any player's mixer would: RIFF, WAVE, then chunks until "fmt ". */
-static Bool readWavFormat( const std::string &path, Int &channels, Int &rate, Int &bits )
-{
-	std::ifstream wav( path.c_str(), std::ios::binary );
-	unsigned char head[ 12 ];
-	if( !wav.read( (char *)head, 12 ) || memcmp( head, "RIFF", 4 ) != 0 || memcmp( head + 8, "WAVE", 4 ) != 0 )
-		return FALSE;
-	unsigned char chunk[ 8 ];
-	while( wav.read( (char *)chunk, 8 ) )
-	{
-		UnsignedInt size = chunk[ 4 ] | ( chunk[ 5 ] << 8 ) | ( chunk[ 6 ] << 16 ) | ( (UnsignedInt)chunk[ 7 ] << 24 );
-		if( memcmp( chunk, "fmt ", 4 ) == 0 )
-		{
-			unsigned char fmt[ 16 ];
-			if( size < 16 || !wav.read( (char *)fmt, 16 ) )
-				return FALSE;
-			if( ( fmt[ 0 ] | ( fmt[ 1 ] << 8 ) ) != 1 )		// PCM
-				return FALSE;
-			channels = fmt[ 2 ] | ( fmt[ 3 ] << 8 );
-			rate = fmt[ 4 ] | ( fmt[ 5 ] << 8 ) | ( fmt[ 6 ] << 16 ) | ( fmt[ 7 ] << 24 );
-			bits = fmt[ 14 ] | ( fmt[ 15 ] << 8 );
-			return TRUE;
-		}
-		wav.seekg( size + ( size & 1 ), std::ios::cur );
-	}
-	return FALSE;
-}
-
-/* The Turkiye events a data file names in fields starting with `key`, as written in the file. */
-static std::set<std::string> turkiyeEventsNamed( const char *file, const char *key )
-{
-	std::ifstream data( std::string( ZH_CODE_DIR ) + file );
-	CHECK( data.good() );
-	std::set<std::string> named;
-	std::string line;
-	const size_t keyLength = strlen( key );
-	while( std::getline( data, line ) )
-	{
-		size_t start = line.find_first_not_of( " \t" );
-		size_t equals = line.find( '=' );
-		if( start == std::string::npos || equals == std::string::npos || line.compare( start, keyLength, key ) != 0 )
-			continue;
-		size_t value = line.find_first_not_of( " \t", equals + 1 );
-		if( value == std::string::npos )
-			continue;
-		std::string event = line.substr( value, line.find_first_of( " \t\r;", value ) - value );
-		if( event.compare( 0, 7, "Turkiye" ) == 0 )
-			named.insert( event );
-	}
-	return named;
-}
-
-/* Every event in `named` parsed and every wav it names is in `sounds` at `rate`, mono 16-bit PCM;
-	 the wavs go into `heard`, and the count of new ones is returned. */
-static Int checkTurkiyeEventWavs( const std::set<std::string> &named, const std::string &sounds, Int wantRate,
-	std::set<std::string> &heard )
-{
-	Int added = 0;
-	for( std::set<std::string>::const_iterator it = named.begin(); it != named.end(); ++it )
-	{
-		const AudioEventInfo *info = TheAudio->findAudioEventInfo( AsciiString( it->c_str() ) );
-		if( info == NULL )
-			printf( "  no AudioEvent %s in VoiceReforged.ini\n", it->c_str() );
-		CHECK( info != NULL );
-		if( info == NULL )
-			continue;
-		CHECK( !info->m_sounds.empty() );
-		for( size_t i = 0; i < info->m_sounds.size(); ++i )
-		{
-			const std::string name = info->m_sounds[ i ].str();
-			if( !heard.insert( name ).second )
-				continue;
-			++added;
-			Int channels = 0, rate = 0, bits = 0;
-			const Bool read = readWavFormat( sounds + name + ".wav", channels, rate, bits );
-			if( !read || channels != 1 || rate != wantRate || bits != 16 )
-				printf( "  %s.wav: %s, %d ch, %d Hz, %d bit\n", name.c_str(), read ? "read" : "missing", channels, rate, bits );
-			CHECK( read );
-			CHECK_EQ( channels, 1 );
-			CHECK_EQ( rate, wantRate );
-			CHECK_EQ( bits, 16 );
-		}
-	}
-	return added;
-}
-
-/** Every Turkiye unit speaks in its own voice, and the Mehmetcik fires his own rifle. Each Voice
-	 field in TurkiyeReforged.ini and each FireSound in TurkiyeWeaponReforged.ini that names a Turkiye
-	 event finds it in VoiceReforged.ini through the game's own parser, every wav those events name is
-	 in Data/Audio/Sounds (voices in EA's speech format, 22050 Hz mono 16-bit PCM; weapons at EA's
-	 weapon rate, 44100 Hz mono 16-bit), and no wav there is left unnamed. 98 voice events over 20
-	 units, 291 lines; 2 weapon events, 8 shots. A unit that lost its voice or its gun, an event
-	 renamed on one side only or a file left out of the folder all fail here. */
-TEST(turkiye_unit_voices_resolve_to_events_and_wavs)
-{
-	CHECK( bootOnce() );
-
-	AudioManager *savedAudio = TheAudio;
-	if( savedAudio == NULL )
-		TheAudio = NEW NullAudioManager;
-
-	CHECK( loadIni( ZH_CODE_DIR "/Data/INI/VoiceReforged.ini" ) );
-
-	const std::set<std::string> voices = turkiyeEventsNamed( "/Data/INI/TurkiyeReforged.ini", "Voice" );
-	CHECK_EQ( (Int)voices.size(), 98 );
-	const std::set<std::string> weapons = turkiyeEventsNamed( "/Data/INI/TurkiyeWeaponReforged.ini", "FireSound" );
-	CHECK( weapons.count( "TurkiyeMehmetcikWeapon" ) == 1 );
-	CHECK( weapons.count( "TurkiyeMehmetcikWeaponMpt" ) == 1 );
-	CHECK_EQ( (Int)weapons.size(), 2 );
-
-	const std::string sounds = std::string( ZH_CODE_DIR ) + "/Data/Audio/Sounds/";
-	std::set<std::string> heard;
-	CHECK_EQ( checkTurkiyeEventWavs( voices, sounds, 22050, heard ), 291 );
-	CHECK_EQ( checkTurkiyeEventWavs( weapons, sounds, 44100, heard ), 8 );
-	CHECK_EQ( (Int)heard.size(), 299 );
-
-	Int onDisk = 0;
-	for( const std::filesystem::directory_entry &entry : std::filesystem::directory_iterator( sounds ) )
-	{
-		if( entry.path().extension() != ".wav" )
-			continue;
-		++onDisk;
-		if( heard.count( entry.path().stem().string() ) == 0 )
-			printf( "  %s is in the folder and named by no event\n", entry.path().filename().string().c_str() );
-	}
-	CHECK_EQ( onDisk, 299 );
-
-	if( savedAudio == NULL )
-	{
-		delete TheAudio;
-		TheAudio = NULL;
-	}
-}
-
-#include "GameClient/Eva.h"
-
-/** Turkiye has an announcer of her own. EvaReforged.ini, parsed after an EA block the way Eva::init
-	 reads it after Eva.ini, adds a Turkiye side to the event and keeps EA's side and priority; every
-	 event with a Turkiye side names one DialogEvent from VoiceReforged.ini, a speech stream whose wav
-	 is in Data/Audio/Speech in EA's speech format, and no wav there is left unnamed. 36 events, the
-	 ones America has a real line for: an event dropped from the file, a line renamed on one side only
-	 or a wav missing from the folder fail here, and so does a parser that drops a block for a name
-	 already defined, which is what EA's did. */
-TEST(turkiye_announcer_speaks_every_event_america_does)
-{
-	CHECK( bootOnce() );
-
-	AudioManager *savedAudio = TheAudio;
-	if( savedAudio == NULL )
-		TheAudio = NEW NullAudioManager;
-	Eva *savedEva = TheEva;
-	TheEva = NEW Eva;
-
-	writeFile( TEST_INI,
-		"EvaEvent LowPower\r\n"
-		"  Priority = 2\r\n"
-		"  SideSounds\r\n"
-		"    Side = America\r\n"
-		"    Sounds = EvaUSA_LowPower\r\n"
-		"  End\r\n"
-		"End\r\n" );
-	CHECK( loadIni( TEST_INI ) );
-	remove( TEST_INI );
-	CHECK( loadIni( ZH_CODE_DIR "/Data/INI/VoiceReforged.ini" ) );
-	CHECK( loadIni( ZH_CODE_DIR "/Data/INI/EvaReforged.ini" ) );
-
-	const EvaCheckInfo *lowPower = TheEva->getEvaCheckInfo( AsciiString( "LowPower" ) );
-	CHECK( lowPower != NULL );
-	if( lowPower != NULL )
-	{
-		CHECK_EQ( (Int)lowPower->m_priority, 2 );
-		CHECK_EQ( (Int)lowPower->m_evaSideSounds.size(), 2 );
-		if( lowPower->m_evaSideSounds.size() == 2 )
-		{
-			CHECK( lowPower->m_evaSideSounds[ 0 ].m_side == "America" );
-			CHECK( lowPower->m_evaSideSounds[ 1 ].m_side == "Turkiye" );
-		}
-	}
-
-	const std::string speech = std::string( ZH_CODE_DIR ) + "/Data/Audio/Speech/";
-	std::set<std::string> heard;
-	Int events = 0;
-	for( Int m = EVA_FIRST; m < EVA_COUNT; ++m )
-	{
-		const EvaCheckInfo *check = TheEva->getEvaCheckInfo( Eva::messageToName( (EvaMessage)m ) );
-		if( check == NULL )
-			continue;
-		for( size_t s = 0; s < check->m_evaSideSounds.size(); ++s )
-		{
-			const EvaSideSounds &side = check->m_evaSideSounds[ s ];
-			if( side.m_side != "Turkiye" )
-				continue;
-			++events;
-			CHECK_EQ( (Int)side.m_soundNames.size(), 1 );
-			for( size_t n = 0; n < side.m_soundNames.size(); ++n )
-			{
-				const AudioEventInfo *info = TheAudio->findAudioEventInfo( side.m_soundNames[ n ] );
-				if( info == NULL )
-					printf( "  %s names %s, which VoiceReforged.ini lacks\n", Eva::messageToName( (EvaMessage)m ).str(), side.m_soundNames[ n ].str() );
-				CHECK( info != NULL );
-				if( info == NULL )
-					continue;
-				CHECK( info->m_soundType == AT_Streaming );
-				const std::string file = info->m_filename.str();
-				CHECK( heard.insert( file ).second );
-				Int channels = 0, rate = 0, bits = 0;
-				const Bool read = readWavFormat( speech + file, channels, rate, bits );
-				if( !read || channels != 1 || rate != 22050 || bits != 16 )
-					printf( "  %s: %s, %d ch, %d Hz, %d bit\n", file.c_str(), read ? "read" : "missing", channels, rate, bits );
-				CHECK( read );
-				CHECK_EQ( channels, 1 );
-				CHECK_EQ( rate, 22050 );
-				CHECK_EQ( bits, 16 );
-			}
-		}
-	}
-	CHECK_EQ( events, 36 );
-	CHECK_EQ( (Int)heard.size(), 36 );
-
-	Int onDisk = 0;
-	for( const std::filesystem::directory_entry &entry : std::filesystem::directory_iterator( speech ) )
-	{
-		if( entry.path().extension() != ".wav" )
-			continue;
-		++onDisk;
-		if( heard.count( entry.path().filename().string() ) == 0 )
-			printf( "  %s is in the folder and named by no event\n", entry.path().filename().string().c_str() );
-	}
-	CHECK_EQ( onDisk, 36 );
-
-	delete TheEva;
-	TheEva = savedEva;
-	if( savedAudio == NULL )
-	{
-		delete TheAudio;
-		TheAudio = NULL;
-	}
 }
 
 // The online login registers email, nick, password, birth date, keep-signed-in, Sign In, Create Account,

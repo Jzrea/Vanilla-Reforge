@@ -150,6 +150,9 @@ Shell::~Shell( void )
 //-------------------------------------------------------------------------------------------------
 void Shell::destroyScreenStack( void )
 {
+	m_pendingPush = FALSE;
+	m_pendingPushName.set( "" );
+
 	WindowLayout *screen = top();
 	while( screen )
 	{

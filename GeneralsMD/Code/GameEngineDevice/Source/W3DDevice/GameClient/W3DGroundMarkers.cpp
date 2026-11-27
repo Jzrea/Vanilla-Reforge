@@ -48,7 +48,6 @@
 #include "GameLogic/Module/DeliverPayloadAIUpdate.h"
 #include "GameLogic/Module/OCLSpecialPower.h"
 #include "GameLogic/Module/ParticleUplinkCannonUpdate.h"
-#include "GameLogic/Module/SwarmStrikeSpecialPower.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
 #include "GameLogic/Module/SpectreGunshipDeploymentUpdate.h"
@@ -649,38 +648,6 @@ static const OCLSpecialPower *findOCLPower( const Object *caster, const SpecialP
 	return NULL;
 }
 
-/// whether this power is the caster's SwarmStrikeSpecialPower (the Kargu swarm, the swarm munition)
-static Bool findSwarmPower( const Object *caster, const SpecialPowerTemplate *power )
-{
-	static const NameKeyType key_SwarmStrikeSpecialPower = NAMEKEY( "SwarmStrikeSpecialPower" );
-	for( BehaviorModule **m = caster->getBehaviorModules(); *m; ++m )
-		if( (*m)->getModuleNameKey() == key_SwarmStrikeSpecialPower
-				&& ( (const SpecialPowerModule *)( *m ) )->getSpecialPowerTemplate() == power )
-			return TRUE;
-	return FALSE;
-}
-
-/** How many munitions a swarm power sends, read as SwarmStrikeSpecialPower reads it: the first
-	* UpgradeTargetCount whose sciences the caster's player all owns, else TargetCount; read only. */
-static Int swarmTargetCount( const Object *caster, const SpecialPowerTemplate *power )
-{
-	if( caster == NULL || power == NULL )
-		return 3;
-	const Player *player = caster->getControllingPlayer();
-	const ModuleInfo &info = caster->getTemplate()->getBehaviorModuleInfo();
-	for( Int i = 0; i < info.getCount(); ++i )
-	{
-		if( info.getNthName( i ).compareNoCase( "SwarmStrikeSpecialPower" ) != 0 )
-			continue;
-		const SwarmStrikeSpecialPowerModuleData *data = (const SwarmStrikeSpecialPowerModuleData *)info.getNthData( i );
-		if( data == NULL || data->m_specialPowerTemplate != power )
-			continue;
-		const SwarmStrikeSpecialPowerModuleData::UpgradeTargetCount *up = findFirstOwnedEntry( player, data->m_upgradeTargetCount );
-		return up != NULL ? up->m_count : data->m_targetCount;
-	}
-	return 3;
-}
-
 static DeliverPayloadAIUpdate *findDeliverPayload( Object *obj )
 {
 	static const NameKeyType key_DeliverPayloadAIUpdate = NAMEKEY( "DeliverPayloadAIUpdate" );
@@ -700,12 +667,9 @@ static const PowerGlyph POWER_GLYPHS[] =
 {
 	{ "SpectreGunship", GLYPH_RETICLE },
 	{ "ParticleUplinkCannon", GLYPH_BEAM },	{ "LaserCannon", GLYPH_BEAM },
-	{ "CruiseMissile", GLYPH_MISSILE },			{ "TurkiyeTayfun", GLYPH_BALLISTIC },
+	{ "CruiseMissile", GLYPH_MISSILE },
 	{ "NeutronMissile", GLYPH_NUKE },				{ "NukeDrop", GLYPH_NUKE },					{ "HelixNukeBomb", GLYPH_NUKE },
 	{ "ScudStorm", GLYPH_SCUD },
-	{ "TurkiyeKarguSwarm", GLYPH_DRONES },	{ "TurkiyeSwarmMunition", GLYPH_SWARM },
-	{ "TurkiyeElectronicBlinding", GLYPH_JAM },	{ "TurkiyeUavRecon", GLYPH_UAV },
-	{ "TurkiyeAllyAid", GLYPH_CRATE },			{ "TurkiyeRapidDeployment", GLYPH_PARA },	{ "TurkiyeCommandoRaid", GLYPH_PARA },
 	{ "Paradrop", GLYPH_PARA },							{ "CrateDrop", GLYPH_CRATE },				{ "LeafletDrop", GLYPH_LEAFLET },
 	{ "A10Thunderbolt", GLYPH_VOLLEY },			{ "CarpetBomb", GLYPH_BOMBS },			{ "DaisyCutter", GLYPH_BLAST },
 	{ "NapalmBomb", GLYPH_FLAME },					{ "NapalmStrike", GLYPH_FLAME },		{ "AnthraxBomb", GLYPH_TOXIN },
@@ -740,13 +704,10 @@ static const PowerDesign POWER_DESIGNS[] =
 {
 	{ "SpectreGunship", DESIGN_SPECTRE, FINISH_USA },					{ "ParticleUplinkCannon", DESIGN_PARTICLE, FINISH_USA },
 	{ "LaserCannon", DESIGN_LASER, FINISH_USA },							{ "CruiseMissile", DESIGN_CRUISE, FINISH_USA },
-	{ "TurkiyeTayfun", DESIGN_TAYFUN, FINISH_TUR },						{ "HelixNukeBomb", DESIGN_HNUKE, FINISH_CHINA },
+	{ "HelixNukeBomb", DESIGN_HNUKE, FINISH_CHINA },
 	{ "NapalmBomb", DESIGN_HNAPALM, FINISH_CHINA },						{ "NeutronMissile", DESIGN_NEUTRON, FINISH_CHINA },
 	{ "NukeDrop", DESIGN_NEUTRON, FINISH_GLA },								{ "ScudStorm", DESIGN_SCUD, FINISH_GLA },
-	{ "TurkiyeKarguSwarm", DESIGN_KARGU, FINISH_TUR },				{ "TurkiyeSwarmMunition", DESIGN_SWARM, FINISH_TUR },
-	{ "TurkiyeElectronicBlinding", DESIGN_BLIND, FINISH_TUR },	{ "TurkiyeUavRecon", DESIGN_UAV, FINISH_TUR },
-	{ "TurkiyeAllyAid", DESIGN_ALLYAID, FINISH_TUR },					{ "TurkiyeRapidDeployment", DESIGN_RAPID, FINISH_TUR },
-	{ "TurkiyeCommandoRaid", DESIGN_COMMANDO, FINISH_TUR },		{ "TankParadrop", DESIGN_TANKDROP, FINISH_CHINA },
+	{ "TankParadrop", DESIGN_TANKDROP, FINISH_CHINA },
 	{ "Paradrop", DESIGN_PARADROP, FINISH_USA },							{ "CrateDrop", DESIGN_CRATE, FINISH_USA },
 	{ "LeafletDrop", DESIGN_LEAFLET, FINISH_USA },						{ "A10Thunderbolt", DESIGN_A10, FINISH_USA },
 	{ "ChinaCarpetBomb", DESIGN_CCARPET, FINISH_CHINA },			{ "CarpetBomb", DESIGN_B3, FINISH_USA },
@@ -964,18 +925,6 @@ static void planLane( Marker &m, const Object *caster, const SpecialPowerTemplat
 		planSpectre( m, caster );
 		return;
 	}
-	if( findSwarmPower( caster, power ) )
-	{
-		// the Kargu drones scramble off the caster's own runways and the swarm munition flies from it,
-		// so the run starts at the building, not at the map's edge, and ends in the dive
-		if( setLaneEnds( m, caster->getPosition()->x, caster->getPosition()->y, m.x, m.y ) )
-		{
-			m.exitStub = FALSE;
-			m.fromCaster = TRUE;
-		}
-		return;
-	}
-
 	const OCLSpecialPower *sp = findOCLPower( caster, power );
 	if( sp == NULL || sp->isAirlift() || sp->getCreateLoc() != CREATE_AT_EDGE_NEAR_SOURCE )
 		return;
@@ -1134,7 +1083,7 @@ static void describeDesign( Marker &m, const Object *caster, const SpecialPowerT
 		case DESIGN_KARGU:		m.tint = TINT_ORANGE;	break;
 		case DESIGN_SWARM:
 			m.tint = TINT_ORANGE;
-			m.swarmCount = swarmTargetCount( caster, power );
+			m.swarmCount = 3;
 			break;
 		case DESIGN_LASER:
 		case DESIGN_TAYFUN:
