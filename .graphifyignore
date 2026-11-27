@@ -1,0 +1,68 @@
+# Exclude from Graphify corpus (see graphify detect / .graphifyignore)
+# Live docs under docs/ (bugfix, porting, *.md) are INCLUDED.
+# Do not blanket-ignore docs/ — that caused stale agent answers elsewhere.
+build/
+build64/
+build-perf/
+build-fx/
+build-mac/
+build-linux/
+graphify-out/
+.agents/
+.claude/
+.continue/
+.cursor/
+.idea/
+raw/
+.tmp/
+.env
+.env.*
+*.pem
+
+# Binary / packaged game assets (not useful for architecture queries)
+**/Code/Data/Art/
+**/Code/Data/Audio/
+**/Code/Data/Cinema/
+**/Code/Data/Cursors/
+**/Code/Data/French/
+**/Code/Data/German/
+**/Code/Data/Russian/
+**/Code/Data/Turkish/
+**/Code/Data/Ukrainian/
+**/Code/Data/Scenarios/
+**/Code/Data/Window/
+**/Tools/wnd/
+
+# Compiled / media / locked binary formats
+*.dds
+*.tga
+*.big
+*.wak
+*.w3d
+*.csf
+*.exe
+*.pdb
+*.obj
+*.lib
+*.dll
+*.so
+*.dylib
+*.a
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.mp3
+*.wav
+*.ogg
+*.bmp
+*.ico
+*.psd
+*.blend
+
+# Lockfiles / package noise if present
+pnpm-lock.yaml
+package-lock.json
+yarn.lock
+node_modules/

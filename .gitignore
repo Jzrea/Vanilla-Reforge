@@ -19,7 +19,6 @@ build.local.bat
 build.local.sh
 
 CLAUDE.md
-AGENTS.md
 
 # graphify knowledge-graph output + extraction cache (derived, ~230 MB)
 **/graphify-out/
