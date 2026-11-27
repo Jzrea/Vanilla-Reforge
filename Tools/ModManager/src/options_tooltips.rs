@@ -38,6 +38,9 @@ pub fn for_control(id: &str) -> Option<String> {
         "FrameRateLimit" => tip!(
             "The most pictures a second the game draws, in a match and in the menus. A lower limit keeps the graphics card cooler and quieter and does not slow the game down. Off runs a match as fast as the machine draws and holds the menus at 60."
         ),
+        "ShowFPS" => tip!(
+            "Shows how many pictures a second the game is drawing, in the top left corner, in menus and in a match."
+        ),
         "Gamma" => tip!("Adjust the brightness of the game."),
         "StructureCollapse" => tip!(
             "A destroyed building sinks into the ground under the blast instead of vanishing in one frame, or swapping to its rubble in one. Only your picture changes: it blocks nothing, nothing in the game reads it, and other players see their own setting. Direct3D 11 only, and off under Classic Graphics."
@@ -73,8 +76,8 @@ pub fn for_control(id: &str) -> Option<String> {
         "TextureReduction" => tip!(
             "How much texture detail is loaded. Lower settings use less video memory. Takes effect the next time the game starts."
         ),
-        "NoDynamicLOD" => tip!(
-            "Never drop distant model detail during play, even when the frame rate struggles."
+        "DynamicLOD" => tip!(
+            "Never drop distant model detail during play, even when the frame rate struggles. Checked means DynamicLOD is off."
         ),
         "ClassicGraphics" => tip!(
             "The game as it looked in 2003: its own textures and ground, the old hard shadows, no bump detail and no glow or sharpening. The game opens this way. Untick it for the Reforged picture: the High preset fills in the boxes, and you can move the slider from there. Takes effect the next time the game starts."
@@ -91,13 +94,13 @@ pub fn for_control(id: &str) -> Option<String> {
         "Bloom" => tip!(
             "How hard fire, explosions, muzzle flashes and lasers burn and how far their light spills over what is around them. Buildings, the sky, snow and sand never glow. Off is the look the artwork was painted for. The Direct3D 9 renderer gets a softer version, and under Classic Graphics only the laser halos follow it."
         ),
-        "GroundLighting" => tip!("Light patterns painted on the ground tiles."),
+        "UseLightMap" => tip!("Light patterns painted on the ground tiles."),
         "HeatEffects" => tip!("Warm lighting and haze near fires and explosions."),
         "WaterStyle" => tip!("Modern versus classic water appearance."),
         "CloudStyle" => tip!("How clouds are drawn over the map."),
         "ShadowQuality" => tip!("Detail and distance of cast shadows."),
-        "3DShadows" => tip!("Units and buildings cast real-time shadows."),
-        "2DShadows" => tip!("Flat decals under units where artists did not paint a shadow."),
+        "UseShadowVolumes" => tip!("Units and buildings cast real-time shadows."),
+        "UseShadowDecals" => tip!("Flat decals under units where artists did not paint a shadow."),
         "UseCloudMap" => tip!("Clouds cast moving shadows on the battlefield."),
         "UseShadowVolumesForSkins" => tip!(
             "Soldiers and the other animated models cast real shadows too. Needs Cast Shadows. Applies from the next map."
@@ -112,8 +115,8 @@ pub fn for_control(id: &str) -> Option<String> {
             "Big clouds of smoke and dust lay a soft shadow on the ground under them. Applies when you press Save."
         ),
         "VolumetricSmokeShadows" => tip!("Smoke volumes cast soft shadows on the ground."),
-        "ShowProps" => tip!("Trees and bushes on the map."),
-        "SmoothWater" => tip!("Softer shorelines where water meets land."),
+        "ShowTrees" => tip!("Trees and bushes on the map."),
+        "ShowSoftWaterEdge" => tip!("Softer shorelines where water meets land."),
         "WaterFoam" => tip!("Foam along wave crests and shores."),
         "GroundMarks" => tip!("Scorch marks and tracks left by battle."),
         "HemiAmbient" => tip!("Sky and ground bounce light into shadows."),
@@ -122,7 +125,7 @@ pub fn for_control(id: &str) -> Option<String> {
         "ExtraAnimations" => tip!("Scaffolding and other extra building animations."),
         "TreeSway" => tip!("Trees sway in the wind."),
         "BuildingOcclusion" => tip!("Show units standing behind buildings."),
-        "ParticleCap" => tip!("Upper limit on particles alive at once."),
+        "MaxParticleCount" => tip!("Upper limit on particles alive at once."),
         "Smoke" => tip!(
             "How long smoke hangs in the air and how dense it looks. 175 of the game's 1088 effects are smoke. Very Thick cost 0.7 ms a frame over a burning column when it was measured. Takes effect the next time the game starts."
         ),
@@ -232,10 +235,12 @@ pub fn for_control(id: &str) -> Option<String> {
         "footer:discard" => tip!("Leave Options without saving your changes."),
         "footer:save" => tip!("Confirm your changes and write Options.ini."),
         "hotkey:change" => tip!(
-            "Wait for a new key for the selected command or button. A double click or Enter on it does the same."
+            "Wait for a new key for the selected command or button. A double-click does the same."
         ),
-        "hotkey:clear" => tip!("Take the key off the selected command or button."),
-        "hotkey:default" => tip!("Put back the game's own key. Keys are written when you press Save."),
+        "hotkey:clear" => tip!("Take the key off the selected command or button (NO KEY)."),
+        "hotkey:default" => {
+            tip!("Put back the game's own key (GAME'S KEY). Keys are written when you press Save.")
+        }
         _ => None,
     }
 }

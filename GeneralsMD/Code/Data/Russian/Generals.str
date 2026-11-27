@@ -16257,6 +16257,14 @@ TOOLTIP:FrameRateLimit
 "Сколько кадров в секунду игра рисует в матче и в меню, не больше. С меньшим пределом видеокарта греется и шумит меньше, а игра не замедляется. Когда выключено, матч идёт так быстро, как рисует компьютер, а меню держит 60."
 END
 
+GUI:ShowFPS
+"Show FPS Counter"
+END
+
+TOOLTIP:ShowFPS
+"Shows how many pictures a second the game is drawing, in the top left corner, in menus and in a match."
+END
+
 GUI:ClassicGraphics
 "Класс. графика"
 END

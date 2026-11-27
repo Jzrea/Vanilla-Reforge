@@ -35,6 +35,15 @@ pub const CATALOG_OPTIONS: &[CatalogOption] = &[
         "Frame Rate Limit",
     ),
     o(
+        "ShowFPS",
+        OptionKind::Bool,
+        0,
+        1,
+        "Display",
+        "Picture",
+        "Show FPS Counter",
+    ),
+    o(
         "MenuTransitionSpeed",
         OptionKind::Int,
         25,

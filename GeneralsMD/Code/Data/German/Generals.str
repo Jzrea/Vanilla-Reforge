@@ -14493,6 +14493,14 @@ TOOLTIP:FrameRateLimit
 "Wie viele Bilder pro Sekunde das Spiel in einer Partie und in den Menüs höchstens zeichnet. Ein niedrigeres Limit hält die Grafikkarte kühler und leiser und bremst das Spiel nicht. Bei Aus läuft eine Partie so schnell, wie der Rechner zeichnet, und die Menüs halten bei 60."
 END
 
+GUI:ShowFPS
+"Show FPS Counter"
+END
+
+TOOLTIP:ShowFPS
+"Shows how many pictures a second the game is drawing, in the top left corner, in menus and in a match."
+END
+
 GUI:ClassicGraphics
 "Klassik-Grafik"
 END

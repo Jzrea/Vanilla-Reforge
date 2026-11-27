@@ -16193,6 +16193,14 @@ TOOLTIP:FrameRateLimit
 "Скільки кадрів на секунду гра малює в матчі й у меню, не більше. З меншою межею відеокарта гріється й шумить менше, а гра не сповільнюється. Коли вимкнено, матч іде так швидко, як малює комп'ютер, а меню тримає 60."
 END
 
+GUI:ShowFPS
+"Show FPS Counter"
+END
+
+TOOLTIP:ShowFPS
+"Shows how many pictures a second the game is drawing, in the top left corner, in menus and in a match."
+END
+
 GUI:ClassicGraphics
 "Класич. графіка"
 END

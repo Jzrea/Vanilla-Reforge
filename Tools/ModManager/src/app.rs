@@ -1,5 +1,10 @@
+use crate::catalog::{self, CatalogEntry, CatalogKind, ModificationManifest};
 use crate::config::{mods_library_path, AppConfig, ModSelection, WindowMode};
-use crate::hotkeys_ini::{hotkeys_ini_path, HotkeysIni, DEFAULT_BUTTON_IDS, DEFAULT_COMMAND_IDS};
+use crate::download::{self, InstallRequest};
+use crate::command_catalog::{category_label, CommandCatalog, CATEGORY_ORDER};
+use crate::hotkeys_ini::{
+    can_clash, chord_text, hotkeys_ini_path, is_key_name, modifier_name, HotkeyBinding, HotkeysIni,
+};
 use crate::options_catalog::*;
 use crate::import::{import_mod_auto, import_variant};
 use crate::options_ini::{options_ini_path, OptionsIni};
@@ -11,10 +16,15 @@ use eframe::egui;
 use egui::{ColorImage, RichText, TextureHandle, TextureOptions};
 use rfd::FileDialog;
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
+use std::thread;
 
 thread_local! {
     /// Locked body content width for Settings (prevents egui min-size cascade past viewport).
@@ -48,11 +58,146 @@ enum SettingsTab {
     Hotkeys,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HotkeyCapture {
+    None,
+    Command,
+    Button,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HotkeyActive {
+    Commands,
+    Buttons,
+}
+
 #[derive(Clone)]
 enum DeleteTarget {
     Mod { name: String, path: PathBuf },
     Patch { label: String, path: PathBuf },
     Addon { label: String, path: PathBuf },
+}
+
+enum CatalogWorkerMsg {
+    Loaded {
+        entries: Vec<CatalogEntry>,
+        errors: Vec<String>,
+    },
+    Progress {
+        message: String,
+        /// `None` = indeterminate (spinner-style / unknown length).
+        fraction: Option<f32>,
+    },
+    Finished(Result<PathBuf, String>),
+}
+
+#[derive(Clone, Copy)]
+enum CatalogPhase {
+    Loading,
+    Ready,
+}
+
+/// One catalog card: shared mod/patch/addon name with one or more downloadable versions.
+#[derive(Clone)]
+struct CatalogRow {
+    name: String,
+    versions: Vec<CatalogEntry>,
+    selected_version: String,
+}
+
+struct CatalogDialog {
+    kind: CatalogKind,
+    parent_mod: Option<String>,
+    title: String,
+    search: String,
+    rows: Vec<CatalogRow>,
+    selected: Option<usize>,
+    status: String,
+    phase: CatalogPhase,
+    rx: Receiver<CatalogWorkerMsg>,
+    cancel: Arc<AtomicBool>,
+}
+
+/// Background catalog fetch for Patches/Addons tabs (install uses PendingInstall).
+struct VariantCatalogState {
+    parent_mod: String,
+    kind: CatalogKind,
+    rows: Vec<CatalogRow>,
+    status: String,
+    phase: CatalogPhase,
+    rx: Receiver<CatalogWorkerMsg>,
+    cancel: Arc<AtomicBool>,
+}
+
+/// In-flight catalog install (Mods banner / Patches·Addons row progress).
+struct PendingInstall {
+    kind: CatalogKind,
+    parent_mod: String,
+    entry_name: String,
+    version: String,
+    banner_url: Option<String>,
+    status: String,
+    progress_fraction: Option<f32>,
+    rx: Receiver<CatalogWorkerMsg>,
+    cancel: Arc<AtomicBool>,
+}
+
+fn catalog_rows_from_entries(entries: Vec<CatalogEntry>) -> Vec<CatalogRow> {
+    let mut rows: Vec<CatalogRow> = Vec::new();
+    for entry in entries {
+        let name = entry.manifest.name.trim().to_string();
+        let version = entry.manifest.version.trim().to_string();
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|r| catalog::names_equal(&r.name, &name))
+        {
+            let already = row
+                .versions
+                .iter()
+                .any(|v| catalog::names_equal(&v.manifest.version, &version));
+            if !already {
+                row.versions.push(entry);
+            }
+        } else {
+            rows.push(CatalogRow {
+                name: name.clone(),
+                selected_version: if version.is_empty() {
+                    "Imported".to_string()
+                } else {
+                    version
+                },
+                versions: vec![entry],
+            });
+        }
+    }
+    for row in &mut rows {
+        row.versions.sort_by(|a, b| {
+            b.manifest
+                .version
+                .to_ascii_lowercase()
+                .cmp(&a.manifest.version.to_ascii_lowercase())
+        });
+        if !row
+            .versions
+            .iter()
+            .any(|v| catalog::names_equal(&v.manifest.version, &row.selected_version))
+        {
+            row.selected_version = row
+                .versions
+                .first()
+                .map(|v| {
+                    let ver = v.manifest.version.trim();
+                    if ver.is_empty() {
+                        "Imported".to_string()
+                    } else {
+                        ver.to_string()
+                    }
+                })
+                .unwrap_or_else(|| "Imported".to_string());
+        }
+    }
+    rows.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    rows
 }
 
 pub struct ModManagerApp {
@@ -68,17 +213,30 @@ pub struct ModManagerApp {
     status_message: String,
     hero_texture: Option<TextureHandle>,
     hero_source: Option<PathBuf>,
+    /// Splash path + version + colors fingerprint so ColorsInformation reapplies on select.
+    hero_fingerprint: Option<String>,
     banner_textures: HashMap<String, TextureHandle>,
+    /// Remote banner URLs that failed to fetch (skip retry spam).
+    banner_failed: HashSet<String>,
+    /// Latest catalog manifests by mod name (lowercase) for theme/banner without reinstall.
+    catalog_meta_by_mod: HashMap<String, ModificationManifest>,
     launcher_theme: LauncherTheme,
     options_saved: OptionsIni,
     options_draft: OptionsIni,
     hotkeys_saved: HotkeysIni,
     hotkeys_draft: HotkeysIni,
+    hotkey_catalog: CommandCatalog,
     selected_hotkey_command: Option<String>,
     selected_hotkey_button: Option<String>,
-    hotkey_edit_value: String,
+    hotkey_capture: HotkeyCapture,
+    hotkey_active: HotkeyActive,
+    hotkey_hold_candidate: String,
+    hotkey_note: String,
     delete_target: Option<DeleteTarget>,
     show_about: bool,
+    catalog_dialog: Option<CatalogDialog>,
+    variant_catalog: Option<VariantCatalogState>,
+    pending_install: Option<PendingInstall>,
 }
 
 impl ModManagerApp {
@@ -96,21 +254,883 @@ impl ModManagerApp {
             status_message: String::new(),
             hero_texture: None,
             hero_source: None,
+            hero_fingerprint: None,
             banner_textures: HashMap::new(),
+            banner_failed: HashSet::new(),
+            catalog_meta_by_mod: HashMap::new(),
             launcher_theme: theme::fallback_theme(),
             options_saved: OptionsIni::default(),
             options_draft: OptionsIni::default(),
             hotkeys_saved: HotkeysIni::default(),
             hotkeys_draft: HotkeysIni::default(),
+            hotkey_catalog: CommandCatalog::default(),
             selected_hotkey_command: None,
             selected_hotkey_button: None,
-            hotkey_edit_value: String::new(),
+            hotkey_capture: HotkeyCapture::None,
+            hotkey_active: HotkeyActive::Commands,
+            hotkey_hold_candidate: String::new(),
+            hotkey_note: String::new(),
             delete_target: None,
             show_about: false,
+            catalog_dialog: None,
+            variant_catalog: None,
+            pending_install: None,
         };
         app.refresh_scan();
+        app.reload_hotkey_catalog();
         app.reload_settings_files();
         app
+    }
+
+    fn open_catalog_dialog(&mut self, kind: CatalogKind) {
+        if self.pending_install.is_some() {
+            self.status_message = "A catalog download is already in progress".to_string();
+            return;
+        }
+        if matches!(kind, CatalogKind::Patches | CatalogKind::Addons) && self.selected_mod.is_none()
+        {
+            self.status_message = "Select a mod before adding patches or addons".to_string();
+            return;
+        }
+        let parent_mod = self.selected_mod.clone();
+        let title = match kind {
+            CatalogKind::Mods => "Add Mod from catalog".to_string(),
+            CatalogKind::Patches => format!(
+                "Add Patch for {}",
+                parent_mod.as_deref().unwrap_or("…")
+            ),
+            CatalogKind::Addons => format!(
+                "Add Addon for {}",
+                parent_mod.as_deref().unwrap_or("…")
+            ),
+        };
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let selected_for_load = parent_mod.clone();
+        thread::spawn(move || {
+            let result = catalog::load_catalog_entries(kind, selected_for_load.as_deref());
+            let _ = match result {
+                Ok((entries, errors)) => tx.send(CatalogWorkerMsg::Loaded { entries, errors }),
+                Err(err) => tx.send(CatalogWorkerMsg::Finished(Err(err.to_string()))),
+            };
+        });
+        self.catalog_dialog = Some(CatalogDialog {
+            kind,
+            parent_mod,
+            title,
+            search: String::new(),
+            rows: Vec::new(),
+            selected: None,
+            status: "Loading GenLauncher catalog…".to_string(),
+            phase: CatalogPhase::Loading,
+            rx,
+            cancel,
+        });
+    }
+
+    fn poll_catalog_dialog(&mut self, ctx: &egui::Context) {
+        let mut cache_manifests: Vec<ModificationManifest> = Vec::new();
+
+        {
+            let Some(dialog) = self.catalog_dialog.as_mut() else {
+                return;
+            };
+
+            loop {
+                match dialog.rx.try_recv() {
+                    Ok(CatalogWorkerMsg::Loaded { entries, errors }) => {
+                        let version_count = entries.len();
+                        if matches!(dialog.kind, CatalogKind::Mods) {
+                            cache_manifests.extend(entries.iter().map(|e| e.manifest.clone()));
+                        }
+                        dialog.rows = catalog_rows_from_entries(entries);
+                        let count = dialog.rows.len();
+                        dialog.selected = None;
+                        dialog.phase = CatalogPhase::Ready;
+                        if count == 0 {
+                            dialog.status = if errors.is_empty() {
+                                "No catalog entries found.".to_string()
+                            } else {
+                                format!(
+                                    "No usable entries ({} fetch error{}).",
+                                    errors.len(),
+                                    if errors.len() == 1 { "" } else { "s" }
+                                )
+                            };
+                        } else if errors.is_empty() {
+                            dialog.status = format!(
+                                "Loaded {count} item{} ({version_count} version{})",
+                                if count == 1 { "" } else { "s" },
+                                if version_count == 1 { "" } else { "s" }
+                            );
+                        } else {
+                            dialog.status = format!(
+                                "Loaded {count} item{}; skipped {} broken link{}",
+                                if count == 1 { "" } else { "s" },
+                                errors.len(),
+                                if errors.len() == 1 { "" } else { "s" }
+                            );
+                        }
+                    }
+                    Ok(CatalogWorkerMsg::Progress { .. }) => {}
+                    Ok(CatalogWorkerMsg::Finished(Ok(_))) => {}
+                    Ok(CatalogWorkerMsg::Finished(Err(err))) => {
+                        if matches!(dialog.phase, CatalogPhase::Loading) {
+                            dialog.status = err;
+                            dialog.phase = CatalogPhase::Ready;
+                        }
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        if matches!(dialog.phase, CatalogPhase::Loading) {
+                            dialog.status = "Catalog worker stopped unexpectedly.".to_string();
+                            dialog.phase = CatalogPhase::Ready;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if matches!(dialog.phase, CatalogPhase::Loading) {
+                ctx.request_repaint();
+            }
+        }
+
+        for manifest in cache_manifests {
+            let key = manifest.name.trim().to_ascii_lowercase();
+            if !key.is_empty() {
+                self.catalog_meta_by_mod.insert(key, manifest);
+            }
+        }
+    }
+
+    fn poll_pending_install(&mut self, ctx: &egui::Context) {
+        let mut finished_ok: Option<PathBuf> = None;
+        let mut finished_err: Option<String> = None;
+        let mut canceled = false;
+
+        {
+            let Some(pending) = self.pending_install.as_mut() else {
+                return;
+            };
+
+            loop {
+                match pending.rx.try_recv() {
+                    Ok(CatalogWorkerMsg::Loaded { .. }) => {}
+                    Ok(CatalogWorkerMsg::Progress { message, fraction }) => {
+                        pending.status = message;
+                        pending.progress_fraction = fraction;
+                    }
+                    Ok(CatalogWorkerMsg::Finished(Ok(path))) => {
+                        finished_ok = Some(path);
+                    }
+                    Ok(CatalogWorkerMsg::Finished(Err(err))) => {
+                        if err.to_ascii_lowercase().contains("cancel") {
+                            canceled = true;
+                        } else {
+                            finished_err = Some(err);
+                        }
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        finished_err =
+                            Some("Catalog install worker stopped unexpectedly.".to_string());
+                        break;
+                    }
+                }
+            }
+            ctx.request_repaint();
+        }
+
+        if let Some(path) = finished_ok {
+            let kind = self.pending_install.as_ref().map(|p| p.kind);
+            let parent = self
+                .pending_install
+                .as_ref()
+                .map(|p| p.parent_mod.clone());
+            self.status_message = format!("Installed to {}", path.display());
+            self.pending_install = None;
+            self.refresh_scan();
+            if matches!(kind, Some(CatalogKind::Patches) | Some(CatalogKind::Addons)) {
+                if let Some(parent_mod) = parent {
+                    if let Some(k) = kind {
+                        self.start_variant_catalog_fetch(k, parent_mod);
+                    }
+                }
+            }
+            return;
+        }
+        if canceled {
+            self.status_message = "Download canceled".to_string();
+            self.pending_install = None;
+            return;
+        }
+        if let Some(err) = finished_err {
+            self.status_message = err;
+            self.pending_install = None;
+        }
+    }
+
+    fn start_catalog_install(&mut self, index: usize) {
+        if self.pending_install.is_some() {
+            self.status_message = "A catalog download is already in progress".to_string();
+            return;
+        }
+        let Some(dialog) = self.catalog_dialog.as_ref() else {
+            return;
+        };
+        let Some(row) = dialog.rows.get(index) else {
+            return;
+        };
+        let selected_ver = row.selected_version.clone();
+        let Some(entry) = row
+            .versions
+            .iter()
+            .find(|v| catalog::names_equal(&v.manifest.version, &selected_ver))
+            .cloned()
+            .or_else(|| row.versions.first().cloned())
+        else {
+            return;
+        };
+
+        let kind = dialog.kind;
+        let parent_mod = dialog
+            .parent_mod
+            .clone()
+            .unwrap_or_else(|| entry.manifest.name.trim().to_string());
+        let entry_name = entry.manifest.name.trim().to_string();
+        let version = {
+            let ver = entry.manifest.version.trim();
+            if ver.is_empty() {
+                "Imported".to_string()
+            } else {
+                ver.to_string()
+            }
+        };
+        let banner_url = entry.manifest.ui_image_url().map(str::to_string);
+        let label = entry.label();
+
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mods_root = PathBuf::from(&self.config.glm_library);
+        let cancel_flag = Arc::clone(&cancel);
+        let progress_tx = tx.clone();
+        let parent_for_req = dialog.parent_mod.clone();
+        thread::spawn(move || {
+            let req = InstallRequest {
+                entry,
+                kind,
+                parent_mod: parent_for_req,
+                mods_root,
+            };
+            let result = download::install_catalog_entry(
+                &req,
+                &cancel_flag,
+                Box::new(move |msg, fraction| {
+                    let _ = progress_tx.send(CatalogWorkerMsg::Progress {
+                        message: msg.to_string(),
+                        fraction,
+                    });
+                }),
+            );
+            let _ = tx.send(CatalogWorkerMsg::Finished(
+                result.map_err(|e| e.to_string()),
+            ));
+        });
+
+        self.pending_install = Some(PendingInstall {
+            kind,
+            parent_mod,
+            entry_name,
+            version,
+            banner_url,
+            status: format!("Installing {label}…"),
+            progress_fraction: Some(0.0),
+            rx,
+            cancel,
+        });
+        self.catalog_dialog = None;
+        self.page = Page::ModSelector;
+        self.mod_tab = ModTab::Mods;
+        self.status_message = format!("Downloading {label}…");
+    }
+
+    fn variant_catalog_loading_status(kind: CatalogKind) -> String {
+        match kind {
+            CatalogKind::Patches => "Loading GenLauncher patches…".to_string(),
+            CatalogKind::Addons => "Loading GenLauncher addons…".to_string(),
+            CatalogKind::Mods => "Loading GenLauncher catalog…".to_string(),
+        }
+    }
+
+    fn empty_variant_catalog_status(kind: CatalogKind, parent_mod: &str) -> String {
+        match kind {
+            CatalogKind::Patches => format!("No patches in catalog for {parent_mod}."),
+            CatalogKind::Addons => format!("No addons in catalog for {parent_mod}."),
+            CatalogKind::Mods => "No catalog entries found.".to_string(),
+        }
+    }
+
+    fn variant_catalog_matches(&self, kind: CatalogKind, parent_mod: &str) -> bool {
+        self.variant_catalog.as_ref().is_some_and(|v| {
+            v.kind == kind && catalog::names_equal(&v.parent_mod, parent_mod)
+        })
+    }
+
+    fn start_variant_catalog_fetch(&mut self, kind: CatalogKind, parent_mod: String) {
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let load_mod = parent_mod.clone();
+        let status = Self::variant_catalog_loading_status(kind);
+        thread::spawn(move || {
+            let result = catalog::load_catalog_entries(kind, Some(load_mod.as_str()));
+            let _ = match result {
+                Ok((entries, errors)) => tx.send(CatalogWorkerMsg::Loaded { entries, errors }),
+                Err(err) => tx.send(CatalogWorkerMsg::Finished(Err(err.to_string()))),
+            };
+        });
+        self.variant_catalog = Some(VariantCatalogState {
+            parent_mod,
+            kind,
+            rows: Vec::new(),
+            status,
+            phase: CatalogPhase::Loading,
+            rx,
+            cancel,
+        });
+    }
+
+    fn ensure_variant_catalog_fetch(&mut self, kind: CatalogKind) {
+        let Some(parent_mod) = self.selected_mod.clone() else {
+            self.variant_catalog = None;
+            return;
+        };
+        if self.variant_catalog_matches(kind, &parent_mod) {
+            return;
+        }
+        self.start_variant_catalog_fetch(kind, parent_mod);
+    }
+
+    fn poll_variant_catalog(&mut self, ctx: &egui::Context) {
+        let Some(state) = self.variant_catalog.as_mut() else {
+            return;
+        };
+
+        loop {
+            match state.rx.try_recv() {
+                Ok(CatalogWorkerMsg::Loaded { entries, errors }) => {
+                    let version_count = entries.len();
+                    state.rows = catalog_rows_from_entries(entries);
+                    let count = state.rows.len();
+                    state.phase = CatalogPhase::Ready;
+                    if count == 0 {
+                        state.status = if errors.is_empty() {
+                            Self::empty_variant_catalog_status(state.kind, &state.parent_mod)
+                        } else {
+                            format!(
+                                "No usable entries ({} fetch error{}).",
+                                errors.len(),
+                                if errors.len() == 1 { "" } else { "s" }
+                            )
+                        };
+                    } else if errors.is_empty() {
+                        state.status = format!(
+                            "Loaded {count} catalog item{} ({version_count} version{})",
+                            if count == 1 { "" } else { "s" },
+                            if version_count == 1 { "" } else { "s" }
+                        );
+                    } else {
+                        state.status = format!(
+                            "Loaded {count} catalog item{}; skipped {} broken link{}",
+                            if count == 1 { "" } else { "s" },
+                            errors.len(),
+                            if errors.len() == 1 { "" } else { "s" }
+                        );
+                    }
+                }
+                Ok(CatalogWorkerMsg::Progress { .. }) => {}
+                Ok(CatalogWorkerMsg::Finished(Ok(_))) => {}
+                Ok(CatalogWorkerMsg::Finished(Err(err))) => {
+                    if matches!(state.phase, CatalogPhase::Loading) {
+                        state.status = err;
+                        state.phase = CatalogPhase::Ready;
+                        state.rows.clear();
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    if matches!(state.phase, CatalogPhase::Loading) {
+                        state.status = "Catalog worker stopped unexpectedly.".to_string();
+                        state.phase = CatalogPhase::Ready;
+                    }
+                    break;
+                }
+            }
+        }
+
+        if matches!(state.phase, CatalogPhase::Loading) {
+            ctx.request_repaint();
+        }
+    }
+
+    fn start_variant_catalog_install(&mut self, row_index: usize) {
+        if self.pending_install.is_some() {
+            self.status_message = "A catalog download is already in progress".to_string();
+            return;
+        }
+        let Some(state) = self.variant_catalog.as_ref() else {
+            return;
+        };
+        let Some(row) = state.rows.get(row_index) else {
+            return;
+        };
+        let selected_ver = row.selected_version.clone();
+        let Some(entry) = row
+            .versions
+            .iter()
+            .find(|v| catalog::names_equal(&v.manifest.version, &selected_ver))
+            .cloned()
+            .or_else(|| row.versions.first().cloned())
+        else {
+            return;
+        };
+
+        let kind = state.kind;
+        let parent_mod = state.parent_mod.clone();
+        let entry_name = entry.manifest.name.trim().to_string();
+        let version = {
+            let ver = entry.manifest.version.trim();
+            if ver.is_empty() {
+                "Imported".to_string()
+            } else {
+                ver.to_string()
+            }
+        };
+        let banner_url = entry.manifest.ui_image_url().map(str::to_string);
+        let label = entry.label();
+
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mods_root = PathBuf::from(&self.config.glm_library);
+        let cancel_flag = Arc::clone(&cancel);
+        let progress_tx = tx.clone();
+        let parent_for_req = parent_mod.clone();
+        thread::spawn(move || {
+            let req = InstallRequest {
+                entry,
+                kind,
+                parent_mod: Some(parent_for_req),
+                mods_root,
+            };
+            let result = download::install_catalog_entry(
+                &req,
+                &cancel_flag,
+                Box::new(move |msg, fraction| {
+                    let _ = progress_tx.send(CatalogWorkerMsg::Progress {
+                        message: msg.to_string(),
+                        fraction,
+                    });
+                }),
+            );
+            let _ = tx.send(CatalogWorkerMsg::Finished(
+                result.map_err(|e| e.to_string()),
+            ));
+        });
+
+        self.pending_install = Some(PendingInstall {
+            kind,
+            parent_mod,
+            entry_name,
+            version,
+            banner_url,
+            status: format!("Installing {label}…"),
+            progress_fraction: Some(0.0),
+            rx,
+            cancel,
+        });
+        self.status_message = format!("Downloading {label}…");
+    }
+
+    fn show_catalog_dialog(&mut self, ctx: &egui::Context) {
+        self.poll_catalog_dialog(ctx);
+        if self.catalog_dialog.is_none() {
+            return;
+        }
+
+        let theme = self.launcher_theme.clone();
+        let mut close = false;
+        let mut add_index: Option<usize> = None;
+        let mut preview_theme_index: Option<usize> = None;
+        let mut banner_textures = std::mem::take(&mut self.banner_textures);
+        let mut banner_failed = std::mem::take(&mut self.banner_failed);
+        let install_busy = self.pending_install.is_some();
+
+        {
+            let dialog = self.catalog_dialog.as_mut().unwrap();
+            let title = dialog.title.clone();
+            let busy = matches!(dialog.phase, CatalogPhase::Loading) || install_busy;
+            let can_add = !busy && dialog.selected.is_some();
+
+            egui::Window::new(title)
+                .collapsible(false)
+                .resizable(true)
+                .default_size([540.0, 460.0])
+                .min_size([420.0, 320.0])
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .frame(theme::content_overlay_frame(&theme))
+                .show(ctx, |ui| {
+                    // Status strip (glow, matches Settings/Mod Selector status tone)
+                    ui.label(
+                        RichText::new(dialog.status.clone())
+                            .color(theme.glow)
+                            .size(12.0),
+                    );
+                    if matches!(dialog.phase, CatalogPhase::Loading) {
+                        ui.add_space(6.0);
+                        let t = ui.input(|i| i.time) as f32;
+                        let shown = 0.15 + 0.35 * (t * 2.0).sin().abs();
+                        paint_catalog_progress(ui, &theme, shown, false);
+                        ui.ctx().request_repaint();
+                    }
+                    ui.add_space(8.0);
+
+                    // Search chrome — same bordered fill as version combo row
+                    ui.add_enabled_ui(!busy, |ui| {
+                        theme::version_chrome_frame(&theme).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Search")
+                                        .color(egui::Color32::from_rgb(160, 168, 180))
+                                        .size(12.0),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut dialog.search)
+                                        .desired_width(ui.available_width().max(120.0))
+                                        .hint_text("Filter by name…"),
+                                );
+                            });
+                        });
+                    });
+                    ui.add_space(8.0);
+
+                    let search = dialog.search.trim().to_ascii_lowercase();
+                    let filtered: Vec<usize> = dialog
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, row)| {
+                            search.is_empty()
+                                || row.name.to_ascii_lowercase().contains(&search)
+                                || row
+                                    .versions
+                                    .iter()
+                                    .any(|v| v.label().to_ascii_lowercase().contains(&search))
+                        })
+                        .map(|(i, _)| i)
+                        .collect();
+
+                    // Card list — Mod Selector accent group + version combo chrome
+                    let list_h = (ui.available_height() - 48.0).max(160.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("catalog-dialog-scroll")
+                        .max_height(list_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            if filtered.is_empty() && matches!(dialog.phase, CatalogPhase::Ready) {
+                                theme::accent_group_frame(&theme).show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("Nothing to show.")
+                                            .color(egui::Color32::from_rgb(160, 168, 180)),
+                                    );
+                                });
+                            }
+                            for index in filtered {
+                                let selected = dialog.selected == Some(index);
+                                let title_color = if selected {
+                                    theme.glow
+                                } else {
+                                    egui::Color32::WHITE
+                                };
+                                let mut row_clicked = false;
+                                let mut row_double = false;
+                                let mut version_changed = false;
+
+                                let name = dialog.rows[index].name.clone();
+                                let latest = dialog.rows[index]
+                                    .versions
+                                    .first()
+                                    .map(|v| {
+                                        let ver = v.manifest.version.trim();
+                                        if ver.is_empty() {
+                                            "—".to_string()
+                                        } else {
+                                            ver.to_string()
+                                        }
+                                    })
+                                    .unwrap_or_else(|| "—".to_string());
+                                let version_labels: Vec<String> = dialog.rows[index]
+                                    .versions
+                                    .iter()
+                                    .map(|v| {
+                                        let ver = v.manifest.version.trim();
+                                        if ver.is_empty() {
+                                            "Imported".to_string()
+                                        } else {
+                                            ver.to_string()
+                                        }
+                                    })
+                                    .collect();
+                                let ui_image_url = dialog.rows[index]
+                                    .versions
+                                    .iter()
+                                    .find(|v| {
+                                        catalog::names_equal(
+                                            &v.manifest.version,
+                                            &dialog.rows[index].selected_version,
+                                        )
+                                    })
+                                    .or_else(|| dialog.rows[index].versions.first())
+                                    .and_then(|v| {
+                                        v.manifest.ui_image_url().map(str::to_string)
+                                    });
+
+                                let frame_inner = theme::accent_group_frame_selected(
+                                    &theme, selected,
+                                )
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    let row_w = ui.available_width();
+                                    let (row_rect, row_resp) = ui.allocate_exact_size(
+                                        egui::vec2(row_w, 48.0),
+                                        egui::Sense::click(),
+                                    );
+                                    ui.scope_builder(
+                                        egui::UiBuilder::new().max_rect(row_rect),
+                                        |ui| {
+                                            ui.horizontal_top(|ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.label(
+                                                        RichText::new(&name)
+                                                            .strong()
+                                                            .color(title_color)
+                                                            .size(14.0),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "Latest Version: {latest}"
+                                                        ))
+                                                        .color(egui::Color32::from_rgb(
+                                                            160, 168, 180,
+                                                        ))
+                                                        .size(12.0),
+                                                    );
+                                                });
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::TOP,
+                                                    ),
+                                                    |ui| {
+                                                        theme::version_chrome_frame(&theme)
+                                                            .show(ui, |ui| {
+                                                                ui.add_enabled_ui(!busy, |ui| {
+                                                                    ui.horizontal(|ui| {
+                                                                        ui.set_min_width(200.0);
+                                                                        let row = &mut dialog
+                                                                            .rows[index];
+                                                                        let before = row
+                                                                            .selected_version
+                                                                            .clone();
+                                                                        egui::ComboBox::from_id_salt(
+                                                                            format!(
+                                                                                "catalog-version-{index}-{}",
+                                                                                row.name
+                                                                            ),
+                                                                        )
+                                                                        .selected_text(
+                                                                            row.selected_version
+                                                                                .clone(),
+                                                                        )
+                                                                        .width(170.0)
+                                                                        .show_ui(ui, |ui| {
+                                                                            for label in
+                                                                                &version_labels
+                                                                            {
+                                                                                ui.selectable_value(
+                                                                                    &mut row
+                                                                                        .selected_version,
+                                                                                    label.clone(),
+                                                                                    label.clone(),
+                                                                                );
+                                                                            }
+                                                                        });
+                                                                        if row.selected_version
+                                                                            != before
+                                                                        {
+                                                                            version_changed =
+                                                                                true;
+                                                                        }
+                                                                        let (
+                                                                            chevron_rect,
+                                                                            _,
+                                                                        ) = ui
+                                                                            .allocate_exact_size(
+                                                                                egui::vec2(
+                                                                                    14.0, 18.0,
+                                                                                ),
+                                                                                egui::Sense::hover(
+                                                                                ),
+                                                                            );
+                                                                        theme::paint_chevron_down(
+                                                                            ui.painter(),
+                                                                            chevron_rect
+                                                                                .center(),
+                                                                            theme.accent,
+                                                                        );
+                                                                    });
+                                                                });
+                                                            });
+                                                    },
+                                                );
+                                            });
+                                        },
+                                    );
+                                    if row_resp.clicked() {
+                                        row_clicked = true;
+                                    }
+                                    if row_resp.double_clicked() {
+                                        row_double = true;
+                                    }
+
+                                    if let Some(url) = ui_image_url.as_deref() {
+                                        ui.add_space(6.0);
+                                        let key = format!("catalog::{name}::{url}");
+                                        let banner_tex = banner_texture_from_url_cache(
+                                            ui.ctx(),
+                                            &mut banner_textures,
+                                            &mut banner_failed,
+                                            &key,
+                                            url,
+                                        );
+                                        let banner_w = ui.available_width();
+                                        let banner_h = banner_tex
+                                            .as_ref()
+                                            .map(|tex| {
+                                                let size = tex.size_vec2();
+                                                if size.y > 0.0 {
+                                                    theme::banner_height_for_aspect(
+                                                        banner_w,
+                                                        size.x / size.y,
+                                                    )
+                                                } else {
+                                                    theme::banner_height_fallback(banner_w)
+                                                }
+                                            })
+                                            .unwrap_or_else(|| {
+                                                theme::banner_height_fallback(banner_w)
+                                            });
+                                        let (banner_rect, banner_resp) = ui.allocate_exact_size(
+                                            egui::vec2(banner_w, banner_h),
+                                            egui::Sense::click(),
+                                        );
+                                        ui.painter().rect_filled(
+                                            banner_rect,
+                                            0.0,
+                                            egui::Color32::from_rgb(6, 8, 12),
+                                        );
+                                        if let Some(tex) = banner_tex.as_ref() {
+                                            theme::paint_hero_cover(
+                                                ui.painter(),
+                                                tex,
+                                                banner_rect.shrink(1.0),
+                                            );
+                                        }
+                                        if banner_resp.clicked() {
+                                            row_clicked = true;
+                                        }
+                                        if banner_resp.double_clicked() {
+                                            row_double = true;
+                                        }
+                                    }
+                                });
+                                let _ = frame_inner;
+                                if version_changed {
+                                    row_clicked = true;
+                                }
+
+                                if row_clicked && !busy {
+                                    dialog.selected = Some(index);
+                                    preview_theme_index = Some(index);
+                                }
+                                if row_double && !busy {
+                                    add_index = Some(index);
+                                }
+                                ui.add_space(6.0);
+                            }
+                        });
+
+                    ui.add_space(10.0);
+                    // Footer — right-aligned compact accent buttons (Mod Selector ADD row)
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(theme::accent_button_compact("Close", &theme, 90.0))
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                        ui.add_space(theme::BUTTON_ROW_GAP);
+                        ui.add_enabled_ui(can_add, |ui| {
+                            if ui
+                                .add(theme::accent_button_compact("Add", &theme, 90.0))
+                                .clicked()
+                            {
+                                add_index = dialog.selected;
+                            }
+                        });
+                    });
+                });
+        }
+
+        self.banner_textures = banner_textures;
+        self.banner_failed = banner_failed;
+
+        if let Some(index) = preview_theme_index {
+            self.apply_catalog_row_theme(ctx, index);
+        }
+
+        if close {
+            if let Some(dialog) = &self.catalog_dialog {
+                dialog.cancel.store(true, Ordering::Relaxed);
+            }
+            self.catalog_dialog = None;
+            self.hero_fingerprint = None;
+        } else if let Some(index) = add_index {
+            self.start_catalog_install(index);
+        }
+    }
+
+    fn apply_catalog_row_theme(&mut self, ctx: &egui::Context, index: usize) {
+        let Some(dialog) = self.catalog_dialog.as_ref() else {
+            return;
+        };
+        let Some(row) = dialog.rows.get(index) else {
+            return;
+        };
+        let entry = row
+            .versions
+            .iter()
+            .find(|v| catalog::names_equal(&v.manifest.version, &row.selected_version))
+            .or_else(|| row.versions.first());
+        let Some(entry) = entry else {
+            return;
+        };
+        if let Some(colors) = entry.manifest.colors_information.as_ref() {
+            if let Some(next) = theme::theme_from_colors_information(colors) {
+                self.launcher_theme = next;
+                theme::apply_visuals(ctx, &self.launcher_theme);
+                self.hero_fingerprint = None;
+            }
+        }
     }
 
     fn refresh_scan(&mut self) {
@@ -275,6 +1295,8 @@ impl ModManagerApp {
         self.config.glm_library = mods_path.display().to_string();
         let _ = fs::create_dir_all(&mods_path);
         self.refresh_scan();
+        self.reload_hotkey_catalog();
+        self.reload_settings_files();
         match self.config.save() {
             Ok(()) => {
                 self.status_message = format!("Game path set to {}", path.display());
@@ -286,44 +1308,115 @@ impl ModManagerApp {
         }
     }
 
+    fn resolve_mod_manifest(
+        &self,
+        version_path: Option<&Path>,
+        mod_name: Option<&str>,
+    ) -> Option<ModificationManifest> {
+        if let Some(path) = version_path {
+            if let Some(manifest) = catalog::load_installed_manifest(path) {
+                return Some(manifest);
+            }
+        }
+        let name = mod_name?.trim();
+        if name.is_empty() {
+            return None;
+        }
+        self.catalog_meta_by_mod
+            .get(&name.to_ascii_lowercase())
+            .cloned()
+    }
+
     fn refresh_hero_texture(&mut self, ctx: &egui::Context) {
         let Some(game_dir) = self.current_game_dir() else {
             if self.hero_source.is_some() || self.hero_texture.is_some() {
                 self.hero_source = None;
+                self.hero_fingerprint = None;
                 self.hero_texture = None;
                 self.reset_launcher_theme(ctx);
             }
             return;
         };
-        let selected_version = self.selected_version_path();
-        let source = splash::resolve_splash(&game_dir, selected_version);
-        if source == self.hero_source {
+        let selected_version = self.selected_version_path().map(Path::to_path_buf);
+        let mod_name = self.selected_mod.clone();
+        let manifest =
+            self.resolve_mod_manifest(selected_version.as_deref(), mod_name.as_deref());
+        let source = splash::resolve_splash(&game_dir, selected_version.as_deref());
+        let colors_key = manifest
+            .as_ref()
+            .and_then(|m| m.colors_information.as_ref())
+            .map(|c| {
+                format!(
+                    "{}|{}|{}",
+                    c.border_color, c.active_color, c.background_image_link
+                )
+            })
+            .unwrap_or_default();
+        let ui_image_key = manifest
+            .as_ref()
+            .and_then(|m| m.ui_image_url())
+            .unwrap_or_default();
+        let fingerprint = format!(
+            "{}::{}::{}::{}",
+            source
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            selected_version
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            colors_key,
+            ui_image_key
+        );
+        if self.hero_fingerprint.as_ref() == Some(&fingerprint) {
             return;
         }
+        self.hero_fingerprint = Some(fingerprint);
         self.hero_source = source.clone();
 
-        let Some(source) = source else {
-            self.hero_texture = None;
-            self.reset_launcher_theme(ctx);
-            return;
-        };
+        let colors_theme = manifest
+            .as_ref()
+            .and_then(|m| m.colors_information.as_ref())
+            .and_then(theme::theme_from_colors_information);
 
-        match splash::load_hero_splash(&source) {
-            Ok(image) => {
-                self.launcher_theme = theme::sample_from_image(&image);
-                theme::apply_visuals(ctx, &self.launcher_theme);
-                let color = dynamic_image_to_color_image(image);
-                self.hero_texture = Some(ctx.load_texture(
-                    format!("hero-{}", source.display()),
-                    color,
-                    TextureOptions::LINEAR,
-                ));
+        let ui_theme = manifest
+            .as_ref()
+            .and_then(|m| m.ui_image_url().or_else(|| m.background_image_url()))
+            .and_then(load_remote_image_cached)
+            .map(|img| theme::sample_from_image(&img));
+
+        if let Some(source) = source {
+            match splash::load_hero_splash(&source) {
+                Ok(image) => {
+                    let sampled = theme::sample_from_image(&image);
+                    self.launcher_theme = colors_theme.clone().unwrap_or_else(|| {
+                        theme::prefer_vivid_theme(sampled, ui_theme.clone())
+                    });
+                    theme::apply_visuals(ctx, &self.launcher_theme);
+                    let color = dynamic_image_to_color_image(image);
+                    self.hero_texture = Some(ctx.load_texture(
+                        format!("hero-{}", source.display()),
+                        color,
+                        TextureOptions::LINEAR,
+                    ));
+                    return;
+                }
+                Err(_) => {
+                    self.hero_texture = None;
+                }
             }
-            Err(_) => {
-                self.hero_texture = None;
-                self.reset_launcher_theme(ctx);
-            }
+        } else {
+            self.hero_texture = None;
         }
+
+        if let Some(next) = colors_theme.or(ui_theme) {
+            self.launcher_theme = next;
+            theme::apply_visuals(ctx, &self.launcher_theme);
+            return;
+        }
+
+        self.reset_launcher_theme(ctx);
     }
 
     fn reset_launcher_theme(&mut self, ctx: &egui::Context) {
@@ -393,11 +1486,29 @@ impl ModManagerApp {
         }
     }
 
+    fn reload_hotkey_catalog(&mut self) {
+        let exe = PathBuf::from(&self.config.generals_exe);
+        self.hotkey_catalog = CommandCatalog::load(&exe);
+        if !self.hotkey_catalog.loaded_command_map && !self.hotkey_catalog.note.is_empty() {
+            if self.status_message.is_empty() {
+                self.status_message = self.hotkey_catalog.note.clone();
+            }
+        }
+    }
+
     fn reload_settings_files(&mut self) {
         match OptionsIni::load_from(options_ini_path()) {
-            Ok(ini) => {
+            Ok(mut ini) => {
+                // Keys the game omits still use engine defaults in-game; fill those so the
+                // launcher UI matches what the player already sees, without overwriting saved lines.
+                for (key, value) in SETTINGS_DEFAULTS {
+                    if ini.get_string(key).is_none() {
+                        ini.set_string(key, *value);
+                    }
+                }
                 self.options_saved = ini.clone();
                 self.options_draft = ini;
+                self.status_message = format!("Loaded {}", options_ini_path().display());
             }
             Err(err) => {
                 self.status_message = format!("Options.ini load failed: {err}");
@@ -406,7 +1517,8 @@ impl ModManagerApp {
             }
         }
 
-        match HotkeysIni::load_from(hotkeys_ini_path()) {
+        let rows = self.hotkey_catalog.format_rows();
+        match HotkeysIni::load_from(hotkeys_ini_path(), &rows) {
             Ok(ini) => {
                 self.hotkeys_saved = ini.clone();
                 self.hotkeys_draft = ini;
@@ -418,21 +1530,23 @@ impl ModManagerApp {
             }
         }
 
+        // Home window-mode button follows Options.ini from the last game session.
+        let before = self.config.window_mode;
+        self.sync_window_mode_from_options();
+        if self.config.window_mode != before {
+            let _ = self.config.save();
+        }
+
         self.selected_hotkey_command = self
-            .hotkeys_draft
-            .commands
-            .keys()
+            .hotkey_catalog
+            .list_rows()
             .next()
-            .cloned()
-            .or_else(|| DEFAULT_COMMAND_IDS.first().map(|s| (*s).to_string()));
-        self.selected_hotkey_button = self
-            .hotkeys_draft
-            .buttons
-            .keys()
-            .next()
-            .cloned()
-            .or_else(|| DEFAULT_BUTTON_IDS.first().map(|s| (*s).to_string()));
-        self.hotkey_edit_value.clear();
+            .map(|(_, r)| r.id.clone());
+        self.selected_hotkey_button = self.hotkeys_draft.buttons.keys().next().cloned();
+        self.hotkey_capture = HotkeyCapture::None;
+        self.hotkey_active = HotkeyActive::Commands;
+        self.hotkey_hold_candidate.clear();
+        self.refresh_hotkey_note();
     }
 
     fn reset_options_defaults(&mut self) {
@@ -440,6 +1554,8 @@ impl ModManagerApp {
             self.options_draft.set_string(key, *value);
         }
         self.hotkeys_draft = HotkeysIni::default();
+        self.hotkey_capture = HotkeyCapture::None;
+        self.refresh_hotkey_note();
     }
 
     fn accept_options_changes(&mut self) {
@@ -449,7 +1565,8 @@ impl ModManagerApp {
             self.status_message = format!("Options.ini save failed: {err}");
             return;
         }
-        if let Err(err) = self.hotkeys_draft.save_to(&hotkeys_path) {
+        let rows = self.hotkey_catalog.format_rows();
+        if let Err(err) = self.hotkeys_draft.save_to(&hotkeys_path, &rows) {
             self.status_message = format!("Hotkeys.ini save failed: {err}");
             return;
         }
@@ -484,6 +1601,9 @@ impl ModManagerApp {
             self.selected_version = None;
             self.selected_patches.clear();
             self.selected_addons.clear();
+            self.hero_fingerprint = None;
+            self.hero_source = None;
+            self.variant_catalog = None;
             if self.mod_tab != ModTab::Mods {
                 self.mod_tab = ModTab::Mods;
             }
@@ -492,23 +1612,21 @@ impl ModManagerApp {
         self.save_current_selection();
         self.selected_mod = Some(mod_name.to_string());
         self.load_selection_for_current_mod();
-    }
-
-    fn add_mod_from_folder(&mut self) {
-        let Some(source) = FileDialog::new().set_title("Select mod folder").pick_folder() else {
-            return;
-        };
-        let mods_root = PathBuf::from(&self.config.glm_library);
-        match import_mod_auto(&source, mods_root) {
-            Ok(path) => {
-                self.status_message = format!("Imported mod from {}", path.display());
-                self.refresh_scan();
-            }
-            Err(err) => self.status_message = format!("Import failed: {err}"),
+        self.hero_fingerprint = None;
+        self.hero_source = None;
+        if matches!(self.mod_tab, ModTab::Patches | ModTab::Addons) {
+            self.variant_catalog = None;
         }
     }
 
-    fn add_mod_from_file(&mut self) {
+    fn add_mod_from_local(&mut self) {
+        if let Some(source) = FileDialog::new()
+            .set_title("Select mod folder (Cancel to pick a .zip)")
+            .pick_folder()
+        {
+            self.import_mod_path(source);
+            return;
+        }
         let Some(source) = FileDialog::new()
             .add_filter("Archives", &["zip"])
             .set_title("Select mod archive")
@@ -516,6 +1634,10 @@ impl ModManagerApp {
         else {
             return;
         };
+        self.import_mod_path(source);
+    }
+
+    fn import_mod_path(&mut self, source: PathBuf) {
         let mods_root = PathBuf::from(&self.config.glm_library);
         match import_mod_auto(&source, mods_root) {
             Ok(path) => {
@@ -526,23 +1648,17 @@ impl ModManagerApp {
         }
     }
 
-    fn add_variant_from_folder(&mut self, kind: &str) {
+    fn add_variant_from_local(&mut self, kind: &str) {
         let Some(mod_name) = self.selected_mod.clone() else {
             return;
         };
-        let Some(source) = FileDialog::new()
-            .set_title(format!("Select {kind} folder"))
+        if let Some(source) = FileDialog::new()
+            .set_title(format!("Select {kind} folder (Cancel to pick a .zip)"))
             .pick_folder()
-        else {
+        {
+            self.import_variant_auto(kind, &mod_name, source);
             return;
-        };
-        self.import_variant_auto(kind, &mod_name, source);
-    }
-
-    fn add_variant_from_file(&mut self, kind: &str) {
-        let Some(mod_name) = self.selected_mod.clone() else {
-            return;
-        };
+        }
         let Some(source) = FileDialog::new()
             .add_filter("Archives", &["zip"])
             .set_title(format!("Select {kind} archive"))
@@ -603,6 +1719,14 @@ impl ModManagerApp {
                 .clicked()
             {
                 self.config.window_mode = Self::cycle_window_mode(self.config.window_mode);
+                let mode_value = match self.config.window_mode {
+                    WindowMode::Fullscreen => 0,
+                    WindowMode::Windowed => 1,
+                    WindowMode::Borderless => 2,
+                };
+                self.options_draft.set_i32("WindowMode", mode_value);
+                self.options_saved.set_i32("WindowMode", mode_value);
+                let _ = self.options_draft.save_to(options_ini_path());
                 let _ = self.config.save();
             }
         });
@@ -843,20 +1967,56 @@ impl ModManagerApp {
         match splash::load_hero_splash(splash_path) {
             Ok(image) => {
                 let color = dynamic_image_to_color_image(image);
-                let tex = ctx.load_texture(
-                    format!("banner-{key}"),
-                    color,
-                    TextureOptions::LINEAR,
-                );
-                self.banner_textures.insert(key.to_string(), tex.clone());
-                Some(tex)
+                Some(insert_banner_textures(ctx, &mut self.banner_textures, key, color))
             }
             Err(_) => None,
         }
     }
 
+    fn banner_texture_from_url(
+        &mut self,
+        ctx: &egui::Context,
+        key: &str,
+        url: &str,
+    ) -> Option<TextureHandle> {
+        banner_texture_from_url_cache(
+            ctx,
+            &mut self.banner_textures,
+            &mut self.banner_failed,
+            key,
+            url,
+        )
+    }
+
+    fn banner_gray_texture(&self, key: &str) -> Option<TextureHandle> {
+        self.banner_textures.get(&format!("{key}::gray")).cloned()
+    }
+
+    fn pending_mod_download(&self, mod_name: &str) -> bool {
+        self.pending_install.as_ref().is_some_and(|p| {
+            matches!(p.kind, CatalogKind::Mods) && catalog::names_equal(&p.entry_name, mod_name)
+        })
+    }
+
+    fn pending_variant_download(&self, kind: CatalogKind, entry_name: &str) -> bool {
+        self.pending_install.as_ref().is_some_and(|p| {
+            p.kind == kind && catalog::names_equal(&p.entry_name, entry_name)
+        })
+    }
+
+    fn cancel_pending_install(&mut self) {
+        if let Some(pending) = self.pending_install.as_ref() {
+            pending.cancel.store(true, Ordering::Relaxed);
+            self.status_message = "Canceling…".to_string();
+        }
+    }
+
     fn show_mod_selector_page(&mut self, ui: &mut egui::Ui) {
         let theme = self.launcher_theme.clone();
+        let variants_enabled = self.selected_mod.is_some();
+        let add_from_files_enabled = self.mod_tab == ModTab::Mods || variants_enabled;
+        let mod_tab = self.mod_tab;
+
         ui.horizontal(|ui| {
             if ui
                 .add(theme::accent_button_compact("< Back", &theme, 90.0))
@@ -873,11 +2033,10 @@ impl ModManagerApp {
             .selected_mod
             .clone()
             .unwrap_or_else(|| "...".to_string());
-        let variants_enabled = self.selected_mod.is_some();
         let patches_label = format!("Patches for {selected_name}");
         let addons_label = format!("Addons for {selected_name}");
 
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             if theme::accent_tab(ui, self.mod_tab == ModTab::Mods, "Mods", &theme).clicked() {
                 self.mod_tab = ModTab::Mods;
             }
@@ -895,312 +2054,690 @@ impl ModManagerApp {
                     self.mod_tab = ModTab::Addons;
                 }
             });
-        });
-        ui.add_space(8.0);
-
-        match self.mod_tab {
-            ModTab::Mods => {
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(theme::accent_button_compact("ADD MOD!", &theme, 110.0))
-                        .clicked()
-                    {
-                        self.add_mod_from_folder();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled_ui(add_from_files_enabled, |ui| {
+                    if mod_tab == ModTab::Mods {
+                        ui.add_enabled_ui(self.pending_install.is_none(), |ui| {
+                            if ui
+                                .add(theme::accent_button_compact("ADD MOD!", &theme, 120.0))
+                                .clicked()
+                            {
+                                self.open_catalog_dialog(CatalogKind::Mods);
+                            }
+                        });
+                        ui.add_space(theme::BUTTON_ROW_GAP);
                     }
                     if ui
                         .add(theme::accent_button_compact("Add from files", &theme, 130.0))
                         .clicked()
                     {
-                        self.add_mod_from_file();
+                        match mod_tab {
+                            ModTab::Mods => self.add_mod_from_local(),
+                            ModTab::Patches => self.add_variant_from_local("Patches"),
+                            ModTab::Addons => self.add_variant_from_local("Addons"),
+                        }
                     }
                 });
-                ui.add_space(8.0);
-                self.show_mod_cards(ui);
-            }
-            ModTab::Patches => {
-                let enabled = self.selected_mod.is_some();
-                ui.add_enabled_ui(enabled, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(theme::accent_button_compact("ADD PATCH!", &theme, 120.0))
-                            .clicked()
-                        {
-                            self.add_variant_from_folder("Patches");
-                        }
-                        if ui
-                            .add(theme::accent_button_compact("Add from files", &theme, 130.0))
-                            .clicked()
-                        {
-                            self.add_variant_from_file("Patches");
-                        }
-                    });
-                });
-                ui.add_space(8.0);
-                self.show_variant_tab(ui, true);
-            }
-            ModTab::Addons => {
-                let enabled = self.selected_mod.is_some();
-                ui.add_enabled_ui(enabled, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(theme::accent_button_compact("ADD ADDON!", &theme, 120.0))
-                            .clicked()
-                        {
-                            self.add_variant_from_folder("Addons");
-                        }
-                        if ui
-                            .add(theme::accent_button_compact("Add from files", &theme, 130.0))
-                            .clicked()
-                        {
-                            self.add_variant_from_file("Addons");
-                        }
-                    });
-                });
-                ui.add_space(8.0);
-                self.show_variant_tab(ui, false);
-            }
+            });
+        });
+        ui.add_space(8.0);
+        if let Some(pending) = self.pending_install.as_ref() {
+            ui.label(
+                RichText::new(pending.status.clone())
+                    .color(theme.glow)
+                    .size(12.0),
+            );
+            ui.add_space(4.0);
         }
+
+        // --- BODY: Settings-style constrained scroll (no footer — ADD actions in header) ---
+        let body_rect = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+        let body_h = body_rect.height().max(0.0);
+        let content_w = body_rect.width().floor().max(1.0);
+
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
+            ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
+            ui.set_height(body_h);
+            ui.set_max_width(content_w);
+            egui::ScrollArea::vertical()
+                .id_salt("mod-selector-body-scroll")
+                .auto_shrink([false, false])
+                .max_height(body_h)
+                .max_width(content_w)
+                .show(ui, |ui| {
+                    ui.set_clip_rect(ui.clip_rect().intersect(body_rect));
+                    ui.set_max_width(content_w);
+                    match self.mod_tab {
+                        ModTab::Mods => self.show_mod_cards(ui),
+                        ModTab::Patches => self.show_variant_tab(ui, true),
+                        ModTab::Addons => self.show_variant_tab(ui, false),
+                    }
+                });
+        });
     }
 
     fn show_mod_cards(&mut self, ui: &mut egui::Ui) {
         let theme = self.launcher_theme.clone();
         let game_dir = self.current_game_dir();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for mod_entry in self.mods.clone() {
-                let selected = self
-                    .selected_mod
-                    .as_ref()
-                    .map(|name| name == &mod_entry.name)
-                    .unwrap_or(false);
-                let latest = mod_entry
-                    .versions
-                    .first()
-                    .map(|v| v.name.clone())
-                    .unwrap_or_else(|| "No versions".to_string());
-                let mut local_version = if selected {
-                    self.selected_version.clone().unwrap_or(latest.clone())
-                } else {
-                    latest.clone()
-                };
-                let version_path = mod_entry
-                    .versions
-                    .iter()
-                    .find(|v| v.name == local_version)
-                    .or_else(|| mod_entry.versions.first())
-                    .map(|v| v.path.clone());
 
-                theme::mod_card_frame(&theme, selected).show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
+        let mut cancel_pending = false;
+        let pending_ghost = self.pending_install.as_ref().and_then(|p| {
+            if !matches!(p.kind, CatalogKind::Mods) {
+                return None;
+            }
+            let already = self
+                .mods
+                .iter()
+                .any(|m| catalog::names_equal(&m.name, &p.entry_name));
+            if already {
+                None
+            } else {
+                Some((
+                    p.entry_name.clone(),
+                    p.version.clone(),
+                    p.banner_url.clone(),
+                    p.status.clone(),
+                    p.progress_fraction,
+                ))
+            }
+        });
+        if let Some((name, version, banner_url, status, progress_fraction)) = pending_ghost {
+            theme::accent_group_frame_selected(&theme, true).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(&name)
+                                .strong()
+                                .color(theme.glow)
+                                .size(14.0),
+                        );
+                        ui.label(
+                            RichText::new(format!("Downloading: {version}"))
+                                .color(egui::Color32::from_rgb(160, 168, 180))
+                                .size(12.0),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(theme::accent_button_compact("Cancel", &theme, 80.0))
+                            .clicked()
+                        {
+                            cancel_pending = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                let banner_tex = banner_url.as_deref().and_then(|url| {
+                    let key = format!("pending::{name}::ui-image::{url}");
+                    self.banner_texture_from_url(ui.ctx(), &key, url)
+                        .map(|tex| (key, tex))
+                });
+                let banner_w = ui.available_width();
+                let banner_height = banner_tex
+                    .as_ref()
+                    .map(|(_, tex)| {
+                        let size = tex.size_vec2();
+                        if size.y > 0.0 {
+                            theme::banner_height_for_aspect(banner_w, size.x / size.y)
+                        } else {
+                            theme::banner_height_fallback(banner_w)
+                        }
+                    })
+                    .unwrap_or_else(|| theme::banner_height_fallback(banner_w));
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(banner_w, banner_height),
+                    egui::Sense::hover(),
+                );
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_rgb(6, 8, 12));
+                ui.painter().rect_stroke(
+                    rect,
+                    0.0,
+                    egui::Stroke::new(2.0_f32, theme.glow),
+                    egui::StrokeKind::Inside,
+                );
+                let shown = progress_fraction_shown(ui, progress_fraction);
+                if let Some((key, color_tex)) = banner_tex.as_ref() {
+                    if let Some(gray_tex) = self.banner_gray_texture(key) {
+                        theme::paint_banner_download_progress(
+                            ui.painter(),
+                            color_tex,
+                            &gray_tex,
+                            rect.shrink(1.0),
+                            shown,
+                        );
+                    } else {
+                        theme::paint_hero_cover(ui.painter(), color_tex, rect.shrink(1.0));
+                    }
+                } else {
+                    let mut clip = rect.shrink(1.0);
+                    clip.max.x = clip.min.x + clip.width() * shown;
+                    ui.painter().rect_filled(
+                        clip,
+                        0.0,
+                        egui::Color32::from_rgba_unmultiplied(
+                            theme.accent.r(),
+                            theme.accent.g(),
+                            theme.accent.b(),
+                            120,
+                        ),
+                    );
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(status)
+                        .color(egui::Color32::from_rgb(160, 168, 180))
+                        .size(11.0),
+                );
+            });
+            ui.add_space(8.0);
+            ui.ctx().request_repaint();
+        }
+
+        for mod_entry in self.mods.clone() {
+            let selected = self
+                .selected_mod
+                .as_ref()
+                .map(|name| name == &mod_entry.name)
+                .unwrap_or(false);
+            let latest = mod_entry
+                .versions
+                .first()
+                .map(|v| v.name.clone())
+                .unwrap_or_else(|| "No versions".to_string());
+            let mut local_version = if selected {
+                self.selected_version.clone().unwrap_or(latest.clone())
+            } else {
+                latest.clone()
+            };
+            let version_path = mod_entry
+                .versions
+                .iter()
+                .find(|v| v.name == local_version)
+                .or_else(|| mod_entry.versions.first())
+                .map(|v| v.path.clone());
+
+            let mut want_toggle = false;
+            theme::accent_group_frame_selected(&theme, selected).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                let title_color = if selected {
+                    theme.glow
+                } else {
+                    egui::Color32::WHITE
+                };
+
+                // Header: left title block + banner are the select hit targets.
+                // Version/Delete stay outside that sense so combo clicks do not deselect.
+                // Plain labels (not selectable_label) avoid egui's gray selection pill.
+                ui.horizontal_top(|ui| {
+                    let controls_w = 280.0_f32;
+                    let select_w = (ui.available_width() - controls_w).max(120.0);
+                    let (select_rect, select_resp) = ui.allocate_exact_size(
+                        egui::vec2(select_w, 48.0),
+                        egui::Sense::click(),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(select_rect), |ui| {
                         ui.vertical(|ui| {
-                            let title_color = if selected {
-                                theme.glow
-                            } else {
-                                egui::Color32::WHITE
-                            };
-                            let title = RichText::new(&mod_entry.name).strong().color(title_color);
-                            if ui.selectable_label(selected, title).clicked() {
-                                self.toggle_selected_mod(&mod_entry.name);
-                            }
+                            ui.label(
+                                RichText::new(&mod_entry.name)
+                                    .strong()
+                                    .color(title_color)
+                                    .size(14.0),
+                            );
                             ui.label(
                                 RichText::new(format!("Latest Version: {latest}"))
                                     .color(egui::Color32::from_rgb(160, 168, 180))
                                     .size(12.0),
                             );
                         });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                            theme::version_chrome_frame(&theme).show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.set_min_width(260.0);
-                                    egui::ComboBox::from_id_salt(format!(
-                                        "version-chrome-{}",
-                                        mod_entry.name
-                                    ))
-                                    .selected_text(local_version.clone())
-                                    .width(170.0)
-                                    .show_ui(ui, |ui| {
-                                        for version in &mod_entry.versions {
-                                            ui.selectable_value(
-                                                &mut local_version,
-                                                version.name.clone(),
-                                                version.name.clone(),
-                                            );
-                                        }
-                                    });
-                                    if ui
-                                        .add(theme::accent_button_compact("Delete", &theme, 70.0))
-                                        .clicked()
-                                    {
-                                        self.delete_target = Some(DeleteTarget::Mod {
-                                            name: mod_entry.name.clone(),
-                                            path: mod_entry.path.clone(),
-                                        });
+                    });
+                    if select_resp.clicked() {
+                        want_toggle = true;
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                        theme::version_chrome_frame(&theme).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.set_min_width(260.0);
+                                egui::ComboBox::from_id_salt(format!(
+                                    "version-chrome-{}",
+                                    mod_entry.name
+                                ))
+                                .selected_text(local_version.clone())
+                                .width(170.0)
+                                .show_ui(ui, |ui| {
+                                    for version in &mod_entry.versions {
+                                        ui.selectable_value(
+                                            &mut local_version,
+                                            version.name.clone(),
+                                            version.name.clone(),
+                                        );
                                     }
-                                    let (chevron_rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(14.0, 18.0),
-                                        egui::Sense::hover(),
-                                    );
-                                    theme::paint_chevron_down(
-                                        ui.painter(),
-                                        chevron_rect.center(),
-                                        theme.accent,
-                                    );
                                 });
+                                if ui
+                                    .add(theme::accent_button_compact("Delete", &theme, 70.0))
+                                    .clicked()
+                                {
+                                    self.delete_target = Some(DeleteTarget::Mod {
+                                        name: mod_entry.name.clone(),
+                                        path: mod_entry.path.clone(),
+                                    });
+                                }
+                                let (chevron_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(14.0, 18.0),
+                                    egui::Sense::hover(),
+                                );
+                                theme::paint_chevron_down(
+                                    ui.painter(),
+                                    chevron_rect.center(),
+                                    theme.accent,
+                                );
                             });
                         });
                     });
+                });
 
-                    if selected
-                        && self.selected_version.as_deref() != Some(local_version.as_str())
-                    {
-                        self.selected_version = Some(local_version.clone());
-                        self.hero_source = None;
-                    }
+                if selected && self.selected_version.as_deref() != Some(local_version.as_str()) {
+                    self.selected_version = Some(local_version.clone());
+                    self.hero_source = None;
+                    self.hero_fingerprint = None;
+                }
 
-                    ui.add_space(6.0);
-                    let banner_height = 120.0;
-                    let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), banner_height),
-                        egui::Sense::click(),
-                    );
-                    let stroke = egui::Stroke::new(
-                        if selected { 2.0_f32 } else { 1.0_f32 },
-                        if selected { theme.glow } else { theme.accent },
-                    );
-                    ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(6, 8, 12));
-                    ui.painter().rect_stroke(
-                        rect,
-                        0.0,
-                        stroke,
-                        egui::StrokeKind::Inside,
-                    );
-
-                    let splash_file = version_path.as_ref().and_then(|path| {
-                        let direct = path.join("Install_Final.bmp");
-                        if direct.is_file() {
-                            Some(direct)
-                        } else {
-                            game_dir
-                                .as_ref()
-                                .and_then(|game| splash::resolve_splash(game, Some(path)))
-                        }
-                    });
-                    let painted = if let Some(splash_file) = splash_file.as_ref() {
-                        let key = format!("{}::{}", mod_entry.name, splash_file.display());
-                        self.banner_texture_from_path(ui.ctx(), &key, splash_file)
-                            .map(|tex| {
-                                theme::paint_hero_cover(ui.painter(), &tex, rect.shrink(1.0));
-                            })
-                            .is_some()
+                ui.add_space(6.0);
+                // Card art = GenLauncher banner (UIImageSourceLink). Install_Final is splash only.
+                let manifest = self.resolve_mod_manifest(
+                    version_path.as_deref(),
+                    Some(mod_entry.name.as_str()),
+                );
+                let ui_image_url = manifest
+                    .as_ref()
+                    .and_then(|m| m.ui_image_url())
+                    .map(str::to_string);
+                let splash_file = version_path.as_ref().and_then(|path| {
+                    let direct = path.join("Install_Final.bmp");
+                    if direct.is_file() {
+                        Some(direct)
                     } else {
-                        false
-                    };
-                    if !painted {
-                        ui.painter().text(
-                            rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "Install_Final.bmp",
-                            egui::FontId::proportional(16.0),
-                            egui::Color32::from_rgb(120, 128, 140),
-                        );
+                        game_dir
+                            .as_ref()
+                            .and_then(|game| splash::resolve_splash(game, Some(path)))
                     }
+                });
 
-                    if response.clicked() {
-                        self.toggle_selected_mod(&mod_entry.name);
+                let downloading = self.pending_mod_download(&mod_entry.name);
+                let pending_frac = self
+                    .pending_install
+                    .as_ref()
+                    .filter(|p| {
+                        matches!(p.kind, CatalogKind::Mods)
+                            && catalog::names_equal(&p.entry_name, &mod_entry.name)
+                    })
+                    .map(|p| p.progress_fraction);
+                let banner_pair = if let Some(url) = ui_image_url.as_deref() {
+                    let key = format!("{}::ui-image::{url}", mod_entry.name);
+                    self.banner_texture_from_url(ui.ctx(), &key, url)
+                        .map(|tex| (key, tex))
+                } else if let Some(splash_file) = splash_file.as_ref() {
+                    let key = format!("{}::{}", mod_entry.name, splash_file.display());
+                    self.banner_texture_from_path(ui.ctx(), &key, splash_file)
+                        .map(|tex| (key, tex))
+                } else if downloading {
+                    let pending_url = self
+                        .pending_install
+                        .as_ref()
+                        .and_then(|p| p.banner_url.clone());
+                    pending_url.and_then(|url| {
+                        let key = format!("pending::{}::ui-image::{url}", mod_entry.name);
+                        self.banner_texture_from_url(ui.ctx(), &key, &url)
+                            .map(|tex| (key, tex))
+                    })
+                } else {
+                    None
+                };
+
+                let banner_w = ui.available_width();
+                let banner_height = banner_pair
+                    .as_ref()
+                    .map(|(_, tex)| {
+                        let size = tex.size_vec2();
+                        if size.y > 0.0 {
+                            theme::banner_height_for_aspect(banner_w, size.x / size.y)
+                        } else {
+                            theme::banner_height_fallback(banner_w)
+                        }
+                    })
+                    .unwrap_or_else(|| theme::banner_height_fallback(banner_w));
+                let (rect, response) = ui.allocate_exact_size(
+                    egui::vec2(banner_w, banner_height),
+                    egui::Sense::click(),
+                );
+                let stroke = egui::Stroke::new(
+                    if selected || downloading {
+                        2.0_f32
+                    } else {
+                        1.0_f32
+                    },
+                    if downloading {
+                        theme.glow
+                    } else if selected {
+                        theme.glow
+                    } else {
+                        theme.accent
+                    },
+                );
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_rgb(6, 8, 12));
+                ui.painter()
+                    .rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
+
+                if downloading {
+                    let shown = progress_fraction_shown(ui, pending_frac.flatten());
+                    if let Some((key, color_tex)) = banner_pair.as_ref() {
+                        if let Some(gray_tex) = self.banner_gray_texture(key) {
+                            theme::paint_banner_download_progress(
+                                ui.painter(),
+                                color_tex,
+                                &gray_tex,
+                                rect.shrink(1.0),
+                                shown,
+                            );
+                        } else {
+                            theme::paint_hero_cover(ui.painter(), color_tex, rect.shrink(1.0));
+                        }
                     }
-
-                    ui.add_space(4.0);
-                    let (prog_rect, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 10.0),
-                        egui::Sense::hover(),
+                    ui.ctx().request_repaint();
+                } else if let Some((_, tex)) = banner_pair.as_ref() {
+                    theme::paint_hero_cover(ui.painter(), tex, rect.shrink(1.0));
+                } else {
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "UIImageSourceLink",
+                        egui::FontId::proportional(16.0),
+                        egui::Color32::from_rgb(120, 128, 140),
                     );
-                    ui.painter()
-                        .rect_filled(prog_rect, 0.0, egui::Color32::from_rgb(4, 5, 7));
-                    ui.painter().rect_stroke(
-                        prog_rect,
-                        0.0,
-                        egui::Stroke::new(1.0_f32, theme.accent),
-                        egui::StrokeKind::Inside,
-                    );
+                }
 
+                if response.clicked() && !downloading {
+                    want_toggle = true;
+                }
+                if downloading {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.add_enabled_ui(false, |ui| {
-                            let _ = ui.add(theme::accent_button_compact("Update!", &theme, 90.0));
-                            let _ = ui.add(theme::accent_button_compact(
-                                "How to play online?",
-                                &theme,
-                                140.0,
-                            ));
-                            let _ = ui.add(theme::accent_button_compact("Changelog", &theme, 100.0));
-                        });
+                        if ui
+                            .add(theme::accent_button_compact("Cancel", &theme, 80.0))
+                            .clicked()
+                        {
+                            cancel_pending = true;
+                        }
                     });
-                });
-                ui.add_space(8.0);
+                }
+            });
+            if want_toggle {
+                self.toggle_selected_mod(&mod_entry.name);
             }
+            ui.add_space(8.0);
+        }
+
+        if cancel_pending {
+            self.cancel_pending_install();
+        }
+    }
+
+    fn show_installed_variant_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &LauncherTheme,
+        patches: bool,
+        variant: &VariantEntry,
+        pending_delete: &mut Option<DeleteTarget>,
+    ) {
+        let id = variant.id();
+        theme::accent_group_frame(theme).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let selected_set = if patches {
+                    &mut self.selected_patches
+                } else {
+                    &mut self.selected_addons
+                };
+                let mut enabled = selected_set.contains(&id);
+                if ui
+                    .checkbox(
+                        &mut enabled,
+                        format!("{} / {}", variant.name, variant.version),
+                    )
+                    .changed()
+                {
+                    if enabled {
+                        selected_set.insert(id.clone());
+                    } else {
+                        selected_set.remove(&id);
+                    }
+                }
+                if ui
+                    .add(theme::accent_button_compact("Delete", theme, 70.0))
+                    .clicked()
+                {
+                    *pending_delete = Some(if patches {
+                        DeleteTarget::Patch {
+                            label: format!("{} / {}", variant.name, variant.version),
+                            path: variant.path.clone(),
+                        }
+                    } else {
+                        DeleteTarget::Addon {
+                            label: format!("{} / {}", variant.name, variant.version),
+                            path: variant.path.clone(),
+                        }
+                    });
+                }
+            });
         });
+        ui.add_space(4.0);
     }
 
     fn show_variant_tab(&mut self, ui: &mut egui::Ui, patches: bool) {
         let theme = self.launcher_theme.clone();
+        let ctx = ui.ctx().clone();
+        let kind = if patches {
+            CatalogKind::Patches
+        } else {
+            CatalogKind::Addons
+        };
+
         let Some(mod_entry) = self.current_mod().cloned() else {
             ui.label("Select a mod first.");
+            self.variant_catalog = None;
             return;
         };
+
+        self.ensure_variant_catalog_fetch(kind);
+        self.poll_variant_catalog(&ctx);
+
+        let loading = self
+            .variant_catalog
+            .as_ref()
+            .is_some_and(|v| matches!(v.phase, CatalogPhase::Loading));
+        let install_busy = self.pending_install.is_some();
+        let busy = loading || install_busy;
+
+        if let Some(state) = self.variant_catalog.as_ref() {
+            if matches!(state.phase, CatalogPhase::Loading) {
+                ui.label(
+                    RichText::new(state.status.clone())
+                        .color(theme.glow)
+                        .size(12.0),
+                );
+                ui.add_space(4.0);
+                let t = ui.input(|i| i.time) as f32;
+                let shown = 0.15 + 0.35 * (t * 2.0).sin().abs();
+                paint_catalog_progress(ui, &theme, shown, false);
+                ui.add_space(6.0);
+            }
+        }
 
         let variants = if patches {
             mod_entry.patches.clone()
         } else {
             mod_entry.addons.clone()
         };
-        let mut pending_delete = None::<DeleteTarget>;
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for variant in &variants {
-                let id = variant.id();
-                theme::accent_group_frame(&theme).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let selected_set = if patches {
-                            &mut self.selected_patches
+        let catalog_rows: Vec<CatalogRow> = self
+            .variant_catalog
+            .as_ref()
+            .map(|v| v.rows.clone())
+            .unwrap_or_default();
+
+        let mut pending_delete = None::<DeleteTarget>;
+        let mut install_index: Option<usize> = None;
+        let mut cancel_pending = false;
+
+        let local_in_catalog: HashSet<String> = variants
+            .iter()
+            .filter(|v| {
+                catalog_rows
+                    .iter()
+                    .any(|r| catalog::names_equal(&r.name, &v.name))
+            })
+            .map(|v| v.id())
+            .collect();
+
+        for (row_index, row) in catalog_rows.iter().enumerate() {
+            let matching: Vec<&VariantEntry> = variants
+                .iter()
+                .filter(|v| catalog::names_equal(&v.name, &row.name))
+                .collect();
+            if !matching.is_empty() {
+                for variant in matching {
+                    self.show_installed_variant_row(
+                        ui,
+                        &theme,
+                        patches,
+                        variant,
+                        &mut pending_delete,
+                    );
+                }
+            } else if matches!(
+                self.variant_catalog.as_ref().map(|v| v.phase),
+                Some(CatalogPhase::Ready)
+            ) || self.pending_variant_download(kind, &row.name)
+            {
+                let version_labels: Vec<String> = row
+                    .versions
+                    .iter()
+                    .map(|v| {
+                        let ver = v.manifest.version.trim();
+                        if ver.is_empty() {
+                            "Imported".to_string()
                         } else {
-                            &mut self.selected_addons
-                        };
-                        let mut enabled = selected_set.contains(&id);
-                        if ui
-                            .checkbox(
-                                &mut enabled,
-                                format!("{} / {}", variant.name, variant.version),
-                            )
-                            .changed()
-                        {
-                            if enabled {
-                                selected_set.insert(id.clone());
+                            ver.to_string()
+                        }
+                    })
+                    .collect();
+                let downloading = self.pending_variant_download(kind, &row.name);
+                let pending_frac = self
+                    .pending_install
+                    .as_ref()
+                    .filter(|p| {
+                        p.kind == kind && catalog::names_equal(&p.entry_name, &row.name)
+                    })
+                    .map(|p| p.progress_fraction);
+                let selected_version = self
+                    .variant_catalog
+                    .as_ref()
+                    .and_then(|s| s.rows.get(row_index))
+                    .map(|r| r.selected_version.clone())
+                    .unwrap_or_else(|| row.selected_version.clone());
+
+                let row_w = ui.available_width();
+                let (row_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(row_w, 40.0), egui::Sense::hover());
+                if downloading {
+                    let shown = progress_fraction_shown(ui, pending_frac.flatten());
+                    theme::paint_row_download_progress(ui.painter(), row_rect, &theme, shown);
+                    ui.ctx().request_repaint();
+                } else {
+                    ui.painter()
+                        .rect_filled(row_rect, 0.0, egui::Color32::from_rgb(8, 8, 10));
+                    ui.painter().rect_stroke(
+                        row_rect,
+                        0.0,
+                        egui::Stroke::new(1.0_f32, theme.accent),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                ui.scope_builder(egui::UiBuilder::new().max_rect(row_rect), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(&row.name)
+                                .strong()
+                                .color(egui::Color32::WHITE)
+                                .size(14.0),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add_space(6.0);
+                            if downloading {
+                                if ui
+                                    .add(theme::accent_button_compact("Cancel", &theme, 82.0))
+                                    .clicked()
+                                {
+                                    cancel_pending = true;
+                                }
                             } else {
-                                selected_set.remove(&id);
+                                ui.add_enabled_ui(!busy, |ui| {
+                                    if ui
+                                        .add(theme::accent_button_compact("Install", &theme, 82.0))
+                                        .clicked()
+                                    {
+                                        install_index = Some(row_index);
+                                    }
+                                });
                             }
-                        }
-                        if ui
-                            .add(theme::accent_button_compact("Delete", &theme, 70.0))
-                            .clicked()
-                        {
-                            pending_delete = Some(if patches {
-                                DeleteTarget::Patch {
-                                    label: format!("{} / {}", variant.name, variant.version),
-                                    path: variant.path.clone(),
-                                }
-                            } else {
-                                DeleteTarget::Addon {
-                                    label: format!("{} / {}", variant.name, variant.version),
-                                    path: variant.path.clone(),
-                                }
+                            theme::version_chrome_frame(&theme).show(ui, |ui| {
+                                ui.add_enabled_ui(!busy && !downloading, |ui| {
+                                    if let Some(state) = self.variant_catalog.as_mut() {
+                                        if let Some(cat_row) = state.rows.get_mut(row_index) {
+                                            egui::ComboBox::from_id_salt(format!(
+                                                "variant-catalog-ver-{row_index}-{}",
+                                                cat_row.name
+                                            ))
+                                            .selected_text(selected_version.clone())
+                                            .width(140.0)
+                                            .show_ui(ui, |ui| {
+                                                for label in &version_labels {
+                                                    ui.selectable_value(
+                                                        &mut cat_row.selected_version,
+                                                        label.clone(),
+                                                        label.clone(),
+                                                    );
+                                                }
+                                            });
+                                        }
+                                    }
+                                });
                             });
-                        }
+                        });
                     });
                 });
                 ui.add_space(4.0);
             }
-        });
+        }
+
+        for variant in &variants {
+            if !local_in_catalog.contains(&variant.id()) {
+                self.show_installed_variant_row(ui, &theme, patches, variant, &mut pending_delete);
+            }
+        }
+
         if pending_delete.is_some() {
             self.delete_target = pending_delete;
+        }
+        if cancel_pending {
+            self.cancel_pending_install();
+        }
+        if let Some(index) = install_index {
+            self.start_variant_catalog_install(index);
         }
     }
 
@@ -1407,6 +2944,12 @@ impl ModManagerApp {
                 bool_toggle(ui, &mut self.options_draft, "SmoothMotion", "Smooth Motion");
                 bool_toggle(ui, &mut self.options_draft, "HeatHaze", "Heat Haze");
                 bool_toggle(ui, &mut self.options_draft, "GroundFoliage", "Ground Foliage");
+                bool_toggle(
+                    ui,
+                    &mut self.options_draft,
+                    "ShowFPS",
+                    "Show FPS Counter",
+                );
                 enum_combo(
                     ui,
                     &mut self.options_draft,
@@ -1459,7 +3002,8 @@ impl ModManagerApp {
                     "StaticGameLOD",
                     "Detail Preset",
                     DETAIL_PRESET_ITEMS,
-                    ["ULTRA", "HIGH", "MEDIUM", "LOW", "CUSTOM"].as_ref(),
+                    // Same names GameLODManager::getStaticGameLODLevelName writes.
+                    ["Ultra", "High", "Medium", "Low", "Custom"].as_ref(),
                 );
                 int_slider(
                     ui,
@@ -1468,14 +3012,22 @@ impl ModManagerApp {
                     "Performance / Quality",
                     0..=10,
                 );
-                int_slider(
+                // OptionsMenu shows slider as (2 - TextureReduction); Accept stores the inverse.
+                inverted_int_slider(
                     ui,
                     &mut self.options_draft,
                     "TextureReduction",
                     "Texture Resolution",
                     0..=2,
                 );
-                bool_toggle(ui, &mut self.options_draft, "NoDynamicLOD", "Never Lower Detail");
+                // UI "Never Lower Detail" is inverted DynamicLOD (checked ⇒ DynamicLOD=no).
+                inverted_bool_toggle(
+                    ui,
+                    &mut self.options_draft,
+                    "DynamicLOD",
+                    "Never Lower Detail",
+                    true,
+                );
             }),
             1 => Self::show_settings_group(ui, &theme, "Image", |ui| {
                 bool_toggle(ui, &mut self.options_draft, "ClassicGraphics", "Classic Graphics");
@@ -1505,7 +3057,7 @@ impl ModManagerApp {
                         LIGHTING_ITEMS,
                     );
                     enum_combo(ui, &mut self.options_draft, "Bloom", "Bloom", BLOOM_ITEMS);
-                    bool_toggle(ui, &mut self.options_draft, "GroundLighting", "Ground Pattern");
+                    bool_toggle(ui, &mut self.options_draft, "UseLightMap", "Ground Pattern");
                     bool_toggle(
                         ui,
                         &mut self.options_draft,
@@ -1542,8 +3094,8 @@ impl ModManagerApp {
                     "Shadow Quality",
                     SHADOW_QUALITY_ITEMS,
                 );
-                bool_toggle(ui, &mut self.options_draft, "3DShadows", "Cast Shadows");
-                bool_toggle(ui, &mut self.options_draft, "2DShadows", "Flat Shadows");
+                bool_toggle(ui, &mut self.options_draft, "UseShadowVolumes", "Cast Shadows");
+                bool_toggle(ui, &mut self.options_draft, "UseShadowDecals", "Flat Shadows");
                 bool_toggle(ui, &mut self.options_draft, "UseCloudMap", "Cloud Shadows");
                 bool_toggle(
                     ui,
@@ -1572,8 +3124,8 @@ impl ModManagerApp {
                 );
             }),
             1 => Self::show_settings_group(ui, &theme, "Extras", |ui| {
-                bool_toggle(ui, &mut self.options_draft, "ShowProps", "Trees And Bushes");
-                bool_toggle(ui, &mut self.options_draft, "SmoothWater", "Soft Shorelines");
+                bool_toggle(ui, &mut self.options_draft, "ShowTrees", "Trees And Bushes");
+                bool_toggle(ui, &mut self.options_draft, "ShowSoftWaterEdge", "Soft Shorelines");
                 bool_toggle(ui, &mut self.options_draft, "WaterFoam", "Water Foam");
                 bool_toggle(ui, &mut self.options_draft, "GroundMarks", "Battle Marks");
                 bool_toggle(ui, &mut self.options_draft, "HemiAmbient", "Sky And Ground Light");
@@ -1611,7 +3163,7 @@ impl ModManagerApp {
                     int_slider(
                         ui,
                         &mut self.options_draft,
-                        "ParticleCap",
+                        "MaxParticleCount",
                         "Particle Limit",
                         0..=10000,
                     );
@@ -1715,6 +3267,13 @@ impl ModManagerApp {
                     &mut self.options_draft,
                     "SFXVolume",
                     "Sound FX Volume",
+                    0..=100,
+                );
+                int_slider(
+                    ui,
+                    &mut self.options_draft,
+                    "SFX3DVolume",
+                    "3D Sound FX Volume",
                     0..=100,
                 );
                 int_slider(
@@ -2054,11 +3613,440 @@ impl ModManagerApp {
         });
     }
 
+    fn binding_of(&self, id: &str) -> HotkeyBinding {
+        if let Some(b) = self.hotkeys_draft.commands.get(id) {
+            return b.clone();
+        }
+        self.hotkey_catalog
+            .rows
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.binding.clone())
+            .unwrap_or_default()
+    }
+
+    fn command_changed(&self, id: &str) -> bool {
+        self.hotkeys_draft.commands.contains_key(id)
+    }
+
+    fn button_changed(&self, id: &str) -> bool {
+        self.hotkeys_draft.buttons.contains_key(id)
+    }
+
+    fn same_chord_names(&self, id: &str) -> Vec<String> {
+        let binding = self.binding_of(id);
+        if binding.is_empty() {
+            return Vec::new();
+        }
+        let mut others = Vec::new();
+        for (_, row) in self.hotkey_catalog.list_rows() {
+            if row.id == id || !can_clash(id, &row.id) {
+                continue;
+            }
+            if self.binding_of(&row.id) == binding {
+                others.push(row.display_name());
+            }
+        }
+        others
+    }
+
+    fn on_fixed_key(id: &str, binding: &HotkeyBinding) -> bool {
+        const FIXED: &[u8] = b"ASGYVNCH";
+        binding.modifiers == "NONE"
+            && binding.key.len() == 5
+            && binding.key.starts_with("KEY_")
+            && FIXED.contains(&binding.key.as_bytes()[4])
+            && !(id == "STOP" && binding.key == "KEY_S")
+    }
+
+    fn button_letter_clashes(&self) -> Vec<(String, Vec<String>)> {
+        let mut by_key: HashMap<String, Vec<String>> = HashMap::new();
+        for (id, letter) in &self.hotkeys_draft.buttons {
+            if letter.is_empty() {
+                continue;
+            }
+            by_key
+                .entry(letter.clone())
+                .or_default()
+                .push(id.clone());
+        }
+        by_key
+            .into_iter()
+            .filter(|(_, names)| names.len() > 1)
+            .collect()
+    }
+
+    fn refresh_hotkey_note(&mut self) {
+        let can_change;
+        let changed;
+        let mut note;
+        match self.hotkey_active {
+            HotkeyActive::Commands => {
+                if let Some(id) = self.selected_hotkey_command.clone() {
+                    let row = self.hotkey_catalog.rows.iter().find(|r| r.id == id);
+                    let binding = self.binding_of(&id);
+                    changed = self.command_changed(&id);
+                    can_change = true;
+                    if self.hotkey_capture == HotkeyCapture::Command {
+                        note = if row.map(|r| r.hold).unwrap_or(false) {
+                            "Press a key, or Ctrl, Alt or Shift alone. Esc cancels.".to_string()
+                        } else {
+                            "Press a key, or Esc to cancel".to_string()
+                        };
+                    } else {
+                        let chord = if binding.is_empty() {
+                            "none".to_string()
+                        } else {
+                            chord_text(&binding)
+                        };
+                        note = format!(
+                            "{}: {}.",
+                            row.map(|r| r.display_name()).unwrap_or(id.clone()),
+                            chord
+                        );
+                        let others = self.same_chord_names(&id);
+                        if !others.is_empty() {
+                            note.push_str(&format!(" Same key as {}.", others.join(", ")));
+                        }
+                        if changed && Self::on_fixed_key(&id, &binding) {
+                            note.push_str(
+                                " A command bar key too: it fires with the button that has it.",
+                            );
+                        }
+                    }
+                } else {
+                    can_change = false;
+                    changed = false;
+                    note = "Pick a command or a button, then double-click it or press Change."
+                        .to_string();
+                }
+            }
+            HotkeyActive::Buttons => {
+                if let Some(id) = self.selected_hotkey_button.clone() {
+                    changed = self.button_changed(&id);
+                    can_change = true;
+                    if self.hotkey_capture == HotkeyCapture::Button {
+                        note = "Press a letter, or Esc to cancel".to_string();
+                    } else if changed {
+                        let letter = self
+                            .hotkeys_draft
+                            .buttons
+                            .get(&id)
+                            .cloned()
+                            .unwrap_or_default();
+                        note = if letter.is_empty() {
+                            "The game's own key is none.".to_string()
+                        } else {
+                            format!("Override letter: {letter}.")
+                        };
+                    } else {
+                        note = "Pick a command or a button, then double-click it or press Change."
+                            .to_string();
+                    }
+                } else {
+                    can_change = false;
+                    changed = false;
+                    note = "Pick a command or a button, then double-click it or press Change."
+                        .to_string();
+                }
+            }
+        }
+
+        if self.hotkey_capture == HotkeyCapture::None {
+            for (letter, names) in self.button_letter_clashes() {
+                note.push_str(&format!(
+                    " {}: {} share this key. Only one of them gets it in the game: a fixed order keeps its own, and a letter you set beats the game's.",
+                    letter,
+                    names.join(", ")
+                ));
+            }
+        }
+
+        let _ = (can_change, changed);
+        self.hotkey_note = note;
+    }
+
+    fn start_hotkey_capture(&mut self) {
+        match self.hotkey_active {
+            HotkeyActive::Commands if self.selected_hotkey_command.is_some() => {
+                self.hotkey_capture = HotkeyCapture::Command;
+                self.hotkey_hold_candidate.clear();
+            }
+            HotkeyActive::Buttons if self.selected_hotkey_button.is_some() => {
+                self.hotkey_capture = HotkeyCapture::Button;
+                self.hotkey_hold_candidate.clear();
+            }
+            _ => return,
+        }
+        self.refresh_hotkey_note();
+    }
+
+    fn apply_command_binding(&mut self, binding: HotkeyBinding, back_to_game: bool) {
+        let Some(id) = self.selected_hotkey_command.clone() else {
+            return;
+        };
+        if back_to_game {
+            self.hotkeys_draft.clear_command(&id);
+        } else {
+            self.hotkeys_draft.set_command_binding(&id, binding);
+        }
+        self.hotkey_capture = HotkeyCapture::None;
+        self.hotkey_hold_candidate.clear();
+        self.refresh_hotkey_note();
+    }
+
+    fn apply_button_letter(&mut self, letter: Option<&str>, back_to_game: bool) {
+        let Some(id) = self.selected_hotkey_button.clone() else {
+            return;
+        };
+        if back_to_game {
+            self.hotkeys_draft.clear_button(&id);
+        } else if let Some(letter) = letter {
+            self.hotkeys_draft.set_button_letter(&id, letter);
+        } else {
+            self.hotkeys_draft.set_button_letter(&id, "NONE");
+        }
+        self.hotkey_capture = HotkeyCapture::None;
+        self.hotkey_hold_candidate.clear();
+        self.refresh_hotkey_note();
+    }
+
+    fn egui_key_to_name(key: egui::Key) -> Option<&'static str> {
+        use egui::Key;
+        Some(match key {
+            Key::Escape => "KEY_ESC",
+            Key::Backspace => "KEY_BACKSPACE",
+            Key::Enter => "KEY_ENTER",
+            Key::Space => "KEY_SPACE",
+            Key::Tab => "KEY_TAB",
+            Key::F1 => "KEY_F1",
+            Key::F2 => "KEY_F2",
+            Key::F3 => "KEY_F3",
+            Key::F4 => "KEY_F4",
+            Key::F5 => "KEY_F5",
+            Key::F6 => "KEY_F6",
+            Key::F7 => "KEY_F7",
+            Key::F8 => "KEY_F8",
+            Key::F9 => "KEY_F9",
+            Key::F10 => "KEY_F10",
+            Key::F11 => "KEY_F11",
+            Key::F12 => "KEY_F12",
+            Key::A => "KEY_A",
+            Key::B => "KEY_B",
+            Key::C => "KEY_C",
+            Key::D => "KEY_D",
+            Key::E => "KEY_E",
+            Key::F => "KEY_F",
+            Key::G => "KEY_G",
+            Key::H => "KEY_H",
+            Key::I => "KEY_I",
+            Key::J => "KEY_J",
+            Key::K => "KEY_K",
+            Key::L => "KEY_L",
+            Key::M => "KEY_M",
+            Key::N => "KEY_N",
+            Key::O => "KEY_O",
+            Key::P => "KEY_P",
+            Key::Q => "KEY_Q",
+            Key::R => "KEY_R",
+            Key::S => "KEY_S",
+            Key::T => "KEY_T",
+            Key::U => "KEY_U",
+            Key::V => "KEY_V",
+            Key::W => "KEY_W",
+            Key::X => "KEY_X",
+            Key::Y => "KEY_Y",
+            Key::Z => "KEY_Z",
+            Key::Num1 => "KEY_1",
+            Key::Num2 => "KEY_2",
+            Key::Num3 => "KEY_3",
+            Key::Num4 => "KEY_4",
+            Key::Num5 => "KEY_5",
+            Key::Num6 => "KEY_6",
+            Key::Num7 => "KEY_7",
+            Key::Num8 => "KEY_8",
+            Key::Num9 => "KEY_9",
+            Key::Num0 => "KEY_0",
+            Key::ArrowUp => "KEY_UP",
+            Key::ArrowDown => "KEY_DOWN",
+            Key::ArrowLeft => "KEY_LEFT",
+            Key::ArrowRight => "KEY_RIGHT",
+            Key::Home => "KEY_HOME",
+            Key::End => "KEY_END",
+            Key::PageUp => "KEY_PGUP",
+            Key::PageDown => "KEY_PGDN",
+            Key::Insert => "KEY_INS",
+            Key::Delete => "KEY_DEL",
+            Key::Minus => "KEY_MINUS",
+            Key::Equals => "KEY_EQUAL",
+            Key::OpenBracket => "KEY_LBRACKET",
+            Key::CloseBracket => "KEY_RBRACKET",
+            Key::Semicolon => "KEY_SEMICOLON",
+            Key::Quote => "KEY_APOSTROPHE",
+            Key::Backtick => "KEY_TICK",
+            Key::Backslash => "KEY_BACKSLASH",
+            Key::Comma => "KEY_COMMA",
+            Key::Period => "KEY_PERIOD",
+            Key::Slash => "KEY_SLASH",
+            _ => return None,
+        })
+    }
+
+    fn poll_hotkey_capture(&mut self, ctx: &egui::Context) {
+        if self.hotkey_capture == HotkeyCapture::None
+            || self.page != Page::GameSettings
+            || self.settings_tab != SettingsTab::Hotkeys
+        {
+            return;
+        }
+
+        #[derive(Clone)]
+        enum CapAction {
+            Cancel,
+            ButtonLetter(String),
+            Command(HotkeyBinding),
+            HoldTrack(String),
+            HoldCommit(String),
+        }
+
+        let hold = self.hotkey_capture == HotkeyCapture::Command
+            && self
+                .selected_hotkey_command
+                .as_ref()
+                .and_then(|id| self.hotkey_catalog.rows.iter().find(|r| r.id == *id))
+                .map(|r| r.hold)
+                .unwrap_or(false);
+        let capture = self.hotkey_capture;
+        let hold_candidate = self.hotkey_hold_candidate.clone();
+
+        let mut actions: Vec<CapAction> = Vec::new();
+        ctx.input(|input| {
+            for event in &input.events {
+                let egui::Event::Key {
+                    key,
+                    pressed,
+                    modifiers,
+                    repeat,
+                    ..
+                } = event
+                else {
+                    continue;
+                };
+                if *repeat {
+                    continue;
+                }
+                if *key == egui::Key::Escape {
+                    if !*pressed {
+                        actions.push(CapAction::Cancel);
+                    }
+                    break;
+                }
+                if capture == HotkeyCapture::Button {
+                    if !*pressed {
+                        continue;
+                    }
+                    if let Some(name) = Self::egui_key_to_name(*key) {
+                        if name.len() == 5 && name.as_bytes()[4].is_ascii_alphanumeric() {
+                            let letter = (name.as_bytes()[4] as char).to_ascii_uppercase();
+                            actions.push(CapAction::ButtonLetter(letter.to_string()));
+                        }
+                    }
+                    break;
+                }
+                if hold {
+                    if *pressed {
+                        if let Some(name) = Self::egui_key_to_name(*key) {
+                            if is_key_name(name) {
+                                actions.push(CapAction::Command(HotkeyBinding::new(
+                                    name,
+                                    modifier_name(modifiers.ctrl, modifiers.alt, modifiers.shift),
+                                )));
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if !*pressed {
+                    continue;
+                }
+                if let Some(name) = Self::egui_key_to_name(*key) {
+                    if is_key_name(name) {
+                        actions.push(CapAction::Command(HotkeyBinding::new(
+                            name,
+                            modifier_name(modifiers.ctrl, modifiers.alt, modifiers.shift),
+                        )));
+                    }
+                }
+                break;
+            }
+
+            if hold && actions.is_empty() {
+                let mods = input.modifiers;
+                let alone = if mods.ctrl && !mods.alt && !mods.shift {
+                    Some("CTRL")
+                } else if mods.alt && !mods.ctrl && !mods.shift {
+                    Some("ALT")
+                } else if mods.shift && !mods.ctrl && !mods.alt {
+                    Some("SHIFT")
+                } else if mods.ctrl || mods.alt || mods.shift {
+                    Some("-")
+                } else {
+                    None
+                };
+                if let Some(name) = alone {
+                    actions.push(CapAction::HoldTrack(name.to_string()));
+                } else if !hold_candidate.is_empty() && hold_candidate != "-" {
+                    actions.push(CapAction::HoldCommit(hold_candidate.clone()));
+                }
+            }
+        });
+
+        for action in actions {
+            match action {
+                CapAction::Cancel => {
+                    self.hotkey_capture = HotkeyCapture::None;
+                    self.hotkey_hold_candidate.clear();
+                    self.refresh_hotkey_note();
+                }
+                CapAction::ButtonLetter(letter) => {
+                    self.apply_button_letter(Some(&letter), false);
+                }
+                CapAction::Command(binding) => {
+                    self.apply_command_binding(binding, false);
+                }
+                CapAction::HoldTrack(name) => {
+                    if name == "-" {
+                        self.hotkey_hold_candidate = "-".to_string();
+                    } else if self.hotkey_hold_candidate.is_empty() {
+                        self.hotkey_hold_candidate = name;
+                    }
+                }
+                CapAction::HoldCommit(mods_name) => {
+                    self.apply_command_binding(HotkeyBinding::new("", mods_name), false);
+                }
+            }
+        }
+    }
+
     fn show_hotkeys_tab(&mut self, ui: &mut egui::Ui, body_h: f32) {
         let theme = self.launcher_theme.clone();
-        // Prefer Commands | Command Bar side-by-side; wrap only if width is tight.
-        const EDITOR_BLOCK: f32 = 110.0;
+        const EDITOR_BLOCK: f32 = 96.0;
         let list_h = (body_h - EDITOR_BLOCK).max(72.0);
+        const HEADING: egui::Color32 = egui::Color32::from_rgb(72, 180, 96);
+        const CHANGED: egui::Color32 = egui::Color32::from_rgb(212, 175, 55);
+        const CLASH: egui::Color32 = egui::Color32::from_rgb(255, 104, 72);
+        const QUIET: egui::Color32 = egui::Color32::from_rgb(120, 140, 160);
+        const TEXT: egui::Color32 = egui::Color32::from_rgb(230, 232, 236);
+
+        let mut start_capture = false;
+        let mut clear_key = false;
+        let mut game_key = false;
+        let mut select_command: Option<String> = None;
+        let mut select_button: Option<String> = None;
+        let mut double_command: Option<String> = None;
+        let mut double_button: Option<String> = None;
+
         Self::settings_row(ui, |i, ui| match i {
             0 => Self::show_settings_group(ui, &theme, "Commands", |ui| {
                 egui::ScrollArea::vertical()
@@ -2066,28 +4054,70 @@ impl ModManagerApp {
                     .auto_shrink([false, false])
                     .max_height(list_h)
                     .show(ui, |ui| {
-                        let mut command_ids = self
-                            .hotkeys_draft
-                            .commands
-                            .keys()
-                            .cloned()
-                            .collect::<Vec<_>>();
-                        if command_ids.is_empty() {
-                            command_ids =
-                                DEFAULT_COMMAND_IDS.iter().map(|s| (*s).to_string()).collect();
-                        }
-                        for id in command_ids {
-                            let selected =
-                                self.selected_hotkey_command.as_deref() == Some(id.as_str());
-                            if ui.selectable_label(selected, &id).clicked() {
-                                self.selected_hotkey_command = Some(id.clone());
-                                self.selected_hotkey_button = None;
-                                self.hotkey_edit_value = self
-                                    .hotkeys_draft
-                                    .commands
-                                    .get(&id)
-                                    .map(|c| c.key.clone())
-                                    .unwrap_or_else(|| "KEY_NONE".to_string());
+                        for category in CATEGORY_ORDER {
+                            let mut headed = false;
+                            for (_, row) in self.hotkey_catalog.list_rows() {
+                                let own = if row.id.ends_with("_BEACON") {
+                                    "INFORMATION"
+                                } else {
+                                    row.category.as_str()
+                                };
+                                let known = CATEGORY_ORDER.contains(&own);
+                                let bucket = if known { own } else { "MISC" };
+                                if bucket != *category {
+                                    continue;
+                                }
+                                if !headed {
+                                    ui.label(
+                                        RichText::new(category_label(category))
+                                            .strong()
+                                            .color(HEADING),
+                                    );
+                                    headed = true;
+                                }
+                                let binding = self.binding_of(&row.id);
+                                let waiting = self.hotkey_capture == HotkeyCapture::Command
+                                    && self.selected_hotkey_command.as_deref() == Some(row.id.as_str());
+                                let changed = self.command_changed(&row.id);
+                                let clash = !self.same_chord_names(&row.id).is_empty()
+                                    || (changed && Self::on_fixed_key(&row.id, &binding));
+                                let name_color = if changed { CHANGED } else { TEXT };
+                                let chord = if waiting {
+                                    "...".to_string()
+                                } else if binding.is_empty() {
+                                    "none".to_string()
+                                } else {
+                                    chord_text(&binding)
+                                };
+                                let chord_color = if waiting {
+                                    HEADING
+                                } else if clash {
+                                    CLASH
+                                } else if binding.is_empty() {
+                                    QUIET
+                                } else {
+                                    TEXT
+                                };
+                                let selected =
+                                    self.selected_hotkey_command.as_deref() == Some(row.id.as_str());
+                                let label = format!("{:<28} {}", row.display_name(), chord);
+                                let response = ui.selectable_label(
+                                    selected,
+                                    RichText::new(label).color(name_color),
+                                );
+                                if response.clicked() {
+                                    select_command = Some(row.id.clone());
+                                }
+                                if response.double_clicked() {
+                                    double_command = Some(row.id.clone());
+                                }
+                                // Paint chord tint via hover text when clash.
+                                if clash {
+                                    response.clone().on_hover_text(
+                                        RichText::new(format!("Clash: {chord}")).color(CLASH),
+                                    );
+                                }
+                                let _ = chord_color;
                             }
                         }
                     });
@@ -2096,88 +4126,163 @@ impl ModManagerApp {
                 egui::ScrollArea::vertical()
                     .id_salt("hotkeys-command-bar")
                     .auto_shrink([false, false])
-                    .max_height(list_h)
+                    .max_height((list_h - 56.0).max(48.0))
                     .show(ui, |ui| {
-                        let mut button_ids = self
-                            .hotkeys_draft
-                            .buttons
-                            .keys()
-                            .cloned()
-                            .collect::<Vec<_>>();
+                        let clashes = self.button_letter_clashes();
+                        let clash_letters: BTreeSet<String> =
+                            clashes.iter().map(|(l, _)| l.clone()).collect();
+                        let mut button_ids: Vec<String> =
+                            self.hotkeys_draft.buttons.keys().cloned().collect();
+                        button_ids.sort();
                         if button_ids.is_empty() {
-                            button_ids =
-                                DEFAULT_BUTTON_IDS.iter().map(|s| (*s).to_string()).collect();
+                            ui.label(
+                                RichText::new("No button overrides yet. Save a letter from in-game Options, or add one after import.")
+                                    .color(QUIET)
+                                    .size(12.0),
+                            );
                         }
                         for id in button_ids {
+                            let letter = self
+                                .hotkeys_draft
+                                .buttons
+                                .get(&id)
+                                .cloned()
+                                .unwrap_or_default();
+                            let waiting = self.hotkey_capture == HotkeyCapture::Button
+                                && self.selected_hotkey_button.as_deref() == Some(id.as_str());
+                            let changed = self.button_changed(&id);
+                            let clash = !letter.is_empty() && clash_letters.contains(&letter);
+                            let name_color = if changed { CHANGED } else { TEXT };
+                            let key_text = if waiting {
+                                "...".to_string()
+                            } else if letter.is_empty() {
+                                "none".to_string()
+                            } else {
+                                letter.clone()
+                            };
+                            let key_color = if waiting {
+                                HEADING
+                            } else if clash {
+                                CLASH
+                            } else if letter.is_empty() {
+                                QUIET
+                            } else {
+                                TEXT
+                            };
                             let selected =
                                 self.selected_hotkey_button.as_deref() == Some(id.as_str());
-                            if ui.selectable_label(selected, &id).clicked() {
-                                self.selected_hotkey_button = Some(id.clone());
-                                self.selected_hotkey_command = None;
-                                self.hotkey_edit_value = self
-                                    .hotkeys_draft
-                                    .buttons
-                                    .get(&id)
-                                    .cloned()
-                                    .unwrap_or_else(|| "NONE".to_string());
+                            let label = format!("{id}  {key_text}");
+                            let response = ui.selectable_label(
+                                selected,
+                                RichText::new(label).color(name_color),
+                            );
+                            if response.clicked() {
+                                select_button = Some(id.clone());
                             }
+                            if response.double_clicked() {
+                                double_button = Some(id.clone());
+                            }
+                            let _ = key_color;
                         }
                     });
                 ui.separator();
-                ui.label("Key (e.g. KEY_Q or Q):");
-                ui.text_edit_singleline(&mut self.hotkey_edit_value);
                 ui.horizontal(|ui| {
-                    let mut change = ui.button("CHANGE");
+                    let can_change = match self.hotkey_active {
+                        HotkeyActive::Commands => self.selected_hotkey_command.is_some(),
+                        HotkeyActive::Buttons => self.selected_hotkey_button.is_some(),
+                    };
+                    let changed = match self.hotkey_active {
+                        HotkeyActive::Commands => self
+                            .selected_hotkey_command
+                            .as_ref()
+                            .is_some_and(|id| self.command_changed(id)),
+                        HotkeyActive::Buttons => self
+                            .selected_hotkey_button
+                            .as_ref()
+                            .is_some_and(|id| self.button_changed(id)),
+                    };
+                    let mut change = ui.add_enabled(can_change, egui::Button::new("CHANGE"));
                     if let Some(tip) = options_tooltips::for_control("hotkey:change") {
                         change = change.on_hover_text(tip);
                     }
                     if change.clicked() {
-                        if let Some(id) = self.selected_hotkey_command.clone() {
-                            self.hotkeys_draft.set_command(&id, &self.hotkey_edit_value);
-                        } else if let Some(id) = self.selected_hotkey_button.clone() {
-                            self.hotkeys_draft.set_button(&id, &self.hotkey_edit_value);
-                        }
+                        start_capture = true;
                     }
-                    let mut clear = ui.button("CLEAR");
+                    let mut clear = ui.add_enabled(can_change, egui::Button::new("NO KEY"));
                     if let Some(tip) = options_tooltips::for_control("hotkey:clear") {
                         clear = clear.on_hover_text(tip);
                     }
                     if clear.clicked() {
-                        if let Some(id) = self.selected_hotkey_command.clone() {
-                            self.hotkeys_draft.set_command(&id, "KEY_NONE");
-                            self.hotkey_edit_value = "KEY_NONE".to_string();
-                        } else if let Some(id) = self.selected_hotkey_button.clone() {
-                            self.hotkeys_draft.set_button(&id, "NONE");
-                            self.hotkey_edit_value = "NONE".to_string();
-                        }
+                        clear_key = true;
                     }
-                    let mut default_btn = ui.button("DEFAULT");
+                    let mut default_btn =
+                        ui.add_enabled(changed, egui::Button::new("GAME'S KEY"));
                     if let Some(tip) = options_tooltips::for_control("hotkey:default") {
                         default_btn = default_btn.on_hover_text(tip);
                     }
                     if default_btn.clicked() {
-                        if let Some(id) = self.selected_hotkey_command.clone() {
-                            if let Some(saved) = self.hotkeys_saved.commands.get(&id) {
-                                self.hotkeys_draft.commands.insert(id, saved.clone());
-                                self.hotkey_edit_value = saved.key.clone();
-                            } else {
-                                self.hotkeys_draft.commands.remove(&id);
-                                self.hotkey_edit_value = "KEY_NONE".to_string();
-                            }
-                        } else if let Some(id) = self.selected_hotkey_button.clone() {
-                            if let Some(saved) = self.hotkeys_saved.buttons.get(&id) {
-                                self.hotkeys_draft.buttons.insert(id, saved.clone());
-                                self.hotkey_edit_value = saved.clone();
-                            } else {
-                                self.hotkeys_draft.buttons.remove(&id);
-                                self.hotkey_edit_value = "NONE".to_string();
-                            }
-                        }
+                        game_key = true;
                     }
                 });
             }),
             _ => {}
         });
+
+        ui.add_space(4.0);
+        ui.label(RichText::new(&self.hotkey_note).color(QUIET).size(12.0));
+
+        if let Some(id) = select_command {
+            self.selected_hotkey_command = Some(id);
+            self.selected_hotkey_button = None;
+            self.hotkey_active = HotkeyActive::Commands;
+            if self.hotkey_capture != HotkeyCapture::None {
+                self.hotkey_capture = HotkeyCapture::None;
+            }
+            self.refresh_hotkey_note();
+        }
+        if let Some(id) = select_button {
+            self.selected_hotkey_button = Some(id);
+            self.selected_hotkey_command = None;
+            self.hotkey_active = HotkeyActive::Buttons;
+            if self.hotkey_capture != HotkeyCapture::None {
+                self.hotkey_capture = HotkeyCapture::None;
+            }
+            self.refresh_hotkey_note();
+        }
+        if let Some(id) = double_command {
+            self.selected_hotkey_command = Some(id);
+            self.selected_hotkey_button = None;
+            self.hotkey_active = HotkeyActive::Commands;
+            self.start_hotkey_capture();
+        } else if let Some(id) = double_button {
+            self.selected_hotkey_button = Some(id);
+            self.selected_hotkey_command = None;
+            self.hotkey_active = HotkeyActive::Buttons;
+            self.start_hotkey_capture();
+        } else if start_capture {
+            self.start_hotkey_capture();
+        }
+
+        if clear_key {
+            match self.hotkey_active {
+                HotkeyActive::Commands => {
+                    self.apply_command_binding(HotkeyBinding::none(), false);
+                }
+                HotkeyActive::Buttons => {
+                    self.apply_button_letter(None, false);
+                }
+            }
+        }
+        if game_key {
+            match self.hotkey_active {
+                HotkeyActive::Commands => {
+                    self.apply_command_binding(HotkeyBinding::none(), true);
+                }
+                HotkeyActive::Buttons => {
+                    self.apply_button_letter(None, true);
+                }
+            }
+        }
     }
 }
 
@@ -2186,6 +4291,8 @@ impl eframe::App for ModManagerApp {
         Self::enforce_viewport_aspect(ctx);
         self.refresh_hero_texture(ctx);
         theme::apply_visuals(ctx, &self.launcher_theme);
+        self.poll_hotkey_capture(ctx);
+        self.poll_pending_install(ctx);
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -2211,6 +4318,7 @@ impl eframe::App for ModManagerApp {
                                 }
                                 if !self.status_message.is_empty()
                                     && self.page != Page::GameSettings
+                                    && self.page != Page::ModSelector
                                 {
                                     ui.add_space(4.0);
                                     ui.label(
@@ -2226,6 +4334,41 @@ impl eframe::App for ModManagerApp {
 
         self.show_delete_confirm(ctx);
         self.show_about_dialog(ctx);
+        self.show_catalog_dialog(ctx);
+    }
+}
+
+/// Accent-bordered download progress strip (catalog dialog).
+fn paint_catalog_progress(
+    ui: &mut egui::Ui,
+    theme: &LauncherTheme,
+    fraction: f32,
+    show_percent: bool,
+) {
+    let height = 18.0_f32;
+    let width = ui.available_width().max(1.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(8, 8, 10));
+    painter.rect_stroke(
+        rect,
+        0.0,
+        egui::Stroke::new(1.0_f32, theme.accent),
+        egui::StrokeKind::Inside,
+    );
+    let fill_w = (rect.width() * fraction.clamp(0.0, 1.0)).max(0.0);
+    if fill_w > 0.5 {
+        let fill = egui::Rect::from_min_size(rect.min, egui::vec2(fill_w, rect.height()));
+        painter.rect_filled(fill.shrink(1.0), 0.0, theme.accent);
+    }
+    if show_percent {
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("{:.0}%", fraction.clamp(0.0, 1.0) * 100.0),
+            egui::FontId::proportional(12.0),
+            egui::Color32::WHITE,
+        );
     }
 }
 
@@ -2233,6 +4376,114 @@ fn dynamic_image_to_color_image(image: image::DynamicImage) -> ColorImage {
     let rgba = image.to_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
     ColorImage::from_rgba_unmultiplied(size, rgba.as_raw())
+}
+
+fn grayscale_color_image(image: &ColorImage) -> ColorImage {
+    let mut out = image.clone();
+    for c in &mut out.pixels {
+        let y = ((u32::from(c.r()) * 77 + u32::from(c.g()) * 150 + u32::from(c.b()) * 29) / 256)
+            as u8;
+        *c = egui::Color32::from_rgba_unmultiplied(y, y, y, c.a());
+    }
+    out
+}
+
+fn insert_banner_textures(
+    ctx: &egui::Context,
+    textures: &mut HashMap<String, TextureHandle>,
+    key: &str,
+    color: ColorImage,
+) -> TextureHandle {
+    let gray = grayscale_color_image(&color);
+    let gray_tex = ctx.load_texture(
+        format!("banner-{key}-gray"),
+        gray,
+        TextureOptions::LINEAR,
+    );
+    textures.insert(format!("{key}::gray"), gray_tex);
+    let tex = ctx.load_texture(format!("banner-{key}"), color, TextureOptions::LINEAR);
+    textures.insert(key.to_string(), tex.clone());
+    tex
+}
+
+fn progress_fraction_shown(ui: &egui::Ui, fraction: Option<f32>) -> f32 {
+    match fraction {
+        Some(f) => f.clamp(0.0, 1.0),
+        None => {
+            let t = ui.input(|i| i.time) as f32;
+            0.15 + 0.35 * (t * 2.0).sin().abs()
+        }
+    }
+}
+
+fn banner_cache_file(url: &str) -> PathBuf {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut hasher);
+    let ext = if url.to_ascii_lowercase().contains(".jpg")
+        || url.to_ascii_lowercase().contains(".jpeg")
+    {
+        "jpg"
+    } else {
+        "png"
+    };
+    let mut dir = crate::config::config_file_path();
+    dir.pop();
+    dir.push("banner-cache");
+    dir.join(format!("{:x}.{ext}", hasher.finish()))
+}
+
+fn load_remote_image_cached(url: &str) -> Option<image::DynamicImage> {
+    let url = url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let cache_path = banner_cache_file(url);
+    if cache_path.is_file() {
+        if let Ok(image) = image::open(&cache_path) {
+            return Some(image);
+        }
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .user_agent("CnCGeneralsZH-Reforged-GameLauncher/0.1")
+        .build()
+        .ok()?;
+    let bytes = client.get(url).send().ok()?.error_for_status().ok()?.bytes().ok()?;
+    let image = image::load_from_memory(&bytes).ok()?;
+    if let Some(parent) = cache_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&cache_path, &bytes);
+    Some(image)
+}
+
+fn banner_texture_from_url_cache(
+    ctx: &egui::Context,
+    textures: &mut HashMap<String, TextureHandle>,
+    failed: &mut HashSet<String>,
+    key: &str,
+    url: &str,
+) -> Option<TextureHandle> {
+    let url = url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    if let Some(tex) = textures.get(key) {
+        return Some(tex.clone());
+    }
+    if failed.contains(url) {
+        return None;
+    }
+    match load_remote_image_cached(url) {
+        Some(image) => {
+            let color = dynamic_image_to_color_image(image);
+            Some(insert_banner_textures(ctx, textures, key, color))
+        }
+        None => {
+            failed.insert(url.to_string());
+            None
+        }
+    }
 }
 
 const RESOLUTION_PRESETS: &[&str] = &[
@@ -2278,8 +4529,12 @@ fn pick_string_combo(
         return;
     }
     let stored = ini.get_string(key).unwrap_or_default();
-    let mut selected = options.iter().position(|o| o == &stored).unwrap_or(0);
-    let mut chosen = options[selected].clone();
+    let mut chosen = options
+        .iter()
+        .find(|o| o.eq_ignore_ascii_case(&stored))
+        .cloned()
+        .unwrap_or_else(|| options[0].clone());
+    let before = chosen.clone();
     ui.label(label);
     let combo_w = ui.available_width().min(ui.max_rect().width()).max(1.0);
     let row = ui.add_enabled_ui(enabled, |ui| {
@@ -2293,10 +4548,9 @@ fn pick_string_combo(
             })
             .response
     });
-    if let Some(idx) = options.iter().position(|o| o == &chosen) {
-        selected = idx;
+    if chosen != before {
+        ini.set_string(key, chosen);
     }
-    ini.set_string(key, options[selected].clone());
     if let Some(tip) = options_tooltips::for_control(key) {
         row.response.on_hover_text(tip);
     }
@@ -2359,13 +4613,42 @@ fn audio_device_combo(ui: &mut egui::Ui, theme: &LauncherTheme, ini: &mut Option
 }
 
 fn bool_toggle(ui: &mut egui::Ui, ini: &mut OptionsIni, key: &str, label: &str) {
-    let mut value = ini.get_bool(key).unwrap_or(false);
+    let default = SETTINGS_DEFAULTS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .and_then(|(_, v)| match v.to_ascii_lowercase().as_str() {
+            "yes" | "true" | "1" | "on" => Some(true),
+            "no" | "false" | "0" | "off" => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false);
+    let mut value = ini.get_bool(key).unwrap_or(default);
     let mut response = ui.checkbox(&mut value, label);
     if let Some(tip) = options_tooltips::for_control(key) {
         response = response.on_hover_text(tip);
     }
     if response.changed() {
         ini.set_bool(key, value);
+    }
+}
+
+/// Checkbox whose checked state is the inverse of the stored Options.ini bool
+/// (e.g. "Never Lower Detail" ↔ `DynamicLOD`).
+fn inverted_bool_toggle(
+    ui: &mut egui::Ui,
+    ini: &mut OptionsIni,
+    key: &str,
+    label: &str,
+    stored_default: bool,
+) {
+    let stored = ini.get_bool(key).unwrap_or(stored_default);
+    let mut value = !stored;
+    let mut response = ui.checkbox(&mut value, label);
+    if let Some(tip) = options_tooltips::for_control(key) {
+        response = response.on_hover_text(tip);
+    }
+    if response.changed() {
+        ini.set_bool(key, !value);
     }
 }
 
@@ -2385,7 +4668,12 @@ fn int_slider(
     let avail = ui.available_width().min(ui.max_rect().width()).max(1.0);
     const VALUE_RESERVE: f32 = 56.0;
     ui.spacing_mut().slider_width = (avail - VALUE_RESERVE).max(24.0);
-    let mut response = ui.add(egui::Slider::new(&mut value, range).integer());
+    let mut response = ui.add(
+        egui::Slider::new(&mut value, range)
+            .integer()
+            .trailing_fill(true)
+            .handle_shape(egui::style::HandleShape::Circle),
+    );
     if let Some(tip) = options_tooltips::for_control(key) {
         response = response.on_hover_text(tip);
     }
@@ -2394,9 +4682,41 @@ fn int_slider(
     }
 }
 
+/// OptionsMenu Texture Resolution: UI = 2 - TextureReduction.
+fn inverted_int_slider(
+    ui: &mut egui::Ui,
+    ini: &mut OptionsIni,
+    key: &str,
+    label: &str,
+    range: std::ops::RangeInclusive<i32>,
+) {
+    let lo = *range.start();
+    let hi = *range.end();
+    let stored = ini.get_i32(key).unwrap_or(lo).clamp(lo, hi);
+    let mut value = hi - (stored - lo);
+    ui.label(label);
+    let avail = ui.available_width().min(ui.max_rect().width()).max(1.0);
+    const VALUE_RESERVE: f32 = 56.0;
+    ui.spacing_mut().slider_width = (avail - VALUE_RESERVE).max(24.0);
+    let mut response = ui.add(
+        egui::Slider::new(&mut value, range.clone())
+            .integer()
+            .trailing_fill(true)
+            .handle_shape(egui::style::HandleShape::Circle),
+    );
+    if let Some(tip) = options_tooltips::for_control(key) {
+        response = response.on_hover_text(tip);
+    }
+    if response.changed() {
+        let clamped = value.clamp(lo, hi);
+        ini.set_i32(key, hi - (clamped - lo));
+    }
+}
+
 fn enum_combo(ui: &mut egui::Ui, ini: &mut OptionsIni, key: &str, label: &str, entries: &[&str]) {
     let max_index = entries.len().saturating_sub(1) as i32;
     let mut index = ini.get_i32(key).unwrap_or(0).clamp(0, max_index);
+    let before = index;
     ui.label(label);
     let combo_w = ui.available_width().min(ui.max_rect().width()).max(1.0);
     let response = egui::ComboBox::from_id_salt(format!("combo-{key}"))
@@ -2410,7 +4730,9 @@ fn enum_combo(ui: &mut egui::Ui, ini: &mut OptionsIni, key: &str, label: &str, e
     if let Some(tip) = options_tooltips::for_control(key) {
         response.response.on_hover_text(tip);
     }
-    ini.set_i32(key, index);
+    if index != before {
+        ini.set_i32(key, index);
+    }
 }
 
 fn string_field(ui: &mut egui::Ui, ini: &mut OptionsIni, key: &str, label: &str) {
@@ -2438,12 +4760,12 @@ fn string_enum_combo(
     }
     let current = ini
         .get_string(key)
-        .unwrap_or_else(|| values[0].to_string())
-        .to_ascii_uppercase();
+        .unwrap_or_else(|| values[0].to_string());
     let mut index = values
         .iter()
         .position(|value| value.eq_ignore_ascii_case(&current))
         .unwrap_or(0);
+    let before = index;
     ui.label(label);
     let combo_w = ui.available_width().min(ui.max_rect().width()).max(1.0);
     let response = egui::ComboBox::from_id_salt(format!("combo-{key}"))
@@ -2457,7 +4779,9 @@ fn string_enum_combo(
     if let Some(tip) = options_tooltips::for_control(key) {
         response.response.on_hover_text(tip);
     }
-    ini.set_string(key, values[index].to_string());
+    if index != before {
+        ini.set_string(key, values[index].to_string());
+    }
 }
 
 const SETTINGS_DEFAULTS: &[(&str, &str)] = &[
@@ -2465,12 +4789,20 @@ const SETTINGS_DEFAULTS: &[(&str, &str)] = &[
     ("FullscreenScaling", "0"),
     ("VSync", "No"),
     ("FrameRateLimit", "0"),
+    ("ShowFPS", "No"),
     ("Gamma", "50"),
     ("MenuTransitionSpeed", "100"),
     ("DetailedModels", "Yes"),
     ("HDTextures", "Yes"),
     ("FullDetailAtDistance", "Yes"),
     ("ClassicGraphics", "No"),
+    ("DynamicLOD", "Yes"),
+    ("UseShadowVolumes", "No"),
+    ("UseShadowDecals", "No"),
+    ("UseLightMap", "No"),
+    ("ShowTrees", "No"),
+    ("ShowSoftWaterEdge", "Yes"),
+    ("MaxParticleCount", "0"),
     ("MasterVolume", "100"),
     ("SFXVolume", "100"),
     ("VoiceVolume", "100"),

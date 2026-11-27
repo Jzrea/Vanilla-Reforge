@@ -15354,6 +15354,14 @@ TOOLTIP:FrameRateLimit
 "Maçta ve menülerde saniyede en fazla kaç kare çizileceği. Sınırı düşürürsen ekran kartın daha serin ve sessiz çalışır, oyun da yavaşlamaz. Kapalıyken maç makinenin çizebildiği kadar hızlı akar, menüler 60'ta durur."
 END
 
+GUI:ShowFPS
+"Show FPS Counter"
+END
+
+TOOLTIP:ShowFPS
+"Shows how many pictures a second the game is drawing, in the top left corner, in menus and in a match."
+END
+
 GUI:ClassicGraphics
 "Klasik Grafik"
 END

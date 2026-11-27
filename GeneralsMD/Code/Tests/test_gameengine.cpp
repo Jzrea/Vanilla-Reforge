@@ -24902,6 +24902,37 @@ TEST(net_box_is_a_check_box_that_starts_off_under_its_own_key)
 	delete scratch;
 }
 
+/* Display's Show FPS Counter: a check of its own, off with no Options.ini line, live on Accept,
+	 and not the Info Box under Interface. */
+TEST(show_fps_is_a_display_check_that_starts_off)
+{
+	const OptionDef *def = findOptionDef( "ShowFPS" );
+	CHECK( def != NULL );
+	if( def == NULL )
+		return;
+	CHECK_EQ( (Int)def->kind, (Int)OPTION_BOOL );
+	CHECK_EQ( (Int)def->apply, (Int)APPLY_LIVE );
+	CHECK( strstr( def->widgetName, "CheckShowFPS" ) != NULL );
+
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+
+	CHECK( !TheGlobalData->m_showFPS );
+	CHECK_EQ( optionDefaultValue( *def ), 0 );
+
+	UserPreferences pref;
+	pref[ AsciiString( "ShowFPS" ) ] = AsciiString( "yes" );
+	loadOptionsFromPreferences( pref );
+	CHECK( TheGlobalData->m_showFPS );
+
+	pref[ AsciiString( "ShowFPS" ) ] = AsciiString( "no" );
+	loadOptionsFromPreferences( pref );
+	CHECK( !TheGlobalData->m_showFPS );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
 /* The console's "set" types a value rather than reading one back from Options.ini, so a typo has to
 	 be refused instead of turning a box off ("set ShowNetBox maybe" read leniently is "no") or being
 	 clamped into some other number. */
@@ -25264,7 +25295,7 @@ TEST(no_options_file_is_the_classic_game_with_every_added_row_off)
 		"CameraBoundaryMargin", "EdgeScrollInWindowedMode", "CameraSnapTo45", "BuildGrid", "BuildSnapTo45",
 		"BuildSnapToNeighbour", "BuildNudge", "WheelZoomToCursor", "IsometricCamera", "OpenAtMaxZoom",
 		"DynamicMusic", "FormationDrag", "BuildWithoutWorker", "ChromaLighting", "TextureFilter", "Bloom", "MSAA",
-		"VSync", "WaterStyle", "CloudStyle", "LightingStyle", "OrderLines", "ShowNetBox", "UseShadowVolumesForSkins",
+		"VSync", "ShowFPS", "WaterStyle", "CloudStyle", "LightingStyle", "OrderLines", "ShowNetBox", "UseShadowVolumesForSkins",
 		"ShadowsForProjectiles", "ShadowsForProps", "ShadowsForParticles", "VolumetricSmokeShadows", "SmokeFireLighting",
 		"DebrisTrails", "MapLight", "TeamGlow", "WaterFoam", "GroundMarks", "Firelight", "HemiAmbient", "AmbientOcclusion",
 		"Weather", "WaterSplashes", "Atmosphere", "StructureCollapse", "InternalHdr", "Smoke", "ParticleBounce",

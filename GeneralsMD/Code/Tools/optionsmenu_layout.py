@@ -169,6 +169,7 @@ NEW_CONTROLS = [
     (CHECK,  "CheckVSync",             "GUI:VSync"),
     (LABEL,  "LabelFrameRateLimit",    "GUI:FrameRateLimit"),
     (COMBO,  "ComboBoxFrameRateLimit", None),
+    (CHECK,  "CheckShowFPS",           "GUI:ShowFPS"),
     (CHECK,  "CheckClassicGraphics",   "GUI:ClassicGraphics"),
     (CHECK,  "CheckDetailedModels",    "GUI:DetailedModels"),
     (CHECK,  "CheckHDTextures",        "GUI:HDTextures"),
@@ -393,10 +394,10 @@ GROUP_LAYOUT = [
             ("check", "CheckSmoothMotion"),
             ("check", "CheckHeatHaze"),
             ("check", "CheckGroundFoliage"),
+            # Show FPS above the limit; Sun Shafts moved to Models so this column still fits
+            ("check", "CheckShowFPS"),
             # the Screen column is full with the monitor and the resolution note
-            setting("LabelFrameRateLimit", "ComboBoxFrameRateLimit"),
-            # the column's last row, down to the page's foot
-            setting("LabelSunShafts", "ComboBoxSunShafts")]),
+            setting("LabelFrameRateLimit", "ComboBoxFrameRateLimit")]),
         # from Interface, whose first column ran past the page once HUD took Layout and HUD Width
         ("GUI:OptionsGroupMenus", [
             setting("LabelMenuTransitionSpeed", "SliderMenuTransitionSpeed", "ValueMenuTransitionSpeed")]),
@@ -406,8 +407,10 @@ GROUP_LAYOUT = [
             ("check", "CheckDetailedModels"),
             ("check", "CheckHDTextures"),
             ("check", "CheckFullDetailAtDistance"),
-            # how a soldier's model falls; the Picture column is full down to Sun Shafts
-            ("check", "CheckRagdoll")])]),
+            # how a soldier's model falls; the Picture column is full down to Frame Rate Limit
+            ("check", "CheckRagdoll"),
+            # was Picture's last row; moved here so Show FPS could sit above Frame Rate Limit
+            setting("LabelSunShafts", "ComboBoxSunShafts")])]),
 
     ("PageGraphics", [
         # the particle limit went to Effects' Particles group to make room for the quality slider

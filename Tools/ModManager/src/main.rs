@@ -1,7 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod big_archive;
+mod catalog;
+mod command_catalog;
 mod config;
+mod download;
 mod theme;
 mod import;
 mod hotkeys_ini;

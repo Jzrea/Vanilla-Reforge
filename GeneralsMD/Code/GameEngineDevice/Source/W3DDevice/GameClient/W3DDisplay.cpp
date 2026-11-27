@@ -474,6 +474,7 @@ W3DDisplay::W3DDisplay()
 
 	for (i = 0; i < DisplayStringCount; i++)
 		m_displayStrings[i] = NULL;
+	m_benchmarkDisplayString = NULL;
 
 }  // end W3DDisplay
 
@@ -653,6 +654,11 @@ W3DDisplay::~W3DDisplay()
 	// delete the display strings
 	for (int i = 0; i < DisplayStringCount; i++)
 		TheDisplayStringManager->freeDisplayString(m_displayStrings[i]);
+	if( m_benchmarkDisplayString )
+	{
+		TheDisplayStringManager->freeDisplayString( m_benchmarkDisplayString );
+		m_benchmarkDisplayString = NULL;
+	}
 
 	// delete 2D renderer
 	if( m_2DRender )
@@ -2131,21 +2137,47 @@ void W3DDisplay::drawDebugStats( void )
 }  // end drawDebugStats
 
 // W3DDisplay::drawFPSStats =================================================
-/** Draw the FPS on the screen */
+/** Draw the FPS on the screen (ShowFPS option, and the debug benchmark path).
+		The number is the average render rate: half-second samples rolled by RateReading,
+		same idea as the Info Box fps, not the last frame's instantaneous 1/dt. */
 //=============================================================================
 void W3DDisplay::drawFPSStats( void )
 {
-	Int	x = 3;
-	Int	y = 20;
-	Color textColor = GameMakeColor( 255, 255, 255, 255 );
-	Color dropColor = GameMakeColor( 0, 0, 0, 255 );
-
-	int linesOfStrings = 1;
-
-	for (int i = 0; i < linesOfStrings; i++)
+	if( m_benchmarkDisplayString == NULL && TheDisplayStringManager && TheFontLibrary )
 	{
-		m_benchmarkDisplayString->draw( x, y, textColor, dropColor );
+		GameFont *thisFont = TheFontLibrary->getFont( AsciiString( "FixedSys" ), 8, FALSE );
+		m_benchmarkDisplayString = TheDisplayStringManager->newDisplayString();
+		if( m_benchmarkDisplayString )
+			m_benchmarkDisplayString->setFont( thisFont );
 	}
+	if( m_benchmarkDisplayString == NULL )
+		return;
+
+	static RateReading showFpsAverage;
+	static UnsignedInt sampleStartMs = 0;
+	static UnsignedInt framesInSample = 0;
+	const UnsignedInt nowMs = Clock_Milliseconds();
+	++framesInSample;
+	if( sampleStartMs == 0 )
+		sampleStartMs = nowMs;
+	else if( nowMs - sampleStartMs >= 500 )
+	{
+		const Real elapsedMs = (Real)( nowMs - sampleStartMs );
+		if( elapsedMs > 0.0f )
+			showFpsAverage.add( framesInSample * 1000.0f / elapsedMs );
+		sampleStartMs = nowMs;
+		framesInSample = 0;
+	}
+
+	UnicodeString fpsString;
+	fpsString.format( u"FPS: %d", showFpsAverage.shown );
+	m_benchmarkDisplayString->setText( fpsString );
+
+	const Int x = 3;
+	const Int y = 20;
+	const Color textColor = GameMakeColor( 0, 255, 0, 255 );
+	const Color dropColor = GameMakeColor( 0, 0, 0, 255 );
+	m_benchmarkDisplayString->draw( x, y, textColor, dropColor );
 }
 
 
@@ -3176,13 +3208,14 @@ AGAIN:
 					drawCurrentDebugDisplay();
 				}
 
+				if( TheGlobalData->m_showFPS
 #if defined(_DEBUG) || defined(_INTERNAL)
-				if (TheGlobalData->m_benchmarkTimer > 0)
+						|| TheGlobalData->m_benchmarkTimer > 0
+#endif
+					)
 				{
 					drawFPSStats();
 				}
-#endif
-
 
 #if defined(_DEBUG) || defined(_INTERNAL)
 				if (TheGlobalData->m_debugShowGraphicalFramerate)

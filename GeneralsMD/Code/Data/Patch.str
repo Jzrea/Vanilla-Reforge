@@ -567,6 +567,14 @@ TOOLTIP:FrameRateLimit
 "The most pictures a second the game draws, in a match and in the menus. A lower limit keeps the graphics card cooler and quieter and does not slow the game down. Off runs a match as fast as the machine draws and holds the menus at 60."
 END
 
+GUI:ShowFPS
+"Show FPS Counter"
+END
+
+TOOLTIP:ShowFPS
+"Shows how many pictures a second the game is drawing, in the top left corner, in menus and in a match."
+END
+
 GUI:ClassicGraphics
 "Classic Graphics"
 END

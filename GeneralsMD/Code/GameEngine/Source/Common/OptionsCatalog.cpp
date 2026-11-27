@@ -130,6 +130,7 @@ OPTION_INT_ACCESSORS( m_fullscreenScaling )
 OPTION_INT_ACCESSORS( m_msaaLevel )
 OPTION_BOOL_ACCESSORS( m_vsync )
 OPTION_INT_ACCESSORS( m_frameRateLimit )
+OPTION_BOOL_ACCESSORS( m_showFPS )
 OPTION_INT_ACCESSORS( m_waterStyle )
 OPTION_INT_ACCESSORS( m_waterReflection )
 OPTION_BOOL_ACCESSORS( m_waterReflectionEnabled )
@@ -534,6 +535,12 @@ const OptionDef TheOptionCatalog[] =
 	{ "FrameRateLimit",						OPT_WND( "ComboBoxFrameRateLimit" ), "GUI:FrameRateLimit",
 		OPTION_ENUM, APPLY_LIVE, 0, FRAME_RATE_LIMIT_COUNT - 1,
 		get_m_frameRateLimit, set_m_frameRateLimit },
+
+	// A small pictures-per-second readout in the top left.  Not the Info Box (ShowNetBox), which
+	// keeps clocks and network numbers under Interface.  Drawn every frame while Accept is live.
+	{ "ShowFPS",									OPT_WND( "CheckShowFPS" ), "GUI:ShowFPS",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_m_showFPS, set_m_showFPS },
 
 	// Water selects a complete surface path, including geometry and reflections. The water
 	// object applies it at the next frame boundary, including while the options menu is paused.

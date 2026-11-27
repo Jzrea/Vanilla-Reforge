@@ -1,5 +1,6 @@
 //! Generals Reforged launcher chrome: accent sampling from splash art and custom widgets.
 
+use crate::catalog::ColorsInformation;
 use egui::{
     self, Color32, CornerRadius, FontId, Frame, Response, Sense, Stroke, StrokeKind,
     Ui, Visuals, Widget,
@@ -55,13 +56,86 @@ pub fn fallback_theme() -> LauncherTheme {
     }
 }
 
-/// Sample dominant cool midtone and a brighter glow from splash bitmap pixels.
+/// Build chrome from GenLauncher `ColorsInformation` when the YAML provides it.
+/// Prefers border/active for accent+glow; selection colors fill gaps.
+pub fn theme_from_colors_information(colors: &ColorsInformation) -> Option<LauncherTheme> {
+    let accent = parse_css_color(&colors.border_color)
+        .or_else(|| parse_css_color(&colors.active_color))
+        .or_else(|| parse_css_color(&colors.button_selection_color))?;
+    let glow = parse_css_color(&colors.active_color)
+        .or_else(|| parse_css_color(&colors.list_selection_color1))
+        .unwrap_or_else(|| lighten(accent, 40));
+    let panel_fill = parse_css_color(&colors.dark_background).unwrap_or(FALLBACK_DARK);
+    let button_fill = parse_css_color(&colors.dark_fill_color)
+        .map(|c| Color32::from_rgb(
+            (u16::from(c.r()) / 3).min(255) as u8,
+            (u16::from(c.g()) / 3).min(255) as u8,
+            (u16::from(c.b()) / 3).min(255) as u8,
+        ))
+        .unwrap_or(BUTTON_FILL);
+    Some(LauncherTheme {
+        accent,
+        glow,
+        panel_fill,
+        button_fill,
+    })
+}
+
+/// Parse `#RRGGBB`, `#AARRGGBB` (WPF), or common named colors used in GenLauncher YAML.
+pub fn parse_css_color(raw: &str) -> Option<Color32> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    match s.to_ascii_lowercase().as_str() {
+        "white" => return Some(Color32::WHITE),
+        "black" => return Some(Color32::BLACK),
+        "darkgray" | "darkgrey" => return Some(Color32::DARK_GRAY),
+        "gray" | "grey" => return Some(Color32::GRAY),
+        _ => {}
+    }
+    let hex = s.trim_start_matches('#');
+    let parse_byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
+    match hex.len() {
+        6 => Some(Color32::from_rgb(
+            parse_byte(0)?,
+            parse_byte(2)?,
+            parse_byte(4)?,
+        )),
+        8 => {
+            // WPF / GenLauncher: AARRGGBB — keep RGB for opaque chrome.
+            Some(Color32::from_rgb(
+                parse_byte(2)?,
+                parse_byte(4)?,
+                parse_byte(6)?,
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn lighten(c: Color32, amount: u8) -> Color32 {
+    Color32::from_rgb(
+        c.r().saturating_add(amount),
+        c.g().saturating_add(amount),
+        c.b().saturating_add(amount),
+    )
+}
+
+/// Sample dominant accent + brighter glow from splash / banner pixels.
+/// Uses vivid chromatic colors by default (ROTR reds, etc.). Cool Generals blues
+/// win only when they are a large share of midtones — sparse blue fog must not
+/// turn warm mod chrome gray.
 pub fn sample_from_image(image: &DynamicImage) -> LauncherTheme {
     let thumb = image.thumbnail(96, 96);
     let rgba = thumb.to_rgba8();
 
     let mut cool_mid: Vec<(u32, u32, u32, u32)> = Vec::new();
     let mut cool_bright: Vec<(u32, u32, u32, u32)> = Vec::new();
+    let mut chroma_mid: Vec<(u32, u32, u32, u32)> = Vec::new();
+    let mut chroma_bright: Vec<(u32, u32, u32, u32)> = Vec::new();
+    let mut vivid_mid: Vec<(u32, u32, u32, u32)> = Vec::new();
+    let mut vivid_bright: Vec<(u32, u32, u32, u32)> = Vec::new();
 
     for pixel in rgba.pixels() {
         let [r, g, b, a] = pixel.0;
@@ -69,31 +143,117 @@ pub fn sample_from_image(image: &DynamicImage) -> LauncherTheme {
             continue;
         }
         let lum = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
-        if !(50.0..=220.0).contains(&lum) {
+        if !(40.0..=230.0).contains(&lum) {
             continue;
         }
+        let max_c = r.max(g).max(b);
+        let min_c = r.min(g).min(b);
+        let sat = u16::from(max_c.saturating_sub(min_c));
+        let sample = (u32::from(r), u32::from(g), u32::from(b), u32::from(a));
         let cool = f32::from(b) >= f32::from(r) * 0.88 && b >= g.saturating_sub(14);
-        if !cool {
-            continue;
+        if cool && sat >= 24 {
+            cool_mid.push(sample);
+            if lum >= 100.0 {
+                cool_bright.push(sample);
+            }
         }
-        cool_mid.push((u32::from(r), u32::from(g), u32::from(b), u32::from(a)));
-        if lum >= 100.0 {
-            cool_bright.push((u32::from(r), u32::from(g), u32::from(b), u32::from(a)));
+        // Ignore near-gray so accents stay colorful (avoids drab selection chrome).
+        if sat >= 36 {
+            chroma_mid.push(sample);
+            if lum >= 90.0 {
+                chroma_bright.push(sample);
+            }
+        }
+        if sat >= 64 {
+            vivid_mid.push(sample);
+            if lum >= 90.0 {
+                vivid_bright.push(sample);
+            }
         }
     }
 
-    let accent = average_rgb(&cool_mid).unwrap_or([72, 148, 210]);
-    let glow_src = average_rgb(&cool_bright).unwrap_or([
+    // Cool only when it clearly dominates (vanilla Install_Final blues).
+    let use_cool = !cool_mid.is_empty() && cool_mid.len() * 2 >= chroma_mid.len().max(1);
+    let accent = if use_cool {
+        average_rgb(&cool_mid)
+            .or_else(|| average_rgb(&vivid_mid))
+            .or_else(|| average_rgb(&chroma_mid))
+    } else {
+        average_rgb(&vivid_mid)
+            .or_else(|| average_rgb(&chroma_mid))
+            .or_else(|| average_rgb(&cool_mid))
+    }
+    .unwrap_or([72, 148, 210]);
+    let glow_src = if use_cool {
+        average_rgb(&cool_bright)
+            .or_else(|| average_rgb(&vivid_bright))
+            .or_else(|| average_rgb(&chroma_bright))
+    } else {
+        average_rgb(&vivid_bright)
+            .or_else(|| average_rgb(&chroma_bright))
+            .or_else(|| average_rgb(&cool_bright))
+    }
+    .unwrap_or([
         accent[0].saturating_add(40).min(255),
         accent[1].saturating_add(32).min(255),
         accent[2].saturating_add(28).min(255),
     ]);
+
+    let accent = boost_chroma(accent);
+    let glow_src = boost_chroma(glow_src);
 
     LauncherTheme {
         accent: Color32::from_rgb(accent[0], accent[1], accent[2]),
         glow: Color32::from_rgb(glow_src[0], glow_src[1], glow_src[2]),
         panel_fill: FALLBACK_DARK,
         button_fill: BUTTON_FILL,
+    }
+}
+
+/// Push a muted sample away from gray so strokes read on dark panels.
+fn boost_chroma(rgb: [u8; 3]) -> [u8; 3] {
+    let max_c = rgb[0].max(rgb[1]).max(rgb[2]);
+    let min_c = rgb[0].min(rgb[1]).min(rgb[2]);
+    let sat = max_c.saturating_sub(min_c);
+    if sat >= 48 || max_c < 24 {
+        return rgb;
+    }
+    let lift = 48u16.saturating_sub(u16::from(sat));
+    let mut out = rgb;
+    for c in &mut out {
+        if *c == max_c {
+            *c = (*c as u16).saturating_add(lift).min(255) as u8;
+        } else if *c > min_c {
+            *c = (*c as u16).saturating_add(lift / 3).min(255) as u8;
+        }
+    }
+    out
+}
+
+/// Card banner strip height from width ÷ image aspect (width/height).
+/// GenLauncher `UIImageSourceLink` art is typically wide (~2.8:1–4:1).
+pub fn banner_height_for_aspect(width: f32, aspect_w_over_h: f32) -> f32 {
+    let aspect = aspect_w_over_h.clamp(1.6, 5.0);
+    (width / aspect).clamp(120.0, 220.0)
+}
+
+/// Fallback when banner texture is not loaded yet (~3.2:1 UIImage).
+pub fn banner_height_fallback(width: f32) -> f32 {
+    banner_height_for_aspect(width, 3.2)
+}
+
+fn accent_chroma(theme: &LauncherTheme) -> u16 {
+    let a = theme.accent;
+    let max_c = a.r().max(a.g()).max(a.b());
+    let min_c = a.r().min(a.g()).min(a.b());
+    u16::from(max_c.saturating_sub(min_c))
+}
+
+/// Prefer the theme whose accent is more saturated (banner vs muddy splash fog).
+pub fn prefer_vivid_theme(primary: LauncherTheme, alternate: Option<LauncherTheme>) -> LauncherTheme {
+    match alternate {
+        Some(other) if accent_chroma(&other) > accent_chroma(&primary) => other,
+        _ => primary,
     }
 }
 
@@ -126,17 +286,18 @@ pub fn apply_visuals(ctx: &egui::Context, theme: &LauncherTheme) {
     visuals.extreme_bg_color = Color32::from_rgb(4, 5, 7);
     visuals.faint_bg_color = Color32::from_rgb(18, 20, 24);
     visuals.widgets.noninteractive.bg_fill = theme.panel_fill;
-    visuals.widgets.inactive.bg_fill = theme.button_fill;
-    visuals.widgets.inactive.fg_stroke.color = Color32::WHITE;
+    // Midtone fill so slider rails / checkbox wells read on dark panels (not near-black).
+    visuals.widgets.inactive.bg_fill = Color32::from_rgb(36, 44, 58);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.5_f32, theme.accent);
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, theme.accent);
-    visuals.widgets.hovered.bg_fill = BUTTON_FILL_EMPHASIS;
-    visuals.widgets.hovered.fg_stroke.color = Color32::WHITE;
+    visuals.widgets.hovered.bg_fill = theme.accent;
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.75_f32, theme.glow);
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, theme.glow);
-    visuals.widgets.active.bg_fill = BUTTON_FILL_EMPHASIS;
-    visuals.widgets.active.fg_stroke.color = Color32::WHITE;
+    visuals.widgets.active.bg_fill = theme.glow;
+    visuals.widgets.active.fg_stroke = Stroke::new(2.0_f32, Color32::WHITE);
     visuals.widgets.active.bg_stroke = Stroke::new(1.25_f32, theme.glow);
     visuals.widgets.open.bg_fill = theme.button_fill;
-    visuals.selection.bg_fill = theme.accent.gamma_multiply(0.35);
+    visuals.selection.bg_fill = theme.accent.gamma_multiply(0.55);
     visuals.selection.stroke.color = theme.glow;
     visuals.hyperlink_color = theme.glow;
     visuals.warn_fg_color = theme.glow;
@@ -144,7 +305,12 @@ pub fn apply_visuals(ctx: &egui::Context, theme: &LauncherTheme) {
     visuals.window_corner_radius = CornerRadius::ZERO;
     visuals.menu_corner_radius = CornerRadius::ZERO;
     visuals.collapsing_header_frame = true;
+    visuals.slider_trailing_fill = true;
+    visuals.handle_shape = egui::style::HandleShape::Circle;
     ctx.set_visuals(visuals);
+    ctx.style_mut(|style| {
+        style.spacing.slider_rail_height = 10.0;
+    });
 }
 
 pub fn content_panel_frame(theme: &LauncherTheme) -> Frame {
@@ -555,6 +721,51 @@ pub fn paint_hero_cover_tinted(
     painter.image(tex.id(), rect, uv, tint);
 }
 
+/// Grayscale banner full-bleed, then color reveal clipped to `progress` width (0..=1).
+pub fn paint_banner_download_progress(
+    painter: &egui::Painter,
+    color_tex: &egui::TextureHandle,
+    gray_tex: &egui::TextureHandle,
+    rect: egui::Rect,
+    progress: f32,
+) {
+    paint_hero_cover(painter, gray_tex, rect);
+    let p = progress.clamp(0.0, 1.0);
+    if p <= 0.001 {
+        return;
+    }
+    let mut clip = rect;
+    clip.max.x = rect.min.x + rect.width() * p;
+    let clipped = painter.with_clip_rect(clip.intersect(painter.clip_rect()));
+    paint_hero_cover(&clipped, color_tex, rect);
+}
+
+/// List-row progress meter: muted base with accent fill for `progress` width (0..=1).
+pub fn paint_row_download_progress(
+    painter: &egui::Painter,
+    row_rect: egui::Rect,
+    theme: &LauncherTheme,
+    progress: f32,
+) {
+    painter.rect_filled(row_rect, 0.0, Color32::from_rgb(8, 8, 10));
+    let fill_w = (row_rect.width() * progress.clamp(0.0, 1.0)).max(0.0);
+    if fill_w > 0.5 {
+        let fill = egui::Rect::from_min_size(row_rect.min, egui::vec2(fill_w, row_rect.height()));
+        let accent = theme.accent;
+        painter.rect_filled(
+            fill.shrink(1.0),
+            0.0,
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 160),
+        );
+    }
+    painter.rect_stroke(
+        row_rect,
+        0.0,
+        Stroke::new(1.0_f32, theme.accent),
+        StrokeKind::Inside,
+    );
+}
+
 /// Dark panel with a faint splash wash (secondary pages — readable, not Home poster).
 pub fn paint_page_background(
     painter: &egui::Painter,
@@ -580,24 +791,32 @@ pub fn content_overlay_frame(theme: &LauncherTheme) -> Frame {
 }
 
 pub fn accent_group_frame(theme: &LauncherTheme) -> Frame {
-    Frame::new()
-        .fill(Color32::from_rgb(12, 14, 18))
-        .stroke(Stroke::new(1.0_f32, theme.accent))
-        .corner_radius(CornerRadius::ZERO)
-        .inner_margin(egui::Margin::same(8))
+    accent_group_frame_selected(theme, false)
 }
 
-pub fn mod_card_frame(theme: &LauncherTheme, selected: bool) -> Frame {
+/// Settings-style group chrome; selected uses glow stroke + soft accent wash
+/// so the whole card reads as selected in the active splash theme (not gray).
+pub fn accent_group_frame_selected(theme: &LauncherTheme, selected: bool) -> Frame {
     let stroke = if selected {
         Stroke::new(2.0_f32, theme.glow)
     } else {
         Stroke::new(1.0_f32, theme.accent)
     };
+    let fill = if selected {
+        let a = theme.accent;
+        Color32::from_rgb(
+            (12u16 + u16::from(a.r()) / 4).min(255) as u8,
+            (14u16 + u16::from(a.g()) / 4).min(255) as u8,
+            (18u16 + u16::from(a.b()) / 4).min(255) as u8,
+        )
+    } else {
+        Color32::from_rgb(12, 14, 18)
+    };
     Frame::new()
-        .fill(Color32::from_rgb(8, 10, 14))
+        .fill(fill)
         .stroke(stroke)
         .corner_radius(CornerRadius::ZERO)
-        .inner_margin(egui::Margin::same(10))
+        .inner_margin(egui::Margin::same(8))
 }
 
 pub fn version_chrome_frame(theme: &LauncherTheme) -> Frame {
@@ -672,4 +891,39 @@ pub fn paint_chevron_down(painter: &egui::Painter, center: egui::Pos2, color: Co
         ],
         Stroke::new(1.5_f32, color),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::ColorsInformation;
+
+    #[test]
+    fn parses_rrggbb_and_aarrggbb() {
+        assert_eq!(
+            parse_css_color("#f7e75a"),
+            Some(Color32::from_rgb(0xf7, 0xe7, 0x5a))
+        );
+        // WPF AARRGGBB — RGB only
+        assert_eq!(
+            parse_css_color("#b36c3b0b"),
+            Some(Color32::from_rgb(0x6c, 0x3b, 0x0b))
+        );
+        assert_eq!(parse_css_color("White"), Some(Color32::WHITE));
+    }
+
+    #[test]
+    fn theme_from_contra_palette() {
+        let colors = ColorsInformation {
+            border_color: "#f7e75a".into(),
+            active_color: "#ffd700".into(),
+            dark_fill_color: "#633000".into(),
+            dark_background: "#000000".into(),
+            ..ColorsInformation::default()
+        };
+        let theme = theme_from_colors_information(&colors).expect("theme");
+        assert_eq!(theme.accent, Color32::from_rgb(0xf7, 0xe7, 0x5a));
+        assert_eq!(theme.glow, Color32::from_rgb(0xff, 0xd7, 0x00));
+        assert_eq!(theme.panel_fill, Color32::BLACK);
+    }
 }

@@ -18,7 +18,7 @@ Add `import.rs` and `splash.rs` for Mods library import and Install_Final.bmp he
 
 ## MUST NOT
 
-- Download catalogs / verify signatures.
+- Signature / hash verify on catalog downloads (catalog install itself is in-scope for ADD MOD!).
 - Change UI pages (app wiring only if needed to compile).
 - Commit/push.
 
