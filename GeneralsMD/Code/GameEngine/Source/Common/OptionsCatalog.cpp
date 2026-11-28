@@ -62,6 +62,7 @@ static void set_m_cameraBoundaryMargin( Int value )
 OPTION_BOOL_ACCESSORS( m_edgeScrollInWindowedMode )
 OPTION_BOOL_ACCESSORS( m_snapCameraRotateTo45 )
 OPTION_BOOL_ACCESSORS( m_gridBuildPlacement )
+OPTION_BOOL_ACCESSORS( m_gridUnitOrders )
 OPTION_BOOL_ACCESSORS( m_snapBuildPlacementTo45 )
 OPTION_BOOL_ACCESSORS( m_snapBuildToNeighbour )
 OPTION_BOOL_ACCESSORS( m_nudgeBuildPlacement )
@@ -311,6 +312,11 @@ const OptionDef TheOptionCatalog[] =
 	{ "CameraBoundaryMargin", "", "",
 		OPTION_INT, APPLY_LIVE, 0, 1000,
 		get_m_cameraBoundaryMargin, set_m_cameraBoundaryMargin },
+
+	// No widget: Shift+Z toggles unit-order grid mode in-game; Options.ini still loads and saves it.
+	{ "GridUnitOrders", "", "",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_m_gridUnitOrders, set_m_gridUnitOrders },
 
 	// Retail refuses to edge-scroll in a window because the cursor can legitimately sit on the
 	// border while you reach for something else; on a second monitor, or borderless, that is

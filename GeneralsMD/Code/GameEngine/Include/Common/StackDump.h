@@ -61,6 +61,8 @@ void DumpExceptionInfo( unsigned int u, EXCEPTION_POINTERS* e_info );
 // The debug log's own file handle, or NULL while it is closed.  DumpExceptionInfo writes a short
 // fixed record into it first, past the log's queue (Debug.cpp sets it).
 void SetCrashRecordHandle( void *handle );
+// Minimal EXCEPTION RECORD line into the debug log (used when almost no stack remains).
+void WriteCrashRecordFromException( EXCEPTION_POINTERS *e_info );
 #endif
 
 #else
@@ -79,6 +81,7 @@ __inline void GetFunctionDetails(void *pointer, char*name, size_t nameSize, char
 // Dumps out the exception info and stack trace.
 __inline void DumpExceptionInfo( unsigned int u, EXCEPTION_POINTERS* e_info ) {};
 __inline void SetCrashRecordHandle( void *handle ) {}
+__inline void WriteCrashRecordFromException( EXCEPTION_POINTERS *e_info ) {}
 #endif
 
 #endif

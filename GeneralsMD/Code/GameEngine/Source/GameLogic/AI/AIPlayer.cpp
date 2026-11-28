@@ -64,6 +64,7 @@
 #include "GameClient/Drawable.h"
 #include "GameLogic/SidesList.h"
 #include "GameLogic/AI.h"
+#include "GameLogic/AIModMap.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/Weapon.h"				// the weapons B1 weighs a team's units by
 #include "GameLogic/WeaponSet.h"
@@ -3384,7 +3385,9 @@ static Bool sideCanNeverField( const Player *player, const ThingTemplate *thing 
 static const ThingTemplate *ownTemplate( const Player *player, const ThingTemplate *thing )
 {
 	const ThingTemplate *own = TheThingFactory->findSideReskin( thing, player->getSide() );
-	return own != NULL ? own : thing;
+	if (own != NULL)
+		return own;
+	return AIModMap::resolveTemplate( player, thing );
 }
 
 // ------------------------------------------------------------------------------------------------

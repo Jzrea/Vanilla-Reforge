@@ -805,6 +805,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 		}
 		
 		//---------------------------------------------------------------------------------------------
+		// Create Formation player guards keep shape (click + offset per member or primary-anchored partial).
 		case GameMessage::MSG_DO_GUARD_POSITION:
 		{
 			Coord3D loc = msg->getArgument( 0 )->location;

@@ -202,12 +202,14 @@ static const LookupListRec GameMessageMetaTypeNames[] =
 	{ "TOGGLE_MOVE",														GameMessage::MSG_META_TOGGLE_MOVE },
 	{ "TOGGLE_PAUSE",														GameMessage::MSG_META_TOGGLE_PAUSE },
 	{ "TOGGLE_RADAR_COLORS",										GameMessage::MSG_META_TOGGLE_RADAR_COLORS },
+	{ "TOGGLE_UNIT_ORDER_GRID",								GameMessage::MSG_META_TOGGLE_UNIT_ORDER_GRID },
 	{ "TOGGLE_COMMAND_TAB_BUILDINGS",						GameMessage::MSG_META_TOGGLE_COMMAND_TAB_BUILDINGS },
 	{ "TOGGLE_COMMAND_TAB_GROUND",							GameMessage::MSG_META_TOGGLE_COMMAND_TAB_GROUND },
 	{ "TOGGLE_COMMAND_TAB_AIRCRAFT",						GameMessage::MSG_META_TOGGLE_COMMAND_TAB_AIRCRAFT },
 	{ "TOGGLE_COMMAND_TAB_DEFENSE",							GameMessage::MSG_META_TOGGLE_COMMAND_TAB_DEFENSE },
 	{ "DEPLOY",																		GameMessage::MSG_META_DEPLOY },
 	{ "CREATE_FORMATION",													GameMessage::MSG_META_CREATE_FORMATION },
+	{ "CYCLE_AIRBORNE_FORMATION",									GameMessage::MSG_META_CYCLE_AIRBORNE_FORMATION },
 	{ "FOLLOW",																		GameMessage::MSG_META_FOLLOW },
 	{ "CHAT_PLAYERS",															GameMessage::MSG_META_CHAT_PLAYERS },
 	{ "CHAT_ALLIES",															GameMessage::MSG_META_CHAT_ALLIES },
@@ -576,8 +578,8 @@ GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessa
 																 key == KEY_LSHIFT || key == KEY_RSHIFT ||
 																 key == KEY_LALT || key == KEY_RALT );
 
-		// one keystroke does one thing (HotKeyManager::strokeDown): a letter a showing button holds,
-		// as the press found the bar, is the button's on its release, and no command fires on it
+		// Command-bar hotkeys first: a letter a showing button holds (HotKeyManager::strokeDown /
+		// barHoldsKey) is the button's on release; CommandMap metas only run when !barKey below.
 		Bool barKey = FALSE;
 		if( !isModifierKey )
 		{
@@ -676,10 +678,6 @@ GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessa
 			// if the shell is not active and this command is not usable in the game, continue			
 			if (TheShell && !TheShell->isShellActive() && !(map->m_usableIn & COMMANDUSABLE_GAME) )
 				continue;
-
-
-
-
 
 			// check for the special case of mods-only-changed.  A record that ignores shift sees the
 			// modifiers without it, so shift going down or up under Ctrl is no change at all to it.
@@ -1007,6 +1005,7 @@ void MetaMap::keepArrowsForCamera()
 		// these a game run with no launcher-written file had the signals on no key at all, and the
 		// signal keys' tooltips named none
 		{ GameMessage::MSG_META_SIGNAL_ATTACK, MK_Z, ALT },
+		{ GameMessage::MSG_META_TOGGLE_UNIT_ORDER_GRID, MK_Z, SHIFT },
 		{ GameMessage::MSG_META_SIGNAL_DEFEND, MK_X, ALT },
 		{ GameMessage::MSG_META_SIGNAL_ATTENTION, MK_C, ALT },
 		// the bar's three command tabs, Q W E being the grid's top row and free under Ctrl
@@ -1015,6 +1014,7 @@ void MetaMap::keepArrowsForCamera()
 		{ GameMessage::MSG_META_TOGGLE_COMMAND_TAB_AIRCRAFT, MK_E, CTRL },
 		// and the sidebar's fourth tab, R beside them
 		{ GameMessage::MSG_META_TOGGLE_COMMAND_TAB_DEFENSE, MK_R, CTRL },
+		{ GameMessage::MSG_META_CYCLE_AIRBORNE_FORMATION, MK_F, SHIFT_CTRL },
 		// the observer HUD on Alt, in their own space: a player's command on the same chord takes nothing
 		{ GameMessage::MSG_META_OBSERVER_CAMERA_FREE, MK_F, ALT },
 		{ GameMessage::MSG_META_OBSERVER_CAMERA_FOLLOW, MK_G, ALT },

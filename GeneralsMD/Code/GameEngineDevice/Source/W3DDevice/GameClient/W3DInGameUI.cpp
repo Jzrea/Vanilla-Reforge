@@ -48,6 +48,8 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/GhostObject.h"
 #include "GameLogic/DirectStrikeDirector.h"
+#include "GameClient/Mouse.h"
+#include "GameClient/View.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -485,8 +487,9 @@ void W3DInGameUI::recordDraw( void )
 	if( isAttackCircling() )
 		drawAttackCircle();
 
-	// which of the local player's units are holding a guard
+	// which of the local player's units are holding a guard, and which keep a Create Formation id
 	drawGuardMarkers();
+	drawFormationMarkers();
 	TheDisplay->endRecording();
 
 	// While the map loads the display calls this every pass to paint the load screen's windows, and
@@ -566,6 +569,8 @@ void W3DInGameUI::draw( void )
 
 			// draw placement angle selection if needed
 			drawPlaceAngle( view );
+
+			drawFormationFacingAngle( view );
 
 		}  // end for view
 
@@ -857,12 +862,14 @@ static void setGroundOverlayState( Real pull, Bool shadeByShroud )
 //-------------------------------------------------------------------------------------------------
 void W3DInGameUI::drawBuildGrid( Bool shadeByShroud )
 {
-	if( m_pendingPlaceType == NULL )
+	const Bool unitOrderGrid = m_pendingPlaceType == NULL && unitOrderGridOn()
+														 && areSelectedObjectsControllable();
+	if( !unitOrderGrid && m_pendingPlaceType == NULL )
 		return;
 	// the grid you see is the grid you snap to: with the snap off the lines would mean nothing, but
 	// the cells nothing can stand on still do
-	const Bool drawLines = gridPlacementOn();
-	if( m_placeIcon == NULL || m_placeIcon[ 0 ] == NULL )
+	const Bool drawLines = unitOrderGrid ? TRUE : gridPlacementOn();
+	if( !unitOrderGrid && ( m_placeIcon == NULL || m_placeIcon[ 0 ] == NULL ) )
 		return;
 	if( TheTerrainLogic == NULL )
 		return;
@@ -916,10 +923,10 @@ void W3DInGameUI::drawBuildGrid( Bool shadeByShroud )
 	setGroundOverlayState( GRID_PULL, shadeByShroud );
 
 	GroundOverlayQuads &quads = theGroundOverlayQuads;
+	const Real LINE_ALPHA = 0x26;
 
 	// the lines themselves, one quad per cell edge so they follow the ground over every bump.  Faint
 	// on purpose: players said the brighter grid hid the ground they were trying to read
-	const Real LINE_ALPHA = 0x26;
 	for( iy = 0; drawLines && iy < GRID_POINTS; ++iy )
 	{
 		for( ix = 0; ix < GRID_POINTS; ++ix )
@@ -1185,12 +1192,29 @@ void W3DInGameUI::drawLanePlotGrids( Bool shadeByShroud )
 //-------------------------------------------------------------------------------------------------
 void W3DInGameUI::takeBuildGrid( void )
 {
-	if( m_pendingPlaceType == NULL || m_placeIcon == NULL || m_placeIcon[ 0 ] == NULL )
-		return;
+	const Bool unitOrderGrid = m_pendingPlaceType == NULL && unitOrderGridOn()
+														 && areSelectedObjectsControllable();
 
-	const Coord3D *center = m_placeIcon[ 0 ]->getPosition();
+	Coord3D orderCenter;
+	const Coord3D *center = NULL;
+	if( unitOrderGrid )
+	{
+		if( TheTacticalView == NULL || TheMouse == NULL )
+			return;
+		if( !TheTacticalView->screenToTerrain( &TheMouse->getMouseStatus()->pos, &orderCenter ) )
+			return;
+		center = &orderCenter;
+	}
+	else
+	{
+		if( m_pendingPlaceType == NULL || m_placeIcon == NULL || m_placeIcon[ 0 ] == NULL )
+			return;
+		center = m_placeIcon[ 0 ]->getPosition();
+	}
+
 	m_buildGridCellX = REAL_TO_INT_FLOOR( (center->x + 0.5f) / PATHFIND_CELL_SIZE_F ) - BUILD_GRID_RADIUS;
 	m_buildGridCellY = REAL_TO_INT_FLOOR( (center->y + 0.5f) / PATHFIND_CELL_SIZE_F ) - BUILD_GRID_RADIUS;
+	memset( m_buildGridBlocked, 0, sizeof( m_buildGridBlocked ) );
 
 	Pathfinder *pathfinder = TheAI->pathfinder();
 	const Int me = ThePlayerList->getLocalPlayer()->getPlayerIndex();
@@ -1204,7 +1228,8 @@ void W3DInGameUI::takeBuildGrid( void )
 	TheTerrainLogic->getExtent( &mapExtent );
 	const Real edge = TheGlobalData->m_MinDistFromEdgeOfMapForBuild;
 	// the trainer's build anywhere leaves the ground rules out of the ghost's check, and so out of here
-	const Bool groundRules = BitTest( placementCheckOptions(), BuildAssistant::TERRAIN_RESTRICTIONS );
+	const Bool groundRules = unitOrderGrid ? TRUE
+																				 : BitTest( placementCheckOptions(), BuildAssistant::TERRAIN_RESTRICTIONS );
 
 	for( Int iy = 0; iy < BUILD_GRID_CELLS; ++iy )
 	{
@@ -1243,6 +1268,9 @@ void W3DInGameUI::takeBuildGrid( void )
 			m_buildGridBlocked[ iy ][ ix ] = ( wash == BUILD_CELL_GROUND && !groundRules ) ? BUILD_CELL_CLEAR : wash;
 		}
 	}
+
+	if( unitOrderGrid )
+		return;
 
 	// A building that died in his fog still stands there for him, drawn from its ghost, but the
 	// pathfinder let go of its cells the moment it died: wash the footprint the ghost remembers, or
@@ -1905,6 +1933,90 @@ void W3DInGameUI::drawGuardMarkers( void )
 }  // end drawGuardMarkers
 
 //-------------------------------------------------------------------------------------------------
+/** Player::iterateObjects callback: one Create Formation member's top, and whether it also stands
+	* guard (so the chevron can sit above that unit's shield). */
+//-------------------------------------------------------------------------------------------------
+static void addFormationMarker( Object *obj, void *spots )
+{
+	if( !obj->isLocallyControlled() || obj->isEffectivelyDead() || obj->getContainedBy() )
+		return;
+	if( obj->getFormationID() == NO_FORMATION_ID )
+		return;
+	const Drawable *draw = obj->getDrawable();
+	if( draw == NULL || draw->isDrawableEffectivelyHidden() )
+		return;
+
+	W3DFormationMarkerSpot spot;
+	spot.top = *obj->getPosition();
+	spot.top.z += obj->getGeometryInfo().getMaxHeightAbovePosition();
+	const AIUpdateInterface *ai = obj->getAI();
+	spot.stackAboveGuard = ( ai != NULL && ai->getCurrentStateID() == AI_GUARD );
+	( (std::vector<W3DFormationMarkerSpot> *)spots )->push_back( spot );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** A Create Formation member keeps its place until the formation is broken, selected or not.  Each
+	* of the local player's members wears a small chevron over its head, sized like the guard shield
+	* and drawn from FormationMark<h> (ReforgedFormationMark, Tools/hud_command_bar.py).  When the same
+	* unit also stands guard, the chevron sits one slot above the shield. */
+//-------------------------------------------------------------------------------------------------
+void W3DInGameUI::drawFormationMarkers( void )
+{
+	const Real MARKER_HEIGHT = 10.0f;
+	const Real MARKER_MIN_HEIGHT = 6.0f;
+	const Real MARKER_MAX_HEIGHT = 10.0f;
+	const Int TALLEST_MARK = 40;
+
+	if( !TheGameLogic->isInGame() || TheGameLogic->isInShellGame() )
+		return;
+
+	const Real uiScale = TheUIScale();
+	const Real size = MARKER_HEIGHT * uiScale / TheTacticalView->getZoom();
+	const Int height = REAL_TO_INT( max( MARKER_MIN_HEIGHT * uiScale, min( MARKER_MAX_HEIGHT * uiScale, size ) ) );
+	const Int lift = height / 2;
+
+	const Int drawn = min( height, TALLEST_MARK );
+	AsciiString name;
+	name.format( "FormationMark%d", drawn );
+	const Image *mark = TheMappedImageCollection->findImageByName( name );
+	const Real rim = max( 1.0f, drawn / 10.0f );
+	const Real stretch = (Real)height / drawn;
+	const Int imageWidth = REAL_TO_INT( ( 2 * (Int)ceilf( rim + drawn * 0.4f ) + 1 ) * stretch );
+	const Int imageHeight = REAL_TO_INT( ( drawn + (Int)rim ) * stretch );
+
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	const Player *local = ThePlayerList->getLocalPlayer();
+	if( frame != m_formationMarkersFrame || local != m_formationMarkersPlayer || isTimeFrozenWithoutTick() )
+	{
+		m_formationMarkersFrame = frame;
+		m_formationMarkersPlayer = local;
+		m_formationMarkerTops.clear();
+		local->iterateObjects( addFormationMarker, &m_formationMarkerTops );
+		if( m_formationMarkerTops.size() > 1 )
+		{
+			m_formationMarkerTops.clear();
+			for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+				addFormationMarker( obj, &m_formationMarkerTops );
+		}
+	}
+
+	for( size_t i = 0; i < m_formationMarkerTops.size(); ++i )
+	{
+		const W3DFormationMarkerSpot &entry = m_formationMarkerTops[ i ];
+		ICoord2D spot;
+		if( !TheTacticalView->worldToScreen( &entry.top, &spot ) )
+			continue;
+
+		const Int left = spot.x - imageWidth / 2;
+		Int y = spot.y - lift - height;
+		if( entry.stackAboveGuard )
+			y -= height + 2;		// one slot clear of the guard shield on the same unit
+		TheDisplay->drawImage( mark, left, y, left + imageWidth, y + imageHeight );
+	}
+
+}  // end drawFormationMarkers
+
+//-------------------------------------------------------------------------------------------------
 /** Models which share the world scene with units, but describe the player's orders and cursor. */
 //-------------------------------------------------------------------------------------------------
 Bool W3DInGameUI::isWorldSpaceUI( const RenderObjClass *robj, const Drawable *draw ) const
@@ -2176,4 +2288,90 @@ void W3DInGameUI::drawPlaceAngle( View *view )
 	//TheDisplay->drawLine( start.x, start.y, end.x, end.y, width, color );
 
 }  // end drawPlaceAngle
+
+//-------------------------------------------------------------------------------------------------
+/** Destination marker and facing arrow while a movable selection is being aimed (Create Formation or one unit). */
+//-------------------------------------------------------------------------------------------------
+void W3DInGameUI::drawFormationFacingAngle( View *view )
+{
+	(void)view;
+
+	if( !isFormationFacingDragging() )
+		return;
+
+	if( !m_buildingPlacementAnchor )
+	{
+		m_buildingPlacementAnchor = W3DDisplay::m_assetManager->Create_Render_Obj( "Locater01" );
+		if( !m_buildingPlacementAnchor )
+		{
+			DEBUG_CRASH( ("Unable to create BuildingPlacementAnchor (Locator01.w3d) -- cursor for placing buildings") );
+			return;
+		}
+	}
+	if( !m_buildingPlacementArrow )
+	{
+		m_buildingPlacementArrow = W3DDisplay::m_assetManager->Create_Render_Obj( "Locater02" );
+		if( !m_buildingPlacementArrow )
+		{
+			DEBUG_CRASH( ("Unable to create BuildingPlacementArrow (Locator02.w3d) -- cursor for placing buildings") );
+			return;
+		}
+	}
+
+	Bool anchorInScene = m_buildingPlacementAnchor->Peek_Scene() != NULL;
+	Bool arrowInScene	 = m_buildingPlacementArrow->Peek_Scene() != NULL;
+
+	const Coord3D& dest = getFormationFacingDragDest();
+	ICoord2D start;
+	if( !TheTacticalView->worldToScreen( &dest, &start ) )
+	{
+		if( anchorInScene )
+			W3DDisplay::m_3DScene->Remove_Render_Object( m_buildingPlacementAnchor );
+		if( arrowInScene )
+			W3DDisplay::m_3DScene->Remove_Render_Object( m_buildingPlacementArrow );
+		return;
+	}
+
+	ICoord2D end = TheMouse->getMouseStatus()->pos;
+	Coord2D vector;
+	vector.x = (Real)( end.x - start.x );
+	vector.y = (Real)( end.y - start.y );
+	Real length = vector.length();
+
+	Bool showArrow = length >= 5.0f;
+
+	if( showArrow )
+	{
+		if( anchorInScene )
+			W3DDisplay::m_3DScene->Remove_Render_Object( m_buildingPlacementAnchor );
+		if( !arrowInScene )
+		{
+			W3DDisplay::m_3DScene->Add_Render_Object( m_buildingPlacementArrow );
+			arrowInScene = TRUE;
+		}
+	}
+	else
+	{
+		if( arrowInScene )
+			W3DDisplay::m_3DScene->Remove_Render_Object( m_buildingPlacementArrow );
+		if( !anchorInScene )
+		{
+			W3DDisplay::m_3DScene->Add_Render_Object( m_buildingPlacementAnchor );
+			anchorInScene = TRUE;
+		}
+	}
+
+	Coord3D at = dest;
+	at.z = TheTerrainLogic->getGroundHeight( at.x, at.y );
+	Matrix3D mtx;
+	mtx.Make_Identity();
+	mtx.Translate( at.x, at.y, at.z );
+	mtx.Rotate_Z( getFormationFacingDragAngle() );
+
+	if( anchorInScene )
+		m_buildingPlacementAnchor->Set_Transform( mtx );
+	else if( arrowInScene )
+		m_buildingPlacementArrow->Set_Transform( mtx );
+
+}  // end drawFormationFacingAngle
 

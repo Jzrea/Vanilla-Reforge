@@ -399,6 +399,13 @@ public:
 	Real getDesiredSpeed() const { return m_desiredSpeed; }
 	void setDesiredSpeed( Real speed ) { m_desiredSpeed = speed; }	///< how fast we want to go
 
+	/** Continuous formation escort while a leader attacks, moves, or guards (Create Formation). */
+	void startFormationEscort( ObjectID leaderID,
+			FormationEscortKind kind = FORMATION_ESCORT_ATTACK,
+			GuardMode guardMode = GUARDMODE_NORMAL );
+	void clearFormationEscort( void );
+	Bool isFormationEscorting( void ) const { return m_formationEscortLeaderID != INVALID_ID; }
+
 	// these are virtual because subclasses might need to override them. (srj)
 	virtual void setLocomotorGoalPositionOnPath();
 	virtual void setLocomotorGoalPositionExplicit(const Coord3D& newPos);
@@ -656,6 +663,8 @@ public:
 	// only for AIStateMachine.
 	virtual void friend_notifyStateMachineChanged();
 
+	void updateFormationEscort( void );
+
 private:
 	// this should only be called by load/save, or by chooseLocomotorSet.
 	// it does no sanity checking; it just jams it in.
@@ -777,7 +786,11 @@ private:
 	Bool				m_retryPath;								///< If true, we need to try the path a second time.  jba.
 	Bool				m_allowedToChase;						///< Allowed to pursue targets.
 	Bool				m_isInUpdate;								///< If true, we are inside our update method.
-	Bool				m_fixLocoInPostProcess;		
+	Bool				m_fixLocoInPostProcess;
+	ObjectID			m_formationEscortLeaderID;	///< Leader for continuous formation escort.
+	UnsignedInt		m_formationEscortNextUpdate;///< Next frame to retarget escort slot goal.
+	FormationEscortKind	m_formationEscortKind;		///< Attack, move, or guard escort behavior.
+	GuardMode			m_formationEscortGuardMode;	///< Guard mode when escorting to a guard station.
 };
 
 //------------------------------------------------------------------------------------------------------------

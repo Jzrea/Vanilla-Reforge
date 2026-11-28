@@ -24,9 +24,9 @@ Add `import.rs` and `splash.rs` for Mods library import and Install_Final.bmp he
 
 ## Owned files
 
-- `Tools/ModManager/src/import.rs` (new)
-- `Tools/ModManager/src/splash.rs` (new)
-- `Tools/ModManager/src/main.rs` (mod declarations)
+- `Tools/GameLauncher/src/import.rs` (new)
+- `Tools/GameLauncher/src/splash.rs` (new)
+- `Tools/GameLauncher/src/main.rs` (mod declarations)
 - Tests in those modules with tempfile
 
 ## Ordered steps

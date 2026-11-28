@@ -1094,6 +1094,8 @@ Bool FileSystem::isForkOwnedPath(const AsciiString& filename)
 		return TRUE;
 	if (p == "data\\ini\\modernwater.ini")
 		return TRUE;
+	if (p == "data\\ini\\aimodmap.ini")
+		return TRUE;
 	if (p == "data\\patch.str"
 		|| p == "data\\scripts\\skirmishscriptsretail.scb"	// EA's own, for a player's own map
 		|| starts("data\\turkish\\") || starts("data\\german\\")

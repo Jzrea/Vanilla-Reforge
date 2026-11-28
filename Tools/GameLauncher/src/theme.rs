@@ -25,6 +25,16 @@ pub const DESIGN_HEIGHT: f32 = 600.0;
 /// Green-line lock: bottom edge of the secondary button row (user annotation).
 pub const ROW2_BOTTOM_FRAC: f32 = 0.9156;
 pub const HOME_ROW_STACK_GAP: f32 = 18.0;
+/// Green-line lock: bottom of Home meta version labels (user annotation, client Y).
+pub const HOME_META_Y_FRAC: f32 = 0.133;
+/// Left edge of the left meta label (matches annotated line start).
+pub const HOME_META_LEFT_X_FRAC: f32 = 0.091;
+/// Right edge of the right meta label (matches annotated line end).
+pub const HOME_META_RIGHT_X_FRAC: f32 = 0.927;
+/// Design-space height reserved for a single meta label line.
+pub const HOME_META_LABEL_HEIGHT: f32 = 22.0;
+/// Keep in sync with GeneralsMD `BuildVersion.h` `VERSION_STRING` / Main Menu release label.
+pub const GAME_RELEASE_VERSION: &str = "v4.3.2";
 
 /// Cool blue accent when no splash is loaded (Generals / Install_Final tone).
 const FALLBACK_ACCENT: Color32 = Color32::from_rgb(72, 148, 210);
@@ -313,14 +323,6 @@ pub fn apply_visuals(ctx: &egui::Context, theme: &LauncherTheme) {
     });
 }
 
-pub fn content_panel_frame(theme: &LauncherTheme) -> Frame {
-    Frame::new()
-        .fill(theme.panel_fill)
-        .stroke(Stroke::new(1.0_f32, theme.accent))
-        .corner_radius(CornerRadius::ZERO)
-        .inner_margin(egui::Margin::symmetric(12, 12))
-}
-
 fn paint_accent_chrome(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -346,15 +348,6 @@ fn paint_accent_chrome(
     painter.rect_stroke(rect, 0.0, accent_stroke, StrokeKind::Inside);
 }
 
-pub fn accent_button_width(ui: &Ui, label: &str, emphasis: bool) -> f32 {
-    let min_width = if emphasis {
-        LAUNCH_MIN_WIDTH
-    } else {
-        SECONDARY_MIN_WIDTH
-    };
-    accent_button_size(ui, label, min_width, emphasis).x
-}
-
 pub fn checked_label(label: &str, checked: bool) -> String {
     if checked {
         format!("[x] {label}")
@@ -363,16 +356,12 @@ pub fn checked_label(label: &str, checked: bool) -> String {
     }
 }
 
-pub fn accent_toggle_width(ui: &Ui, label: &str, checked: bool) -> f32 {
-    accent_button_size(ui, &checked_label(label, checked), SECONDARY_MIN_WIDTH, false).x
-}
-
 /// Scaled Home control layout. Anchors secondary-row **bottoms** to [`ROW2_BOTTOM_FRAC`],
 /// then stacks Launch / sides above with the same relative gaps. All sizes scale with window.
+/// Meta version labels sit on [`HOME_META_Y_FRAC`] (annotated green lines).
 #[derive(Clone, Copy, Debug)]
 pub struct HomeLayout {
     pub scale: f32,
-    pub gap: f32,
     pub side_w: f32,
     pub side_h: f32,
     pub launch_w: f32,
@@ -383,6 +372,10 @@ pub struct HomeLayout {
     pub side_left: egui::Rect,
     pub side_right: egui::Rect,
     pub row2: [egui::Rect; 4],
+    /// Game version + 64bit (left meta line).
+    pub meta_left: egui::Rect,
+    /// Mod title + version when a mod is selected (right meta line).
+    pub meta_right: egui::Rect,
 }
 
 pub fn home_layout(full: egui::Rect) -> HomeLayout {
@@ -427,9 +420,23 @@ pub fn home_layout(full: egui::Rect) -> HomeLayout {
         egui::Rect::from_min_size(egui::pos2(x, row2_top), egui::vec2(row2_w, row2_h))
     });
 
+    let meta_h = HOME_META_LABEL_HEIGHT * scale;
+    let meta_bottom = full.top() + full.height() * HOME_META_Y_FRAC;
+    let meta_top = meta_bottom - meta_h;
+    let meta_left_x = full.left() + full.width() * HOME_META_LEFT_X_FRAC;
+    let meta_right_x = full.left() + full.width() * HOME_META_RIGHT_X_FRAC;
+    let meta_half = (meta_right_x - meta_left_x) * 0.5 - gap * 0.5;
+    let meta_left = egui::Rect::from_min_max(
+        egui::pos2(meta_left_x, meta_top),
+        egui::pos2(meta_left_x + meta_half.max(1.0), meta_bottom),
+    );
+    let meta_right = egui::Rect::from_min_max(
+        egui::pos2(meta_right_x - meta_half.max(1.0), meta_top),
+        egui::pos2(meta_right_x, meta_bottom),
+    );
+
     HomeLayout {
         scale,
-        gap,
         side_w,
         side_h,
         launch_w,
@@ -440,6 +447,8 @@ pub fn home_layout(full: egui::Rect) -> HomeLayout {
         side_left,
         side_right,
         row2,
+        meta_left,
+        meta_right,
     }
 }
 
@@ -559,22 +568,6 @@ pub fn settings_footer_button<'a>(
     }
 }
 
-pub fn accent_button<'a>(
-    label: &'a str,
-    theme: &'a LauncherTheme,
-    emphasis: bool,
-) -> AccentButton<'a> {
-    let min_width = if emphasis { LAUNCH_MIN_WIDTH } else { SECONDARY_MIN_WIDTH };
-    AccentButton {
-        label,
-        theme,
-        emphasis,
-        min_width,
-        exact_width: false,
-        height: BUTTON_HEIGHT,
-    }
-}
-
 pub fn accent_home_fixed_button<'a>(
     label: &'a str,
     theme: &'a LauncherTheme,
@@ -589,66 +582,6 @@ pub fn accent_home_fixed_button<'a>(
         min_width: width,
         exact_width: true,
         height,
-    }
-}
-
-pub struct AccentToggle<'a> {
-    checked: &'a mut bool,
-    label: &'a str,
-    theme: &'a LauncherTheme,
-    slot_width: Option<f32>,
-    height: f32,
-}
-
-impl Widget for AccentToggle<'_> {
-    fn ui(self, ui: &mut Ui) -> Response {
-        let display = checked_label(self.label, *self.checked);
-        let (min_w, exact) = match self.slot_width {
-            Some(w) => (w, true),
-            None => (SECONDARY_MIN_WIDTH, false),
-        };
-        let mut response = accent_button_response(
-            ui,
-            &display,
-            false,
-            min_w,
-            self.theme,
-            exact,
-            self.height,
-        );
-        if response.clicked() {
-            *self.checked = !*self.checked;
-            response.mark_changed();
-        }
-        response
-    }
-}
-
-pub fn accent_checkbox<'a>(
-    checked: &'a mut bool,
-    label: &'a str,
-    theme: &'a LauncherTheme,
-) -> AccentToggle<'a> {
-    AccentToggle {
-        checked,
-        label,
-        theme,
-        slot_width: None,
-        height: BUTTON_HEIGHT,
-    }
-}
-
-pub fn accent_home_side_checkbox<'a>(
-    checked: &'a mut bool,
-    label: &'a str,
-    theme: &'a LauncherTheme,
-) -> AccentToggle<'a> {
-    AccentToggle {
-        checked,
-        label,
-        theme,
-        slot_width: Some(HOME_SIDE_WIDTH),
-        height: BUTTON_HEIGHT,
     }
 }
 

@@ -1,10 +1,10 @@
-# ModManager (Game Launcher)
+# Game Launcher
 
-`Tools/ModManager` is a Tauri 2 host with a Rust-only native `egui` UI: the **Game Launcher** for Zero Hour Reforged. It launches retail or a mod stack, edits the same **Options.ini** settings as the in-game Options menu, and manages mods beside your `generals.exe`.
+`Tools/GameLauncher` is a Tauri 2 host with a Rust-only native `egui` UI: the **Game Launcher** for Zero Hour Reforged. The OS window title is **Generals 64bit**. It launches retail or a mod stack, edits the same **Options.ini** settings as the in-game Options menu, and manages mods beside your `generals.exe`.
 
 ## Run (Cargo-only)
 
-From `Tools/ModManager`:
+From `Tools/GameLauncher`:
 
 ```powershell
 cargo tauri dev
@@ -28,11 +28,17 @@ Top navigation: **Home** | **Game Settings** | **Mod Selector** (plus a **Target
 
 ### Home
 
+- **Meta labels** on the splash (glow text): left shows the Reforged release version (same string as the in-game Main Menu / `BuildVersion.h`) plus the PE bitness of `generals.exe` (`32bit` / `64bit`); right shows **Mod title · version** only when a mod is selected (hidden for retail).
 - **Hero splash** from `Install_Final.bmp` in the selected mod version folder, or from the game directory when nothing is selected.
-- Action row (left to right):
+- **Patch gate** — when the game path is set, the launcher compares that folder to the install set: staged [`payload/`](payload/) if present, otherwise `GeneralsMD/Code/Data` + `GeneralsMD/Run` binaries. Every file must match by size and SHA-256. If not:
+  - Window mode and **Quick start** are hidden.
+  - The center button is **Patch** (checks size + SHA-256, then copies **only** files that are missing or different, on a background thread with a **Patching game** dialog; replaced files are backed up once under `ZHReforged-Uninstall/`).
+  - After a successful match, the normal Launch controls return.
+- Action row when patched (left to right):
   - **Full Screen** toggle — one button cycling **Full Screen** → Windowed → Borderless (saved in config).
-  - **Launch** — starts `generals.exe` with `-rk7`, the chosen window mode, optional `-quickstart`, and `-mod` / `-modpatch` when a mod is selected.
+  - **Launch** — starts `generals.exe` with `-rk7`, the chosen window mode, optional `-quickstart`, and `-mod` / `-modpatch` when a mod is selected. On success the launcher window hides to the notification-area tray until the game exits (tray **Show** restores early; **Quit** closes the launcher only).
   - **Quick start** checkbox — passes `-quickstart` on launch.
+- Optional: stage a frozen set into `payload/` for release builds (see [`payload/README.md`](payload/README.md)); otherwise the in-repo GeneralsMD sources are used.
 
 ### Bottom bar (all pages)
 
@@ -58,7 +64,7 @@ There is no Vanilla row in the mod list and no separate Maps tab; maps under a m
 
 Mirrors the in-game **Options** menu: tab strip (**Display**, **Graphics**, **Effects**, **Water**, **Audio**, **Controls**, **Interface**, **Network**, **Hotkeys**) with grouped controls. Edits read and write **`Options.ini`** (and **`Hotkeys.ini`** on the Hotkeys tab) via the same path as the engine (`findUserDataDirectory`: `Documents\Command and Conquer Generals Zero Hour Data`, or `%LOCALAPPDATA%\…` when Documents is not writable). Load/save use the game’s `key = value` format and the same ini keys/inversions as Options Accept (e.g. `UseShadowVolumes`, inverted `DynamicLOD` / Texture Resolution). Home window mode follows `WindowMode`. Footer **Defaults**, **Discard**, and **Save** match Options — **Save** writes to disk, **Discard** reverts, **Defaults** restores built-in defaults.
 
-**Hotkeys** mirrors the in-game Options Hotkeys commands UX: categorized command list, chord display, clash highlighting, note line, and **CHANGE** / **NO KEY** / **GAME'S KEY** with key capture. Command Bar is a simplified override list (no faction/object/cameo browser in this pass). The catalog loads `CommandMap.ini` from the game path (loose file or language `*.big`).
+**Hotkeys** mirrors the in-game Options Hotkeys page: categorized command list with chord display and clash highlighting; Command Bar faction/object pickers with cameo rows and resolved letters; note line; **CHANGE** / **NO KEY** / **GAME'S KEY** with key capture. Commands load from `CommandMap.ini`; bars from PlayerTemplate / Object / CommandSet / CommandButton INI in the game path (loose or `*.big`). Cameos use MappedImages + TGA when present. Sidebar layout uses `HotkeysRedAlert.ini` (sell on L); other layouts use `Hotkeys.ini`.
 
 Window mode and Quick start live on **Home**, not here.
 
@@ -87,6 +93,7 @@ The Home hero uses the same resolution order (mod version splash, else game spla
 
 - No Svelte/React/Vue frontend package is used.
 - The Tauri host window is inert/minimal (`ui/index.html`); all interactive UI is Rust `egui`.
-- **Single instance** — a named Windows mutex (`Local\com.cncgeneralszhreforged.modmanager.SingleInstance`, matching the Tauri `identifier`) ensures only one launcher process runs; a second launch focuses the existing **Game Launcher** window and exits. (No `tauri-plugin-single-instance`: there is no Tauri Builder runtime.)
-- Config is stored at `%APPDATA%\CnCGeneralsZH-Reforged\ModManager\config.json` (game path, window mode, quick start, last mod, per-mod version/patch/addon selections).
+- **Single instance** — a named Windows mutex (`Local\com.cncgeneralszhreforged.gamelauncher.SingleInstance`, matching the Tauri `identifier`) ensures only one launcher process runs; a second launch focuses the existing **Generals 64bit** window and exits. (No `tauri-plugin-single-instance`: there is no Tauri Builder runtime.)
+- Config is stored at `%APPDATA%\CnCGeneralsZH-Reforged\GameLauncher\config.json` (game path, window mode, quick start, last mod, per-mod version/patch/addon selections). On first launch, a legacy `%APPDATA%\CnCGeneralsZH-Reforged\ModManager\config.json` is copied into the new path if present.
+- App icon is the Generals `Generals.ico` (bundled as `icons/icon.ico`).
 - Catalog install uses the public GenLauncher ZH list; signature verification is not performed.

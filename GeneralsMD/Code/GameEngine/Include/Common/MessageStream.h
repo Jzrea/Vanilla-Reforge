@@ -283,6 +283,7 @@ public:
 		MSG_META_STOP,															///< selected units stop
 		MSG_META_DEPLOY,														///< selected units 'deploy'
 		MSG_META_CREATE_FORMATION,									///< selected units become a formation
+		MSG_META_CYCLE_AIRBORNE_FORMATION,					///< cycle airborne formation layout (fork)
 		MSG_META_FOLLOW,														///< selected units 'follow'
 		MSG_META_CHAT_PLAYERS,											///< send chat msg to all players
 		MSG_META_CHAT_ALLIES,												///< send chat msg to allied players
@@ -319,6 +320,7 @@ public:
 		MSG_META_TOGGLE_PAUSE,											///< pause/unpause, single player and replay only (fork)
 		MSG_META_TOGGLE_PURCHASE_SCIENCE,						///< open/close the general's promotion screen (fork)
 		MSG_META_TOGGLE_RADAR_COLORS,								///< minimap in own/ally/enemy colours, client only (fork)
+		MSG_META_TOGGLE_UNIT_ORDER_GRID,						///< snap ground unit orders to the pathfinder grid (fork)
 		MSG_META_TOGGLE_COMMAND_TAB_BUILDINGS,			///< open/close the control bar's Buildings tab, client only (fork)
 		MSG_META_TOGGLE_COMMAND_TAB_GROUND,					///< open/close the Ground tab (fork)
 		MSG_META_TOGGLE_COMMAND_TAB_AIRCRAFT,				///< open/close the Aircraft tab (fork)
@@ -681,6 +683,7 @@ public:
 		MSG_SET_REPLAY_CAMERA,											///< Track camera pos for replays
 		MSG_SELF_DESTRUCT,													///< Destroys a player's units (for copy protection or to quit to observer)
 		MSG_CREATE_FORMATION,												///< Creates a formation.
+		MSG_CYCLE_AIRBORNE_FORMATION,								///< Cycle airborne formation layout (fork)
 		MSG_LOGIC_CRC,															///< CRC from the logic passed around in a network game :)
 		MSG_SET_MINE_CLEARING_DETAIL,								///< CRC from the logic passed around in a network game :)
 		MSG_ENABLE_RETALIATION_MODE,								///< Turn retaliation mode on or off for the player who sent it.
@@ -689,6 +692,7 @@ public:
 		MSG_DO_FORMATION_ATTACKMOVETO,							///< (location...) the same curve, taken as an attack move (fork)
 		MSG_DO_FORMATION_FORCEATTACK,								///< (location...) the same curve, each unit force firing its own point (fork)
 		MSG_DO_FORMATION_GUARD,											///< (location...) the same curve, each unit guarding its own point (fork)
+		MSG_DO_FORMATION_MOVE_FACING,								///< (location, Real angle) move selection to a point with chosen arrive-facing (fork)
 		MSG_PLACE_SIGNAL,														///< (location, Int SignalKind) smoke only the sender's allies are shown (fork)
 		MSG_CHEAT,																	///< (Int CheatKind, Int amount) a console cheat, refused in a network game (fork)
 		MSG_QUEUE_NEXT_ORDER,												///< (Int OrderQueueMode) the order right after this one is a shift-queued one (fork)

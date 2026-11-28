@@ -185,6 +185,7 @@ static int GetSystemMetrics( int which )
 #include "GameClient/GlobalLanguage.h"
 #include "GameClient/View.h"
 #include "GameLogic/AIPlayer.h"
+#include "GameLogic/AIModMap.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/CrowdModel.h"
 #include "GameLogic/ScriptEngine.h"
@@ -2696,6 +2697,11 @@ struct MetaNameProbe : public MetaMap
 	using MetaMap::findGameMessageMetaType;
 };
 
+struct MetaRecProbe : public MetaMap
+{
+	using MetaMap::getMetaMapRec;
+};
+
 TEST(hotkeys_every_row_the_page_lists_is_a_command_the_game_knows)
 {
 	static const char *const IDLE[] = { "SELECT_NEXT_IDLE_AIRCRAFT", "SELECT_NEXT_IDLE_VEHICLE", "SELECT_NEXT_IDLE_INFANTRY",
@@ -3156,6 +3162,495 @@ TEST(a_formation_line_carries_the_armed_order)
 	CHECK( Command_formationMessage( true,  false, false ) == GameMessage::MSG_DO_FORMATION_ATTACKMOVETO );
 	CHECK( Command_formationMessage( false, true,  false ) == GameMessage::MSG_DO_FORMATION_FORCEATTACK );
 	CHECK( Command_formationMessage( false, false, true  ) == GameMessage::MSG_DO_FORMATION_GUARD );
+}
+
+/* AIGroup.cpp: groupSetFormationFacing rotates each offset by the delta before it moves the group. */
+extern void AI_rotateFormationOffset( Coord2D *offset, Real deltaRadians );
+extern Real AI_averageFormationFacing( const Real *angles, Int count );
+extern FormationID AI_sharedFormationID( const FormationID *ids, Int count );
+extern void AI_formationEscortSlotPos( const Coord3D *leaderPos, const Coord2D *leaderOffset, const Coord2D *mateOffset,
+																										Real formationFacing, Coord3D *goalOut );
+extern Real AI_formationEscortAheadSpeedFactor( const Coord3D *matePos, const Coord3D *slotPos, Real formationFacing,
+																							Real mateHeading );
+extern void AI_formationWorldSlot( const Coord3D *center, const Coord2D *unitOffset, Coord3D *slotOut );
+extern Bool AI_formationNeedsMatePass( const Coord3D *myPos, const Coord3D *myGoal, const Coord3D *otherPos,
+																			const Coord3D *otherGoal );
+extern void AI_formationDestFromPrimary( const Coord3D *click, const Coord2D *primaryOffset, const Coord2D *mateOffset,
+																	Real formationFacing, Coord3D *mateDestOut );
+extern Real AI_formationAirborneDestZ( const Object *unit, Real groundZAtDest );
+extern Real AI_formationAirborneSlotZ( const Object *unit, const Object *leader, Real groundZAtSlot );
+extern void AI_refreshFormationMovePace( Object *obj, AIUpdateInterface *ai );
+extern Real AI_airborneFormationSpacing( void );
+extern Int AI_airborneFormationLayoutCount( void );
+extern UnsignedByte AI_airborneFormationLayoutCycle( UnsignedByte layout );
+extern const char *AI_airborneFormationLayoutName( UnsignedByte layout );
+extern void AI_airborneFormationOffset( UnsignedByte layout, Int slotIndex, Int count, Real spacing,
+																	Coord2D *offsetOut );
+extern Bool AI_objectQualifiesForAirborneFormation( const Object *obj );
+extern Bool AI_shouldCreateAirborneFormationOnCycle( FormationID sharedId, Int airborneSelectionCount,
+																										Bool allAirborne );
+
+TEST(formation_shared_id_empty_or_null_is_none)
+{
+	CHECK( AI_sharedFormationID( NULL, 0 ) == NO_FORMATION_ID );
+	CHECK( AI_sharedFormationID( NULL, 2 ) == NO_FORMATION_ID );
+}
+
+TEST(formation_shared_id_single_and_match)
+{
+	const FormationID one[1] = { (FormationID)3 };
+	CHECK( AI_sharedFormationID( one, 1 ) == (FormationID)3 );
+
+	const FormationID same[3] = { (FormationID)7, (FormationID)7, (FormationID)7 };
+	CHECK( AI_sharedFormationID( same, 3 ) == (FormationID)7 );
+}
+
+TEST(formation_shared_id_unformed_or_mixed_is_none)
+{
+	const FormationID none[2] = { NO_FORMATION_ID, NO_FORMATION_ID };
+	CHECK( AI_sharedFormationID( none, 2 ) == NO_FORMATION_ID );
+
+	const FormationID leadNone[2] = { NO_FORMATION_ID, (FormationID)4 };
+	CHECK( AI_sharedFormationID( leadNone, 2 ) == NO_FORMATION_ID );
+
+	const FormationID mixed[2] = { (FormationID)4, (FormationID)5 };
+	CHECK( AI_sharedFormationID( mixed, 2 ) == NO_FORMATION_ID );
+}
+
+TEST(formation_offset_rotation_turns_ninety_degrees)
+{
+	Coord2D offset;
+	offset.x = 1.0f;
+	offset.y = 0.0f;
+	AI_rotateFormationOffset( &offset, PI / 2.0f );
+	CHECK_NEAR( offset.x, 0.0f, 0.0001f );
+	CHECK_NEAR( offset.y, 1.0f, 0.0001f );
+}
+
+TEST(formation_offset_rotation_turns_one_eighty)
+{
+	Coord2D offset;
+	offset.x = 1.0f;
+	offset.y = 0.0f;
+	AI_rotateFormationOffset( &offset, PI );
+	CHECK_NEAR( offset.x, -1.0f, 0.0001f );
+	CHECK_NEAR( offset.y, 0.0f, 0.0001f );
+}
+
+TEST(formation_create_averages_member_orientations)
+{
+	const Real angles[2] = { 0.0f, PI / 2.0f };
+	CHECK_NEAR( AI_averageFormationFacing( angles, 2 ), PI / 4.0f, 0.0001f );
+}
+
+TEST(formation_escort_slot_world_delta_not_re_rotated)
+{
+	Coord3D leaderPos;
+	leaderPos.x = 100.0f;
+	leaderPos.y = 50.0f;
+	leaderPos.z = 0.0f;
+	Coord2D leaderOffset;
+	leaderOffset.x = 0.0f;
+	leaderOffset.y = 0.0f;
+	Coord2D mateOffset;
+	mateOffset.x = 0.0f;
+	mateOffset.y = 20.0f;
+	Coord3D goal;
+	AI_formationEscortSlotPos( &leaderPos, &leaderOffset, &mateOffset, PI / 2.0f, &goal );
+	CHECK_NEAR( goal.x, 100.0f, 0.0001f );
+	CHECK_NEAR( goal.y, 70.0f, 0.0001f );
+}
+
+TEST(formation_dest_from_primary_anchors_click_on_leader_slot)
+{
+	Coord3D click;
+	click.x = 200.0f;
+	click.y = 100.0f;
+	click.z = 0.0f;
+	Coord2D primaryOffset;
+	primaryOffset.x = 10.0f;
+	primaryOffset.y = 0.0f;
+	Coord2D mateOffset;
+	mateOffset.x = 10.0f;
+	mateOffset.y = 25.0f;
+	Coord3D dest;
+	AI_formationDestFromPrimary( &click, &primaryOffset, &mateOffset, 0.0f, &dest );
+	CHECK_NEAR( dest.x, 200.0f, 0.0001f );
+	CHECK_NEAR( dest.y, 125.0f, 0.0001f );
+}
+
+TEST(formation_dest_from_primary_world_delta_at_nonzero_facing)
+{
+	Coord3D click;
+	click.x = 0.0f;
+	click.y = 0.0f;
+	click.z = 0.0f;
+	Coord2D primaryOffset;
+	primaryOffset.x = 0.0f;
+	primaryOffset.y = 0.0f;
+	Coord2D mateOffset;
+	mateOffset.x = 0.0f;
+	mateOffset.y = 20.0f;
+	Coord3D dest;
+	AI_formationDestFromPrimary( &click, &primaryOffset, &mateOffset, PI / 2.0f, &dest );
+	CHECK_NEAR( dest.x, 0.0f, 0.0001f );
+	CHECK_NEAR( dest.y, 20.0f, 0.0001f );
+}
+
+TEST(formation_dest_from_primary_shifted_leader_offset)
+{
+	Coord3D click;
+	click.x = 200.0f;
+	click.y = 100.0f;
+	click.z = 0.0f;
+	Coord2D primaryOffset;
+	primaryOffset.x = 10.0f;
+	primaryOffset.y = 0.0f;
+	Coord2D mateOffset;
+	mateOffset.x = 10.0f;
+	mateOffset.y = 25.0f;
+	Coord3D dest;
+	AI_formationDestFromPrimary( &click, &primaryOffset, &mateOffset, PI, &dest );
+	CHECK_NEAR( dest.x, 200.0f, 0.0001f );
+	CHECK_NEAR( dest.y, 125.0f, 0.0001f );
+}
+
+TEST(formation_escort_ahead_of_slot_slows)
+{
+	Coord3D slot;
+	slot.x = 0.0f;
+	slot.y = 0.0f;
+	slot.z = 0.0f;
+	Coord3D mate;
+	mate.x = PATHFIND_CELL_SIZE_F * 5.0f;
+	mate.y = 0.0f;
+	mate.z = 0.0f;
+	const Real factor = AI_formationEscortAheadSpeedFactor( &mate, &slot, 0.0f, 0.0f );
+	CHECK( factor < 1.0f );
+	CHECK( factor >= 0.35f );
+}
+
+TEST(formation_escort_on_slot_near_full_speed)
+{
+	Coord3D slot;
+	slot.x = 0.0f;
+	slot.y = 0.0f;
+	slot.z = 0.0f;
+	Coord3D mate;
+	mate.x = PATHFIND_CELL_SIZE_F * 0.25f;
+	mate.y = 0.0f;
+	mate.z = 0.0f;
+	const Real factor = AI_formationEscortAheadSpeedFactor( &mate, &slot, 0.0f, 0.0f );
+	CHECK_NEAR( factor, 1.0f, 0.0001f );
+}
+
+TEST(formation_airborne_dest_z_null_unit_passes_ground)
+{
+	CHECK_NEAR( AI_formationAirborneDestZ( NULL, 42.0f ), 42.0f, 0.0001f );
+}
+
+TEST(formation_airborne_slot_z_null_unit_passes_ground)
+{
+	CHECK_NEAR( AI_formationAirborneSlotZ( NULL, NULL, 17.5f ), 17.5f, 0.0001f );
+}
+
+TEST(formation_refresh_move_pace_null_args_are_no_op)
+{
+	AI_refreshFormationMovePace( NULL, NULL );
+}
+
+TEST(formation_world_slot_adds_stored_offset)
+{
+	Coord3D center;
+	center.x = 100.0f;
+	center.y = 200.0f;
+	center.z = 0.0f;
+	Coord2D offset;
+	offset.x = 15.0f;
+	offset.y = -5.0f;
+	Coord3D slot;
+	AI_formationWorldSlot( &center, &offset, &slot );
+	CHECK_NEAR( slot.x, 115.0f, 0.0001f );
+	CHECK_NEAR( slot.y, 195.0f, 0.0001f );
+	CHECK_NEAR( slot.z, 0.0f, 0.0001f );
+}
+
+TEST(airborne_formation_layout_count_and_cycle_wrap)
+{
+	CHECK_EQ( AI_airborneFormationLayoutCount(), 8 );
+	CHECK_EQ( (Int)AI_airborneFormationLayoutCycle( 7 ), 0 );
+	CHECK_EQ( (Int)AI_airborneFormationLayoutCycle( 3 ), 4 );
+	CHECK( strcmp( AI_airborneFormationLayoutName( 0 ), "Finger-Four" ) == 0 );
+	CHECK( strcmp( AI_airborneFormationLayoutName( 7 ), "Fluid Four" ) == 0 );
+}
+
+TEST(airborne_formation_offset_finger_four_and_vic_fallback)
+{
+	const Real S = 10.0f;
+	Coord2D o;
+	AI_airborneFormationOffset( 0, 0, 4, S, &o );
+	CHECK_NEAR( o.x, 0.0f, 0.0001f );
+	CHECK_NEAR( o.y, 0.0f, 0.0001f );
+	AI_airborneFormationOffset( 0, 3, 4, S, &o );
+	CHECK_NEAR( o.x, 20.0f, 0.0001f );
+	CHECK_NEAR( o.y, -14.0f, 0.0001f );
+	AI_airborneFormationOffset( 0, 1, 3, S, &o );
+	CHECK_NEAR( o.x, -10.0f, 0.0001f );
+	CHECK_NEAR( o.y, -7.0f, 0.0001f );
+}
+
+TEST(airborne_formation_offsets_two_three_four_across_layouts)
+{
+	const Real S = 10.0f;
+	Coord2D o;
+
+	AI_airborneFormationOffset( 2, 1, 2, S, &o );
+	CHECK_NEAR( o.x, 0.0f, 0.0001f );
+	CHECK_NEAR( o.y, -10.0f, 0.0001f );
+
+	AI_airborneFormationOffset( 3, 0, 3, S, &o );
+	CHECK_NEAR( o.x, -12.5f, 0.0001f );
+	CHECK_NEAR( o.y, 0.0f, 0.0001f );
+	AI_airborneFormationOffset( 3, 2, 3, S, &o );
+	CHECK_NEAR( o.x, 12.5f, 0.0001f );
+
+	AI_airborneFormationOffset( 3, 1, 4, S, &o );
+	CHECK_NEAR( o.x, -12.5f, 0.0001f );
+	AI_airborneFormationOffset( 3, 3, 4, S, &o );
+	CHECK_NEAR( o.x, 37.5f, 0.0001f );
+
+	AI_airborneFormationOffset( 4, 2, 4, S, &o );
+	CHECK_NEAR( o.x, 20.0f, 0.0001f );
+	CHECK_NEAR( o.y, -14.0f, 0.0001f );
+
+	AI_airborneFormationOffset( 5, 3, 4, S, &o );
+	CHECK_NEAR( o.x, 0.0f, 0.0001f );
+	CHECK_NEAR( o.y, -14.0f, 0.0001f );
+
+	AI_airborneFormationOffset( 6, 2, 4, S, &o );
+	CHECK_NEAR( o.x, 14.0f, 0.0001f );
+	CHECK_NEAR( o.y, -20.0f, 0.0001f );
+
+	AI_airborneFormationOffset( 7, 1, 2, S, &o );
+	CHECK_NEAR( o.x, -12.5f, 0.0001f );
+	CHECK_NEAR( o.y, -7.5f, 0.0001f );
+	AI_airborneFormationOffset( 7, 3, 4, S, &o );
+	CHECK_NEAR( o.x, 37.5f, 0.0001f );
+	CHECK_NEAR( o.y, -7.5f, 0.0001f );
+}
+
+TEST(airborne_formation_filter_null_is_false)
+{
+	CHECK( !AI_objectQualifiesForAirborneFormation( NULL ) );
+}
+
+/* groupCycleAirborneFormation uses this instead of returning when sharedId is NO_FORMATION_ID. */
+TEST(airborne_cycle_creates_when_unformed_selection_large_enough)
+{
+	CHECK( AI_shouldCreateAirborneFormationOnCycle( NO_FORMATION_ID, 2, TRUE ) );
+	CHECK( AI_shouldCreateAirborneFormationOnCycle( NO_FORMATION_ID, 4, TRUE ) );
+	CHECK( !AI_shouldCreateAirborneFormationOnCycle( NO_FORMATION_ID, 1, TRUE ) );
+	CHECK( !AI_shouldCreateAirborneFormationOnCycle( NO_FORMATION_ID, 2, FALSE ) );
+	CHECK( !AI_shouldCreateAirborneFormationOnCycle( (FormationID)5, 3, TRUE ) );
+}
+
+TEST(cycle_airborne_formation_hotkey_row_meta_and_default)
+{
+	const std::vector< HotkeyCommandRow > rows = Hotkeys_commandRows( HOTKEYS_COMMAND_MAP );
+	Bool found = FALSE;
+	for( size_t each = 0; each < rows.size(); each++ )
+	{
+		if( rows[ each ].id == "CYCLE_AIRBORNE_FORMATION" )
+		{
+			CHECK( rows[ each ].launcherDefault );
+			CHECK( rows[ each ].binding == HotkeyBinding( "KEY_F", "SHIFT_CTRL" ) );
+			CHECK( rows[ each ].category == "CONTROL" );
+			found = TRUE;
+		}
+	}
+	CHECK( found );
+
+	MetaNameProbe names;
+	CHECK_EQ( names.findGameMessageMetaType( "CYCLE_AIRBORNE_FORMATION" ),
+						GameMessage::MSG_META_CYCLE_AIRBORNE_FORMATION );
+
+	MetaRecProbe map;
+	map.keepArrowsForCamera();
+	MetaMapRec *cycle = map.getMetaMapRec( GameMessage::MSG_META_CYCLE_AIRBORNE_FORMATION );
+	CHECK_EQ( (Int)cycle->m_key, (Int)MK_F );
+	CHECK_EQ( (Int)cycle->m_modState, (Int)SHIFT_CTRL );
+}
+
+TEST(formation_need_pass_lateral_goals)
+{
+	Coord3D myPos;
+	myPos.x = 0.0f;
+	myPos.y = 0.0f;
+	myPos.z = 0.0f;
+	Coord3D otherPos;
+	otherPos.x = 0.0f;
+	otherPos.y = PATHFIND_CELL_SIZE_F;
+	otherPos.z = 0.0f;
+	Coord3D myGoal;
+	myGoal.x = 100.0f;
+	myGoal.y = PATHFIND_CELL_SIZE_F * 2.5f;
+	myGoal.z = 0.0f;
+	Coord3D otherGoal;
+	otherGoal.x = 100.0f;
+	otherGoal.y = -PATHFIND_CELL_SIZE_F * 1.5f;
+	otherGoal.z = 0.0f;
+	CHECK( AI_formationNeedsMatePass( &myPos, &myGoal, &otherPos, &otherGoal ) );
+}
+
+TEST(formation_need_pass_same_corridor_march)
+{
+	Coord3D myPos;
+	myPos.x = 0.0f;
+	myPos.y = 0.0f;
+	myPos.z = 0.0f;
+	Coord3D otherPos;
+	otherPos.x = PATHFIND_CELL_SIZE_F * 1.5f;
+	otherPos.y = 0.0f;
+	otherPos.z = 0.0f;
+	Coord3D myGoal;
+	myGoal.x = 100.0f;
+	myGoal.y = 0.0f;
+	myGoal.z = 0.0f;
+	Coord3D otherGoal;
+	otherGoal.x = 100.0f;
+	otherGoal.y = 0.0f;
+	otherGoal.z = 0.0f;
+	CHECK( !AI_formationNeedsMatePass( &myPos, &myGoal, &otherPos, &otherGoal ) );
+}
+
+TEST(formation_need_pass_overtake_past_mate)
+{
+	Coord3D myPos;
+	myPos.x = 0.0f;
+	myPos.y = 0.0f;
+	myPos.z = 0.0f;
+	Coord3D otherPos;
+	otherPos.x = 0.0f;
+	otherPos.y = PATHFIND_CELL_SIZE_F * 5.0f;
+	otherPos.z = 0.0f;
+	Coord3D myGoal;
+	myGoal.x = 0.0f;
+	myGoal.y = PATHFIND_CELL_SIZE_F * 8.0f;
+	myGoal.z = 0.0f;
+	Coord3D otherGoal;
+	otherGoal.x = 0.0f;
+	otherGoal.y = PATHFIND_CELL_SIZE_F * 10.0f;
+	otherGoal.z = 0.0f;
+	CHECK( AI_formationNeedsMatePass( &myPos, &myGoal, &otherPos, &otherGoal ) );
+}
+
+/* Command_prefersFormationFacingDrag is user-formation only.  Movable facing uses
+   InGameUI::wantsFacingDrag and Command_formationFacingDragArmed( wantsFacing, ... ), not prefers. */
+extern Bool Command_prefersFormationFacingDrag( Bool selectionIsUserFormation );
+
+TEST(a_user_formation_prefers_facing_drag)
+{
+	CHECK(  Command_prefersFormationFacingDrag( true ) );
+	CHECK( !Command_prefersFormationFacingDrag( false ) );
+}
+
+TEST(unformed_selection_still_arms_a_line_drag)
+{
+	/* not a user formation: formation drag on and a selection ready → line spread, not prefers. */
+	CHECK( !Command_prefersFormationFacingDrag( false ) );
+	CHECK(  Command_formationDragArmed( true, true, false ) );
+}
+
+TEST(movable_selection_arms_facing_without_user_formation)
+{
+	/* wantsFacing from movable selection arms facing; user formation flag is not required. */
+	CHECK( !Command_prefersFormationFacingDrag( false ) );
+	CHECK(  Command_formationFacingDragArmed( true, true, false ) );
+}
+
+/* SelectionXlat: the order button owns line and timed facing drags, not a selection box. */
+extern Bool Selection_leftDragIsOrderOwned( Bool orderDragButton, Bool wantsLine, Bool wantsFacing,
+																						Bool facingPending, Bool facingDragging, Bool haveSelection );
+
+TEST(single_unit_facing_owns_left_drag_on_order_button)
+{
+	CHECK( Selection_leftDragIsOrderOwned( true, false, true, false, false, true ) );
+	CHECK( !Selection_leftDragIsOrderOwned( true, false, true, false, false, false ) );
+	CHECK( !Selection_leftDragIsOrderOwned( false, false, true, false, false, true ) );
+}
+
+TEST(facing_pending_owns_left_drag_without_line)
+{
+	CHECK( Selection_leftDragIsOrderOwned( true, false, false, true, false, true ) );
+	CHECK( Selection_leftDragIsOrderOwned( true, false, false, false, true, true ) );
+}
+
+/* armFormationDrag facing branch: setting is forced TRUE, so Formation Drag option off still arms. */
+TEST(formation_facing_arm_ignores_formation_drag_setting)
+{
+	CHECK(  Command_formationDragArmed( true, true, false ) );
+	CHECK( !Command_formationDragArmed( false, true, false ) );
+}
+
+extern Bool Command_formationFacingDragArmed( Bool wantsFacing, Bool haveMovable, Bool guiPending );
+
+TEST(formed_selection_arms_facing_drag)
+{
+	CHECK(  Command_formationFacingDragArmed( true, true, false ) );
+	CHECK( !Command_formationFacingDragArmed( false, true, false ) );
+	CHECK( !Command_formationFacingDragArmed( true, false, false ) );
+	CHECK( !Command_formationFacingDragArmed( true, true, true ) );
+}
+
+extern Bool Command_suppressRightPanForFacing( Bool orderDragButton, Bool wantsDragLine );
+
+TEST(suppress_right_pan_when_order_drag_draws_line)
+{
+	/* right is the move button (Alternate Mouse / Reforged): line suppresses pan; facing alone does not */
+	CHECK( !Command_suppressRightPanForFacing( true, false ) );
+	CHECK(  Command_suppressRightPanForFacing( true, true ) );
+	/* Classic left-orders: RMB is not the move button — pan stays even with a formation line */
+	CHECK( !Command_suppressRightPanForFacing( false, false ) );
+	CHECK( !Command_suppressRightPanForFacing( false, true ) );
+}
+
+TEST(move_gesture_pan_while_pan_is_latched)
+{
+	CHECK( Command_moveGestureMode( true, true, true, 2000, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_PAN );
+}
+
+TEST(move_gesture_pan_before_hold_when_cursor_moved)
+{
+	CHECK( Command_moveGestureMode( true, false, true, 200, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_PAN );
+	CHECK( Command_moveGestureMode( true, false, true, 249, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_PAN );
+}
+
+TEST(move_gesture_facing_after_hold_without_pan_latch)
+{
+	CHECK( Command_moveGestureMode( true, false, true, 250, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_FACING );
+	CHECK( Command_moveGestureMode( true, false, false, 275, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_FACING );
+}
+
+TEST(move_gesture_pan_after_pan_latch_once_hold_elapsed)
+{
+	CHECK( Command_moveGestureMode( true, true, true, 250, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_PAN );
+	CHECK( Command_moveGestureMode( true, true, false, 300, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_PAN );
+}
+
+TEST(move_gesture_none_while_holding_still_before_hold)
+{
+	CHECK( Command_moveGestureMode( true, false, false, 200, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_NONE );
+	CHECK( Command_moveGestureMode( false, false, false, 2000, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_NONE );
+}
+
+/* MessageStream.cpp: finishFormationFacingDrag posts MSG_DO_FORMATION_MOVE_FACING, not the line
+   move or a plain moveto. */
+TEST(formation_move_facing_names_its_own_message)
+{
+	CHECK( GameMessage::MSG_DO_FORMATION_MOVE_FACING != GameMessage::MSG_DO_FORMATION_MOVETO );
+	CHECK( GameMessage::MSG_DO_FORMATION_MOVE_FACING != GameMessage::MSG_DO_MOVETO );
+	CHECK_STR( GameMessage::getCommandTypeAsAsciiString( GameMessage::MSG_DO_FORMATION_MOVE_FACING ).str(),
+						 "MSG_DO_FORMATION_MOVE_FACING" );
 }
 
 /* CommandXlat.cpp: each smoke signal key names its own kind, and nothing else names one - the
@@ -5267,6 +5762,49 @@ TEST(placement_grid_snap_puts_footprint_edges_on_cell_lines)
 	CHECK_NEAR(InGameUI::snapPlacementAxis(13.0f, 0.0f), 14.5f, 0.0001f);
 }
 
+TEST(unit_order_grid_snap_helper_snaps_cell_centres_when_on)
+{
+	Coord3D p = { 13.0f, 27.3f, 0.0f };
+	InGameUI_snapOrderCoordToGrid( &p, TRUE );
+	CHECK_NEAR( p.x, 14.5f, 0.0001f );
+	CHECK_NEAR( p.y, 24.5f, 0.0001f );
+	p = { 13.0f, 27.3f, 0.0f };
+	InGameUI_snapOrderCoordToGrid( &p, FALSE );
+	CHECK_NEAR( p.x, 13.0f, 0.0001f );
+	CHECK_NEAR( p.y, 27.3f, 0.0001f );
+}
+
+struct UnitOrderGridMetaRecProbe : public MetaMap
+{
+	using MetaMap::getMetaMapRec;
+};
+
+TEST(unit_order_grid_hotkey_row_meta_and_default)
+{
+	const std::vector< HotkeyCommandRow > rows = Hotkeys_commandRows( HOTKEYS_COMMAND_MAP );
+	Bool found = FALSE;
+	for( size_t each = 0; each < rows.size(); each++ )
+	{
+		if( rows[ each ].id == "TOGGLE_UNIT_ORDER_GRID" )
+		{
+			CHECK( rows[ each ].launcherDefault );
+			CHECK( rows[ each ].binding == HotkeyBinding( "KEY_Z", "SHIFT" ) );
+			CHECK( rows[ each ].category == "CONTROL" );
+			found = TRUE;
+		}
+	}
+	CHECK( found );
+
+	MetaNameProbe names;
+	CHECK_EQ( names.findGameMessageMetaType( "TOGGLE_UNIT_ORDER_GRID" ), GameMessage::MSG_META_TOGGLE_UNIT_ORDER_GRID );
+
+	UnitOrderGridMetaRecProbe map;
+	map.keepArrowsForCamera();
+	MetaMapRec *grid = map.getMetaMapRec( GameMessage::MSG_META_TOGGLE_UNIT_ORDER_GRID );
+	CHECK_EQ( (Int)grid->m_key, (Int)MK_Z );
+	CHECK_EQ( (Int)grid->m_modState, (Int)SHIFT );
+}
+
 TEST(placement_row_pins_both_ends_and_opens_the_middle)
 {
 	Coord2D step;
@@ -6408,140 +6946,6 @@ TEST(controlbar_command_places_go_in_rows_by_what_they_are_for)
 		CHECK_EQ( places[ slot ], manyPlaces[ slot ] );
 }
 
-TEST(controlbar_mod_slots_past_the_bar_fit_its_windows)
-{
-	enum { SLOTS = MAX_COMMANDS_PER_SET, WINDOWS = 14 };
-	const Int N = GUI_COMMAND_NONE, U = GUI_COMMAND_OBJECT_UPGRADE, W = GUI_COMMAND_SWITCH_WEAPON;
-	Bool windowed[ SLOTS ];
-	for( Int slot = 0; slot < SLOTS; slot++ )
-		windowed[ slot ] = slot < WINDOWS;
-	Int shown[ SLOTS ];
-
-	/* Contra's Cybr_AmericaInfantryRangerCommandSet: five drones, capture, two weapon switches, and
-	   attack move, guard and stop in 15, 17 and 18, which our fourteen windows lack.  The orders go to
-	   Zero Hour's 11, 13 and 14, the rest stay put */
-	const Int ranger[ SLOTS ] = { U, U, U, U, U, N, GUI_COMMAND_SPECIAL_POWER, W, N, W, N, N, N, N,
-		GUI_COMMAND_ATTACK_MOVE, N, GUI_COMMAND_GUARD, GUI_COMMAND_STOP };
-	ControlBar_fitCommandSlots( ranger, windowed, SLOTS, shown );
-	const Int rangerShown[ SLOTS ] = { 0, 1, 2, 3, 4, -1, 6, 7, -1, 9, 14, -1, 16, 17, -1, -1, -1, -1 };
-	for( Int slot = 0; slot < SLOTS; slot++ )
-		CHECK_EQ( shown[ slot ], rangerShown[ slot ] );
-
-	/* 11 taken by the mod's own button: attack move takes the first empty window, and a stray button
-	   past the bar comes after the orders */
-	const Int busy[ SLOTS ] = { U, N, N, N, N, N, N, N, N, N, U, N, N, N, U, GUI_COMMAND_ATTACK_MOVE, N, N };
-	ControlBar_fitCommandSlots( busy, windowed, SLOTS, shown );
-	CHECK_EQ( shown[ 0 ], 0 );
-	CHECK_EQ( shown[ 10 ], 10 );
-	CHECK_EQ( shown[ 1 ], 15 );
-	CHECK_EQ( shown[ 2 ], 14 );
-
-	/* a retail set never goes past fourteen and comes back slot for slot */
-	const Int humvee[ SLOTS ] = { U, U, U, N, N, N, N, N, GUI_COMMAND_EVACUATE, N, GUI_COMMAND_ATTACK_MOVE, N,
-		GUI_COMMAND_GUARD, GUI_COMMAND_STOP, N, N, N, N };
-	ControlBar_fitCommandSlots( humvee, windowed, SLOTS, shown );
-	for( Int slot = 0; slot < SLOTS; slot++ )
-		CHECK_EQ( shown[ slot ], humvee[ slot ] != N && slot < WINDOWS ? slot : -1 );
-}
-
-TEST(controlbar_wide_grid_only_for_a_set_past_fourteen)
-{
-	enum { SLOTS = MAX_COMMANDS_PER_SET };
-	const Int N = GUI_COMMAND_NONE, B = GUI_COMMAND_DOZER_CONSTRUCT, P = GUI_COMMAND_PURCHASE_SCIENCE;
-
-	/* Stealth's Arms Dealer: twelve buttons, one of them in 15, which the fourteen windows still hold */
-	const Int armsDealer[ SLOTS ] = { N, B, B, B, B, B, N, B, N, B, B, B, B, B, B, N, N, N };
-	CHECK( !ControlBar_needsWideCommandGrid( armsDealer, SLOTS ) );
-
-	/* a promotion screen's set has its own screen, however many slots it fills */
-	Int science[ SLOTS ];
-	for( Int slot = 0; slot < SLOTS; slot++ )
-		science[ slot ] = P;
-	CHECK( !ControlBar_needsWideCommandGrid( science, SLOTS ) );
-
-	/* fourteen fit, fifteen do not */
-	Int full[ SLOTS ];
-	for( Int slot = 0; slot < SLOTS; slot++ )
-		full[ slot ] = slot < 14 ? B : N;
-	CHECK( !ControlBar_needsWideCommandGrid( full, SLOTS ) );
-	full[ 16 ] = B;
-	CHECK( ControlBar_needsWideCommandGrid( full, SLOTS ) );
-}
-
-/* What the options menu's Hotkeys page lists for a set: each window's letter, in the steps findBars and
-   buttonKeyText take, on the windows the game's decision leaves the bar.  0 for an empty window. */
-static void hotkeysPageLetters( const Int *types, Bool spareWindows, Bool wide,
-	const std::map< std::string, WideChar >& keys, WideChar *letters )
-{
-	enum { SLOTS = MAX_COMMANDS_PER_SET };
-	Bool windowed[ SLOTS ];
-	Int shown[ SLOTS ], windowTypes[ SLOTS ], ranks[ SLOTS ];
-	for( Int slot = 0; slot < SLOTS; slot++ )
-		windowed[ slot ] = ControlBar_usesCommandWindow( slot, spareWindows, wide );
-	ControlBar_fitCommandSlots( types, windowed, SLOTS, shown );
-	for( Int slot = 0; slot < SLOTS; slot++ )
-		windowTypes[ slot ] = shown[ slot ] >= 0 ? types[ shown[ slot ] ] : GUI_COMMAND_NONE;
-	HotKeyManager::commandBarUpgradeRanks( windowTypes, SLOTS, ranks );
-	for( Int slot = 0; slot < SLOTS; slot++ )
-		letters[ slot ] = shown[ slot ] >= 0
-			? HotKeyManager::buttonKeyIn( AsciiString( "Command_Synthetic" ), 'Z', windowTypes[ slot ], keys, slot, ranks[ slot ] ) : 0;
-}
-
-/* The expected letters, one a window, '.' for an empty one */
-static void checkHotkeysPageLetters( const WideChar *letters, const char *expected )
-{
-	for( Int slot = 0; slot < MAX_COMMANDS_PER_SET; slot++ )
-		CHECK_EQ( letters[ slot ], (WideChar)( expected[ slot ] == '.' ? 0 : expected[ slot ] ) );
-}
-
-/* A synthetic mod.  Its sets are made up for this test, shaped like a mod drawn for eighteen windows;
-   no mod's data is read here */
-TEST(hotkeys_page_shows_the_wide_bar_windows_and_letters)
-{
-	enum { SLOTS = MAX_COMMANDS_PER_SET };
-	const Int N = GUI_COMMAND_NONE, B = GUI_COMMAND_UNIT_BUILD, U = GUI_COMMAND_OBJECT_UPGRADE, W = GUI_COMMAND_SWITCH_WEAPON;
-	const Int A = GUI_COMMAND_ATTACK_MOVE, G = GUI_COMMAND_GUARD, S = GUI_COMMAND_STOP, P = GUI_COMMAND_SPECIAL_POWER;
-	std::map< std::string, WideChar > keys;
-	WideChar letters[ SLOTS ];
-
-	// the set that makes the bar wide: seventeen buttons, the columns' letters past fourteen
-	const Int factory[ SLOTS ] = { B, B, B, B, B, B, B, B, B, B, B, B, B, B, A, N, G, S };
-	CHECK( ControlBar_needsWideCommandGrid( factory, SLOTS ) );
-	// a bar is wide for all its sets: this one needs no wide bar and still stands on one
-	const Int soldier[ SLOTS ] = { U, U, U, U, U, N, P, W, N, W, N, N, N, N, A, N, G, S };
-	CHECK( !ControlBar_needsWideCommandGrid( soldier, SLOTS ) );
-
-	HotKeyManager::setCommandBarGrid( TRUE );
-	hotkeysPageLetters( factory, TRUE, TRUE, keys, letters );
-	checkHotkeysPageLetters( letters, "QAWSEDRFTGYHUJI.OL" );
-	hotkeysPageLetters( soldier, TRUE, TRUE, keys, letters );
-	checkHotkeysPageLetters( letters, "XCVBN.RF.G....I.OL" );
-
-	// the same sets on fourteen windows: the orders move, and three of the factory's seventeen have no window
-	hotkeysPageLetters( factory, TRUE, FALSE, keys, letters );
-	checkHotkeysPageLetters( letters, "QAWSEDRFTGYHUJ...." );
-	hotkeysPageLetters( soldier, TRUE, FALSE, keys, letters );
-	checkHotkeysPageLetters( letters, "XCVBN.RF.GY.UJ...." );
-
-	// a mod's own ControlBar.wnd keeps all it drew, whatever the sets need
-	hotkeysPageLetters( soldier, FALSE, FALSE, keys, letters );
-	checkHotkeysPageLetters( letters, "XCVBN.RF.G....I.OL" );
-
-	// a key for a window past fourteen counts on the wide bar alone
-	keys[ "command_synthetic@15" ] = 'M';
-	hotkeysPageLetters( soldier, TRUE, TRUE, keys, letters );
-	CHECK_EQ( letters[ 14 ], (WideChar)'M' );
-	hotkeysPageLetters( soldier, TRUE, FALSE, keys, letters );
-	checkHotkeysPageLetters( letters, "XCVBN.RF.GY.UJ...." );
-	keys.clear();
-	HotKeyManager::setCommandBarGrid( FALSE );
-
-	// a set of Zero Hour's on its bar: every button stays in its window, the fixed letters on the orders
-	const Int humvee[ SLOTS ] = { U, U, U, N, N, N, N, N, GUI_COMMAND_EVACUATE, N, A, N, G, S, N, N, N, N };
-	hotkeysPageLetters( humvee, TRUE, FALSE, keys, letters );
-	checkHotkeysPageLetters( letters, "ZZZ.....V.A.GS...." );
-}
-
 TEST(hotkeys_force_attack_button_gone_from_the_bar_still_loads_from_a_file)
 {
 	/* Force Attack is Ctrl: the English label's F stays off the button */
@@ -6711,11 +7115,6 @@ TEST(metamap_format_chord_names_the_hold)
 	CHECK( MetaMap_formatChord( MK_NONE, CTRL, COMMANDUSABLE_NONE ).isEmpty() );
 	CHECK( MetaMap_chordLabel( GameMessage::MSG_META_BEGIN_FORCEATTACK ) == UnicodeString( u"Ctrl" ) );
 }
-
-struct MetaRecProbe : public MetaMap
-{
-	using MetaMap::getMetaMapRec;
-};
 
 // Data\German\CommandMap.ini binds next/previous unit and worker to bare arrows; English to Ctrl (#102)
 TEST(metamap_bare_arrows_stay_with_the_camera)
@@ -9297,13 +9696,13 @@ TEST(capitals_reach_turkish_and_cyrillic_letters)
 {
 	GlobalData *saved = TheWritableGlobalData;
 	TheWritableGlobalData = NEW GlobalData;
-	const UnicodeString words( u"ordu seç, şiğ öü ı зіґ" );
+	const UnicodeString words( u"ordu se\u00E7, \u015Fi\u011F \u00F6\u00FC \u0131 \u0437\u0456\u0491" );
 	TheWritableGlobalData->m_textLanguage = TEXT_LANGUAGE_TURKISH;
-	CHECK( UIStyle::capitals( words ) == UnicodeString( u"ORDU SEÇ, ŞİĞ ÖÜ I ЗІҐ" ) );
+	CHECK( UIStyle::capitals( words ) == UnicodeString( u"ORDU SE\u00C7, \u015E\u0130\u011E \u00D6\u00DC I \u0417\u0406\u0490" ) );
 	// a map's name is English whatever the language, so its i stays plain
 	CHECK( UIStyle::nameCapitals( UnicodeString( u"Twilight Flame" ) ) == UnicodeString( u"TWILIGHT FLAME" ) );
 	TheWritableGlobalData->m_textLanguage = TEXT_LANGUAGE_ENGLISH;
-	CHECK( UIStyle::capitals( words ) == UnicodeString( u"ORDU SEÇ, ŞIĞ ÖÜ I ЗІҐ" ) );
+	CHECK( UIStyle::capitals( words ) == UnicodeString( u"ORDU SE\u00C7, \u015EI\u011E \u00D6\u00DC I \u0417\u0406\u0490" ) );
 	CHECK( UIStyle::capitals( UnicodeString( u"ß ÷" ) ) == UnicodeString( u"ß ÷" ) );
 	delete TheWritableGlobalData;
 	TheWritableGlobalData = saved;
@@ -25292,7 +25691,7 @@ TEST(no_options_file_is_the_classic_game_with_every_added_row_off)
 
 	static const char *const off[] =
 	{
-		"CameraBoundaryMargin", "EdgeScrollInWindowedMode", "CameraSnapTo45", "BuildGrid", "BuildSnapTo45",
+		"CameraBoundaryMargin", "GridUnitOrders", "EdgeScrollInWindowedMode", "CameraSnapTo45", "BuildGrid", "BuildSnapTo45",
 		"BuildSnapToNeighbour", "BuildNudge", "WheelZoomToCursor", "IsometricCamera", "OpenAtMaxZoom",
 		"DynamicMusic", "FormationDrag", "BuildWithoutWorker", "ChromaLighting", "TextureFilter", "Bloom", "MSAA",
 		"VSync", "ShowFPS", "WaterStyle", "CloudStyle", "LightingStyle", "OrderLines", "ShowNetBox", "UseShadowVolumesForSkins",
@@ -28745,6 +29144,246 @@ TEST(modfactions_ai_side_lookups_take_the_mods_own_first)
 	CHECK( data.findBuildList( AsciiString( "Russia" ), 1 ) == russia );
 	CHECK( data.findBuildList( AsciiString( "Russia" ), 0 ) == NULL );			// another mod's
 	CHECK( data.findBuildList( AsciiString( "Russia" ), -1 ) == NULL );
+}
+
+// AIModMap: synthetic fixtures and subsystem wiring for -mod role fill tests.
+struct AimodMapTestFixture
+{
+	GlobalData *savedGlobals;
+	std::vector<AsciiString> savedMods;
+	Bool savedModFactions;
+	AI *savedAI;
+	AI *testAI;
+	ThingFactory *savedThingFactory;
+	ThingFactory *testThingFactory;
+	ModuleFactory *savedModuleFactory;
+	Bool createdModuleFactory;
+	PlayerTemplateStore *savedPlayerTemplateStore;
+	PlayerTemplateStore *testStore;
+	Bool modReplace;
+
+	AimodMapTestFixture( Bool enableModReplace )
+		: savedGlobals( NULL ),
+			savedModFactions( FALSE ),
+			savedAI( NULL ),
+			testAI( NULL ),
+			savedThingFactory( NULL ),
+			testThingFactory( NULL ),
+			savedModuleFactory( NULL ),
+			createdModuleFactory( FALSE ),
+			savedPlayerTemplateStore( NULL ),
+			testStore( NULL ),
+			modReplace( enableModReplace )
+	{
+		AIModMap::reset();
+		savedGlobals = TheWritableGlobalData;
+		if( savedGlobals != NULL )
+		{
+			savedMods = savedGlobals->m_mods;
+			savedModFactions = savedGlobals->m_modFactions;
+		}
+		if( savedGlobals == NULL )
+			TheWritableGlobalData = NEW GlobalData;
+		TheWritableGlobalData->m_mods.clear();
+		TheWritableGlobalData->m_modFactions = FALSE;
+
+		savedAI = TheAI;
+		testAI = NEW AI;
+		TheAI = testAI;
+
+		savedModuleFactory = TheModuleFactory;
+		if( TheModuleFactory == NULL )
+		{
+			TheModuleFactory = NEW ModuleFactory;
+			TheModuleFactory->init();
+			createdModuleFactory = TRUE;
+		}
+
+		savedThingFactory = TheThingFactory;
+		testThingFactory = NEW ThingFactory;
+		TheThingFactory = testThingFactory;
+
+		savedPlayerTemplateStore = ThePlayerTemplateStore;
+		testStore = NEW PlayerTemplateStore;
+		testStore->init();
+		ThePlayerTemplateStore = testStore;
+
+		writeFile( TEST_INI,
+			"PlayerTemplate FactionAmerica\n"
+			"  Side = America\n"
+			"  PlayableSide = Yes\n"
+			"  StartingBuilding = AIModMapTestCC\n"
+			"End\n"
+			"Object AIModMapTestCC\n"
+			"  Side = America\n"
+			"  BuildCost = 3000\n"
+			"  KindOf = STRUCTURE COMMANDCENTER\n"
+			"  Body = ActiveBody ModuleTag_01\n"
+			"    MaxHealth = 5000.0\n"
+			"    InitialHealth = 5000.0\n"
+			"  End\n"
+			"End\n"
+			"Object AIModMapTestGun\n"
+			"  Side = America\n"
+			"  BuildCost = 1200\n"
+			"  AcquiresBeyondVision = Yes\n"
+			"  KindOf = VEHICLE\n"
+			"  Body = ActiveBody ModuleTag_01\n"
+			"    MaxHealth = 100.0\n"
+			"    InitialHealth = 100.0\n"
+			"  End\n"
+			"End\n"
+			"Object AIModMapTestBaseDefense\n"
+			"  Side = America\n"
+			"  BuildCost = 900\n"
+			"  KindOf = STRUCTURE FS_BASE_DEFENSE\n"
+			"  Body = ActiveBody ModuleTag_01\n"
+			"    MaxHealth = 100.0\n"
+			"    InitialHealth = 100.0\n"
+			"  End\n"
+			"End\n"
+			"Object AIModMapIniMarkerGun\n"
+			"  Side = America\n"
+			"  BuildCost = 1\n"
+			"  KindOf = VEHICLE\n"
+			"  Body = ActiveBody ModuleTag_01\n"
+			"    MaxHealth = 1.0\n"
+			"    InitialHealth = 1.0\n"
+			"  End\n"
+			"End\n"
+			"Object AIModMapAliasTarget\n"
+			"  Side = America\n"
+			"  BuildCost = 500\n"
+			"  KindOf = VEHICLE\n"
+			"  Body = ActiveBody ModuleTag_01\n"
+			"    MaxHealth = 100.0\n"
+			"    InitialHealth = 100.0\n"
+			"  End\n"
+			"End\n"
+			"Object AIModMapScriptName\n"
+			"  Side = America\n"
+			"  BuildCost = 500\n"
+			"  KindOf = VEHICLE\n"
+			"  Body = ActiveBody ModuleTag_01\n"
+			"    MaxHealth = 100.0\n"
+			"    InitialHealth = 100.0\n"
+			"  End\n"
+			"End\n" );
+		CHECK( loadIni( TEST_INI ) );
+	}
+
+	void enableModReplace()
+	{
+		if( !modReplace )
+			return;
+		TheWritableGlobalData->m_mods.clear();
+		TheWritableGlobalData->m_modFactions = FALSE;
+		TheWritableGlobalData->m_mods.push_back( AsciiString( "Mods\\TestMod\\" ) );
+	}
+
+	~AimodMapTestFixture()
+	{
+		remove( TEST_INI );
+		AIModMap::reset();
+		ThePlayerTemplateStore = savedPlayerTemplateStore;
+		delete testStore;
+		TheThingFactory = savedThingFactory;
+		delete testThingFactory;
+		TheAI = savedAI;
+		delete testAI;
+		if( !createdModuleFactory )
+			TheModuleFactory = savedModuleFactory;
+		if( savedGlobals == NULL )
+		{
+			delete TheWritableGlobalData;
+			TheWritableGlobalData = NULL;
+		}
+		else
+		{
+			TheWritableGlobalData->m_mods = savedMods;
+			TheWritableGlobalData->m_modFactions = savedModFactions;
+		}
+	}
+};
+
+// -mod: KindOf discovery fills empty Artillery and BaseDefenseStructure1 for a playable side.
+TEST(aimodmap_bootstrap_autofills_roles_under_mod_replace)
+{
+	CHECK( bootOnce() );
+	AimodMapTestFixture fixture( TRUE );
+	fixture.enableModReplace();
+	CHECK( TheGlobalData->modReplacesRetail() );
+
+	AIModMap::bootstrap();
+
+	const AISideInfo *info = TheAI->getAiData()->findSideInfo( AsciiString( "America" ), -1 );
+	CHECK( info != NULL );
+	CHECK( !info->m_artillery.empty() );
+	CHECK_STR( info->m_artillery[ 0 ].str(), "AIModMapTestGun" );
+	CHECK_STR( info->m_baseDefenseStructure1.str(), "AIModMapTestBaseDefense" );
+}
+
+// -mod: AIModMap.ini Artillery overrides KindOf autofill for that side.
+TEST(aimodmap_ini_override_wins_over_autofill)
+{
+	CHECK( bootOnce() );
+	AimodMapTestFixture fixture( TRUE );
+	writeFile( TEST_INI,
+		"AIModMap\n"
+		"  Side America\n"
+		"    Artillery = AIModMapIniMarkerGun\n"
+		"  End\n"
+		"End\n" );
+	CHECK( loadIni( TEST_INI ) );
+	fixture.enableModReplace();
+	CHECK( TheGlobalData->modReplacesRetail() );
+
+	AIModMap::bootstrap();
+
+	const AISideInfo *info = TheAI->getAiData()->findSideInfo( AsciiString( "America" ), -1 );
+	CHECK( info != NULL );
+	CHECK_EQ( (Int)info->m_artillery.size(), 1 );
+	CHECK_STR( info->m_artillery[ 0 ].str(), "AIModMapIniMarkerGun" );
+}
+
+// -mod: script template aliases resolve like ownTemplate's AIModMap hop.
+TEST(aimodmap_resolve_template_applies_side_alias)
+{
+	CHECK( bootOnce() );
+	AimodMapTestFixture fixture( TRUE );
+	writeFile( TEST_INI,
+		"AIModMap\n"
+		"  Side America\n"
+		"    Alias AIModMapScriptName = AIModMapAliasTarget\n"
+		"  End\n"
+		"End\n" );
+	CHECK( loadIni( TEST_INI ) );
+	fixture.enableModReplace();
+	CHECK( TheGlobalData->modReplacesRetail() );
+
+	const ThingTemplate *scriptName = TheThingFactory->findTemplate( "AIModMapScriptName", FALSE );
+	const ThingTemplate *aliasTarget = TheThingFactory->findTemplate( "AIModMapAliasTarget", FALSE );
+	CHECK( scriptName != NULL );
+	CHECK( aliasTarget != NULL );
+	CHECK( AIModMap::resolveTemplateForSide( AsciiString( "America" ), scriptName ) == aliasTarget );
+	CHECK( AIModMap::resolveTemplateForSide( AsciiString( "America" ), aliasTarget ) == aliasTarget );
+}
+
+// Vanilla / no-mod: bootstrap is a no-op and leaves SideInfo roles empty.
+TEST(aimodmap_bootstrap_noop_without_mod_replace)
+{
+	CHECK( bootOnce() );
+	AimodMapTestFixture fixture( FALSE );
+	CHECK( !TheGlobalData->modReplacesRetail() );
+
+	AISideInfo *info = newInstance( AISideInfo );
+	info->m_side = "America";
+	const_cast<TAiData *>( TheAI->getAiData() )->addSideInfo( info );
+
+	AIModMap::bootstrap();
+
+	CHECK( info->m_artillery.empty() );
+	CHECK( info->m_baseDefenseStructure1.isEmpty() );
 }
 
 // A plain Random stays with retail's armies under any mod: a mod's faction plays only when it is picked

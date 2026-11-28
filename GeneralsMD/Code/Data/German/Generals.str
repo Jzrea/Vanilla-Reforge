@@ -110,7 +110,7 @@ GUI:DisplayOptions
 END
 
 GUI:KeyboardOptions
-"Tastaturoptionen"
+"TASTATUR"
 END
 
 GUI:MainMenu
@@ -1510,7 +1510,7 @@ GUI:TryAgain
 END
 
 GUI:NetworkOptions
-"NETZWERKOPTIONEN"
+"NETZWERK"
 END
 
 GUI:GammaAdjustment
@@ -7582,7 +7582,7 @@ GUI:GSKickedGameFull
 END
 
 Network:PacketRouterTimeout
-"Zeitüberschreitung des Paket-Routers"
+"Router-Timeout"
 END
 
 GUI:EstablishingConnectionPaths
@@ -9294,7 +9294,7 @@ TOOLTIP:ExtraAnimations
 END
 
 GUI:NoDynamicLOD
-"Dynamischen Detailgrad deaktivieren"
+"Dyn. LOD aus"
 END
 
 TOOLTIP:NoDynamicLOD
@@ -10150,7 +10150,7 @@ GUI:GroupRoom13
 END
 
 GUI:ControlOptions
-"STEUERUNGSOPTIONEN"
+"STEUERUNG"
 END
 
 GUI:ClassicMouse
@@ -14494,7 +14494,7 @@ TOOLTIP:FrameRateLimit
 END
 
 GUI:ShowFPS
-"Show FPS Counter"
+"FPS-Anzeige"
 END
 
 TOOLTIP:ShowFPS
@@ -15433,6 +15433,26 @@ GUI:HotkeysOnFixedKey
 "Auch eine Taste der Befehlsleiste: Sie löst zusammen mit der Schaltfläche aus, die sie trägt."
 END
 
+GUI:HotkeysConflictTitle
+"Key conflict"
+END
+
+GUI:HotkeysConflictBody
+"%s is already assigned to %s."
+END
+
+GUI:HotkeysConflictBodyFixed
+"%s is a command-bar key (%s). The bar button may still use the same letter."
+END
+
+GUI:HotkeysKeepOld
+"Keep Old"
+END
+
+GUI:HotkeysUseNew
+"Use New"
+END
+
 GUI:HotkeysCategorySELECTION
 "Auswahl"
 END
@@ -15655,6 +15675,10 @@ END
 
 GUI:HotkeysCommandTOGGLE_GUARD
 "Bewachen (nächster Klick)"
+END
+
+GUI:HotkeysCommandTOGGLE_UNIT_ORDER_GRID
+"Einheitenbefehls-Raster"
 END
 
 GUI:HotkeysCommandTOGGLE_MOVE
@@ -20392,9 +20416,6 @@ TOOLTIP:OnlineKeepSignedIn
 "Angemeldet bleiben. Dein Passwort wird nie gespeichert"
 END
 
-TOOLTIP:OnlineNeedsLauncher
-"Starte das Online-Spiel über den Launcher"
-END
 
 TOOLTIP:StatPerSecond
 "/s"

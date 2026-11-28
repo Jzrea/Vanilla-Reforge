@@ -98,6 +98,9 @@ public:
 };	
 
 Bool CanSelectDrawable( const Drawable *draw, Bool dragSelecting );
+/** Order button owns the left drag (line, facing, or pending timed facing), not a selection box. */
+extern Bool Selection_leftDragIsOrderOwned( Bool orderDragButton, Bool wantsLine, Bool wantsFacing,
+																						Bool facingPending, Bool facingDragging, Bool haveSelection );
 extern SelectionTranslator *TheSelectionTranslator;
 
 #endif

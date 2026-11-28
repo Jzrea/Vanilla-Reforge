@@ -454,6 +454,22 @@ public:  // ********************************************************************
 	Bool isFormationDragging( void ) const { return m_isFormationDragging; }
 	const std::vector<ICoord2D>& getFormationDragPoints( void ) const { return m_formationDragPoints; }
 
+	/** TRUE when every selected local unit with AI shares one Create Formation (≥2 movers). */
+	Bool selectionIsUserFormation( void ) const;
+
+	// Formation facing drag: destination at press, facing from dest toward the cursor (input only).
+	void beginFormationFacingDrag( const Coord3D& destWorld, Real facingAngle );
+	void updateFormationFacingDrag( const Coord3D& destWorld, Real facingAngle );
+	void clearFormationFacingDrag( void );
+	Bool isFormationFacingDragging( void ) const { return m_isFormationFacingDragging; }
+	/// Facing armed after the hold gate but before drag passes tolerance (no selection box).
+	void setFacingDragPending( Bool pending ) { m_isFacingDragPending = pending; }
+	Bool isFacingDragPending( void ) const { return m_isFacingDragPending; }
+	const Coord3D& getFormationFacingDragDest( void ) const { return m_formationFacingDest; }
+	Real getFormationFacingDragAngle( void ) const { return m_formationFacingAngle; }
+	void destroyFormationFacingGhosts( void );
+	void syncFormationFacingGhosts( void );
+
 	// Where each selected unit is headed, and what kind of order sent it there.  While a formation
 	// line is being drawn these are worked out from the curve, with the same ordering the logic
 	// uses, so the preview and the orders agree; the rest of the time they are read straight off
@@ -704,6 +720,11 @@ public:  // ********************************************************************
 	virtual void snapPlacementToGrid( Coord3D *world, const ThingTemplate *what, Real angle ) const;
 	/// is that snap on right now: the option, turned the other way while ctrl is held (not in Classic)
 	Bool gridPlacementOn( void ) const;
+
+	/** GridUnitOrders: snap a ground order destination to the pathfinder cell centre (extent 0). */
+	void snapOrderToGrid( Coord3D *world ) const;
+	Bool unitOrderGridOn( void ) const;
+	void toggleUnitOrderGrid( void );
 
 	/** Where the pathfinder's cell boundaries actually are.  It files a world position under
 		* floor( (v + 0.5) / PATHFIND_CELL_SIZE ) (see Pathfinder::internal_classifyObjectFootprint),
@@ -1347,6 +1368,8 @@ public:  // ********************************************************************
 	Bool isMoveLineHeld( void ) const;				///< shift alone over a selection that can walk: a left drag draws the move line, not the box
 	Bool wantsDragLine( void ) const;					///< a drag of the order button now draws an order line
 	Bool wantsDragCircle( void ) const;				///< a drag of the order button now draws the attack circle
+	Bool wantsFacingDrag( void ) const;				///< movable selection aimed drag sets facing at destination, not a spread line
+	Bool wantsFormationFacingDrag( void ) const;	///< deprecated alias of wantsFacingDrag()
 	Bool isOrderDragButton( Bool rightButton ) const;	///< which button draws the line or circle wanted now: the left for an armed key or Ctrl, else the one that moves
 	
 	// zeroing the repeat clock makes the first quantized step happen on the very next update, so a
@@ -1548,6 +1571,11 @@ protected:
 	Bool												m_isFormationDragging;												///< TRUE while a formation line is being drawn (fork)
 	std::vector<ICoord2D>				m_formationDragPoints;												///< the traced curve, in pixels, first point is where it started
 	Int													m_formationDragSpacing;												///< pixels a new point has to earn, doubled each time the curve fills up
+	Bool												m_isFormationFacingDragging;									///< TRUE once a movable-selection facing drag passes tolerance
+	Bool												m_isFacingDragPending;												///< hold gate passed; facing UI pending or active, not a box drag
+	Coord3D											m_formationFacingDest;												///< world destination locked at press
+	Real												m_formationFacingAngle;												///< facing from dest toward the cursor, world XY
+	std::vector<Drawable *>	m_formationFacingGhosts;									///< client-only formation layout preview while facing-drag is active
 	std::vector<OrderHint>			m_orderHints;																	///< who is going where, one per unit and queued point
 	std::vector<OrderHint>			m_drawnOrderHints;														///< the same, units headed the same way bunched into one
 	std::vector<OrderRing>			m_orderRings;																	///< armed or fading, one per unit
@@ -1914,5 +1942,8 @@ extern void HudReadout_draw( DisplayString *text, const IRegion2D &cell, HudRead
 /** An amount of money written as the bar's money readout writes the purse: GUI:ControlBarMoneyDisplay,
 	* "$ 10,000", grouped where the scheme groups it. */
 extern UnicodeString HudMoney_format( Int amount );
+
+/** Object-free GridUnitOrders snap (see InGameUI::snapOrderToGrid). */
+void InGameUI_snapOrderCoordToGrid( Coord3D *world, Bool gridOn );
 
 #endif // _IN_GAME_UI_H_

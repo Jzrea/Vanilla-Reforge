@@ -48,6 +48,13 @@
 #include "WW3D2/rendobj.h"
 #include "WW3D2/line3d.h"
 
+/// One Create Formation head marker: model top, and whether to sit above that unit's guard shield.
+struct W3DFormationMarkerSpot
+{
+	Coord3D top;
+	Bool stackAboveGuard;
+};
+
 class HAnimClass;
 
 // W3DInGameUI ----------------------------------------------------------------
@@ -81,6 +88,7 @@ protected:
 	virtual void drawSelectionRegion( void );			///< draw the selection region on screen
 	virtual void drawAttackHints( View *view );		///< draw attack hint visual feedback
 	virtual void drawPlaceAngle( View *view ); 		///< draw place building angle if needed
+	virtual void drawFormationFacingAngle( View *view );	///< dest marker and facing arrow while an arrive-facing drag is active
 	virtual void drawBuildGrid( Bool shadeByShroud );						///< the pathfinder's build grid under a pending structure
 	virtual void drawLanePlotGrids( Bool shadeByShroud );				///< the slot grid of every Direct Strike build plot
 	virtual void drawAttackCircleFill( Bool shadeByShroud );		///< the wash on the ground inside an attack circle
@@ -110,6 +118,10 @@ protected:
 	std::vector< Coord3D > m_guardMarkerTops;			///< the guarding units' tops, taken once a logic frame
 	UnsignedInt m_guardMarkersFrame = ~0u;				///< the logic frame they were taken on
 	const Player *m_guardMarkersPlayer = NULL;		///< and the local player they were taken for
+	void drawFormationMarkers( void );						///< the chevron over each of the local player's formation members
+	std::vector< W3DFormationMarkerSpot > m_formationMarkerTops;	///< formation members' tops, once a logic frame
+	UnsignedInt m_formationMarkersFrame = ~0u;		///< the logic frame they were taken on
+	const Player *m_formationMarkersPlayer = NULL;	///< and the local player they were taken for
 
 	RenderObjClass *m_buildingPlacementAnchor;
 	RenderObjClass *m_buildingPlacementArrow;

@@ -53,6 +53,12 @@ public:
 
 	void resetModes(); //Used when disabling input, so when we reenable it we aren't stuck in a mode.
 
+	/// Pan from the move/order button once drag tolerance is passed (CommandXlat timed gesture).
+	void beginOrderButtonPan( const ICoord2D& anchor );
+	void endOrderButtonPan( void );
+	void disarmRightPanArm( void );
+	Bool isRightPanArmed( void ) const { return m_rightPanArmed; }
+
 private:
 	enum
 	{

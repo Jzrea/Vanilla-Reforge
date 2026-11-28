@@ -8,6 +8,12 @@ found and fixed, EA's own, not port damage.**
 
 ---
 
+## Formation members show a head marker
+
+- Units in a Create Formation wear a small chevron over their heads, the same way a unit on guard
+  wears its shield: your own units, selected or not, sized with the zoom. Break the formation and
+  the marks go. A unit that is both in formation and on guard stacks the chevron above the shield.
+
 ## Turkiye experimental faction removed (`main`)
 
 - The fourth playable side (Turkiye) and its exclusive units, powers, AI, voices, and art are gone.
@@ -20,7 +26,7 @@ found and fixed, EA's own, not port damage.**
 - A GenLauncher library is read in place: `GLM\<Mod>\<Version>\*.gib`, with that mod's `Patches\` and `Addons\` beside its version folders. The engine opens `.gib` and `.big` archives. When two layers carry an archive with the same file name, the later layer wins and the earlier archive is not opened, which is how patch stubs such as Hanpatch replace a mod's own archives of the same name.
 - By default, a full `-mod` loads like original Zero Hour: the mod's data replaces retail in the merged view, including maps and `GameData.ini`, and Reforged's gameplay `*Reforged.ini` overlays are skipped. The mod's maps, shell map, menus, and HUD are used; the Options screen stays Reforged's. Add `-modfactions` for the older beside-retail mode where mod factions are namespaced next to retail and Reforged's gameplay overlays still load. A `mod.json` in the version folder names the mod and its version for replays when it is present.
 - Classic skirmish and LAN list the mod's armies with `-mod` alone, or mod factions beside retail with `-modfactions`; a LAN room still checks that every player loaded the same mod. The Online button stays disabled while any mod is loaded. Direct Strike and Apocalypse are not available with a mod loaded.
-- `Tools/ModManager` is the Game Launcher: a Tauri 2 desktop app with a pure Rust egui UI, built with Cargo only (no Svelte, React, Vue, or other JS front end, and no pnpm or npm step). **Home** shows `Install_Final.bmp`, cycles window mode, **Launch**, and **Quick start**; **Game Settings** edits **Options.ini** like the in-game Options tabs; **Mod Selector** uses Mods / Patches / Addons cards under `<generals.exe parent>/Mods/` with folder or archive import; **Game Path** picks `generals.exe`. Click the selected mod again for retail. Launch backs up and swaps the game splash when a mod is loaded. It remembers the last stack. It does not download mods, serve a catalog, or verify signatures.
+- `Tools/GameLauncher` is the Game Launcher (window title **Generals 64bit**): a Tauri 2 desktop app with a pure Rust egui UI, built with Cargo only (no Svelte, React, Vue, or other JS front end, and no pnpm or npm step). **Home** shows `Install_Final.bmp`, cycles window mode, **Launch**, and **Quick start**; **Game Settings** edits **Options.ini** like the in-game Options tabs; **Mod Selector** uses Mods / Patches / Addons cards under `<generals.exe parent>/Mods/` with folder or archive import; **Game Path** picks `generals.exe`. Click the selected mod again for retail. Launch backs up and swaps the game splash when a mod is loaded. It remembers the last stack. It does not download mods, serve a catalog, or verify signatures.
 - Example stack for Rise of the Reds: `-mod "...\GLM\Rise of the Reds\1.87 Public Build 2.0\"`, then `-modpatch "...\Patches\Hanpatch\32.1\"` and `-modpatch "...\Addons\Controlbar Pro 18 Button\v1\"`.
 
 ## The game room in the new menu look

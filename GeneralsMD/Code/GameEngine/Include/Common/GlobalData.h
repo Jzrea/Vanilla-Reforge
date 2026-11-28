@@ -483,6 +483,7 @@ public:
 	Bool m_snapBuildPlacementTo45;		///< quantize the drag-to-rotate build placement angle to 45 degrees
 	Bool m_snapCameraRotateTo45;		///< quantize the camera heading to 45 degrees when a middle-drag rotate ends
 	Bool m_gridBuildPlacement;			///< quantize structure placement to the pathfinder's build grid
+	Bool m_gridUnitOrders;					///< snap ground unit orders to the pathfinder build grid (GridUnitOrders in Options.ini)
 	Bool m_snapBuildToNeighbour;		///< pull a structure flush against the edge of one already standing beside it
 	Bool m_nudgeBuildPlacement;			///< slide a blocked structure to the nearest spot it does fit
 	Int m_moneyPerMinute;				///< income every player gets once a minute regardless of supply lines; 0 = off

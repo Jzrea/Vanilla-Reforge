@@ -55,9 +55,12 @@
 #include "Common/Team.h"
 #include "Common/ThingTemplate.h"
 #include "Common/GameLOD.h"
+#include "Common/OptionsCatalog.h"
+#include "Common/UserPreferences.h"
 
 #include "GameClient/InGameUI.h"
 #include "GameClient/CommandXlat.h"
+#include "GameClient/LookAtXlat.h"
 #include "GameClient/DebugDisplay.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GameClient.h"
@@ -149,6 +152,53 @@ Bool Command_stopMeansCancelConstruction( Int selectionCount, Bool locallyContro
 Bool Command_formationDragArmed( Bool setting, Bool haveMovableSelection, Bool guiCommandPending )
 {
 	return setting && !guiCommandPending && haveMovableSelection;
+}
+
+//-------------------------------------------------------------------------------------------------
+/**
+ * Legacy user-formation hint for line vs facing preference; live facing drag uses
+ * InGameUI::wantsFacingDrag() for any movable selection, not this flag alone.
+ */
+Bool Command_prefersFormationFacingDrag( Bool selectionIsUserFormation )
+{
+	return selectionIsUserFormation;
+}
+
+//-------------------------------------------------------------------------------------------------
+/**
+ * LookAtXlat: Classic press-pan stays disarmed only when the order-drag button is drawing a line.
+ * Formation facing defers press-pan to CommandXlat's timed pan/facing path (not line suppress).
+ */
+Bool Command_suppressRightPanForFacing( Bool orderDragButton, Bool wantsDragLine )
+{
+	return orderDragButton && wantsDragLine;
+}
+
+//-------------------------------------------------------------------------------------------------
+/**
+ * CommandXlat::armFormationDrag facing branch: facing drag arms with formation drag forced on.
+ */
+Bool Command_formationFacingDragArmed( Bool wantsFacing, Bool haveMovable, Bool guiPending )
+{
+	return wantsFacing && Command_formationDragArmed( TRUE, haveMovable, guiPending );
+}
+
+/** 0.25s wall hold before facing arms; compared to Clock_Milliseconds() at press. */
+const UnsignedInt MOVE_FACING_HOLD_MS = 250;
+
+//-------------------------------------------------------------------------------------------------
+MoveGestureMode Command_moveGestureMode( Bool armed, Bool panLatched, Bool pastTolerance,
+																				 UnsignedInt elapsedMs, UnsignedInt holdMs )
+{
+	if( !armed )
+		return MOVE_GESTURE_NONE;
+	if( panLatched )
+		return MOVE_GESTURE_PAN;
+	if( elapsedMs >= holdMs )
+		return MOVE_GESTURE_FACING;
+	if( pastTolerance && elapsedMs < holdMs )
+		return MOVE_GESTURE_PAN;
+	return MOVE_GESTURE_NONE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1054,6 +1104,14 @@ GameMessage::Type CommandTranslator::issueMoveToLocationCommand( const Coord3D *
 		isForceAttackable = obj->isKindOf(KINDOF_FORCEATTACKABLE);
 	}
 
+	Coord3D orderPos;
+	const Coord3D *usePos = pos;
+	if ( pos )
+	{
+		orderPos = *pos;
+		usePos = &orderPos;
+	}
+
 	if (m_teamExists)
 	{
 		Bool forceAttackHere = isForceAttackTargeting() && isForceAttackable;
@@ -1080,13 +1138,15 @@ GameMessage::Type CommandTranslator::issueMoveToLocationCommand( const Coord3D *
 		{
 			msgType = GameMessage::MSG_DO_MOVETO;
 		}
+		if( pos && msgType != GameMessage::MSG_DO_ATTACK_OBJECT )
+			TheInGameUI->snapOrderToGrid( &orderPos );
 		if( commandType == DO_COMMAND )
 		{
 			GameMessage *movemsg = TheMessageStream->appendMessage( msgType );
 			if (msgType == GameMessage::MSG_DO_ATTACK_OBJECT)
 				movemsg->appendObjectIDArgument( obj->getID() );
 			else
-				movemsg->appendLocationArgument( *pos );
+				movemsg->appendLocationArgument( *usePos );
 
 			// a posted unit holds its spot and shoots what walks into range, rather than chasing it
 			// off the post the player put it on.  EA's guard button armed it with its own mode
@@ -1098,7 +1158,7 @@ GameMessage::Type CommandTranslator::issueMoveToLocationCommand( const Coord3D *
 				if( radius > 0.0f )
 					movemsg->appendRealArgument( radius );
 				// the guard circle on the cursor snaps down where it was posted (W3DGroundMarkers)
-				TheInGameUI->noteGroundMarkerClick( *pos, NULL );
+				TheInGameUI->noteGroundMarkerClick( *usePos, NULL );
 			}
 
 		}  // end if
@@ -1589,7 +1649,14 @@ CommandTranslator::CommandTranslator() :
 	m_mouseRightUp(0),
 	m_formationDragArmed(FALSE),
 	m_formationDragForceLine(FALSE),
-	m_formationDragRight(FALSE)
+	m_formationDragRight(FALSE),
+	m_formationFacingDragArmed(FALSE),
+	m_formationFacingDragRight(FALSE),
+	m_moveGestureArmed(FALSE),
+	m_moveGestureRight(FALSE),
+	m_moveGestureDownTime(0),
+	m_moveGesturePanLatched(FALSE),
+	m_moveGestureFacingReady(FALSE)
 {
 	m_mouseRightDragAnchor.x = 0;
 	m_mouseRightDragAnchor.y = 0;
@@ -1597,6 +1664,10 @@ CommandTranslator::CommandTranslator() :
 	m_mouseRightDragLift.y = 0;
 	m_formationDragAnchor.x = 0;
 	m_formationDragAnchor.y = 0;
+	m_facingDragAnchor.x = 0;
+	m_facingDragAnchor.y = 0;
+	m_moveGestureAnchor.x = 0;
+	m_moveGestureAnchor.y = 0;
 }
 
 //====================================================================================
@@ -1614,10 +1685,157 @@ void CommandTranslator::armFormationDrag( const ICoord2D& press, Bool rightButto
 {
 	if( !TheInGameUI->wantsDragLine() )
 		return;
+
 	m_formationDragAnchor = press;
 	m_formationDragArmed = isFormationDragArmed();
 	m_formationDragForceLine = TheInGameUI->isForceLineHeld();
 	m_formationDragRight = rightButton;
+}
+
+//-------------------------------------------------------------------------------------------------
+void CommandTranslator::armMoveGesture( const ICoord2D& press, Bool rightButton )
+{
+	m_moveGestureArmed = TRUE;
+	m_moveGestureRight = rightButton;
+	m_moveGestureAnchor = press;
+	m_moveGestureDownTime = Clock_Milliseconds();
+	m_moveGesturePanLatched = FALSE;
+	m_moveGestureFacingReady = FALSE;
+	TheInGameUI->setFacingDragPending( FALSE );
+}
+
+//-------------------------------------------------------------------------------------------------
+void CommandTranslator::clearMoveGesture( void )
+{
+	m_moveGestureArmed = FALSE;
+	m_moveGesturePanLatched = FALSE;
+	m_moveGestureFacingReady = FALSE;
+	TheInGameUI->setFacingDragPending( FALSE );
+}
+
+//-------------------------------------------------------------------------------------------------
+void CommandTranslator::updateFormationFacingDragPosition( const ICoord2D& here )
+{
+	if( !m_formationFacingDragArmed )
+		return;
+
+	if( TheInGameUI->isFormationFacingDragging()
+			|| (UnsignedInt)abs( here.x - m_facingDragAnchor.x ) > TheMouse->m_dragTolerance
+				 || (UnsignedInt)abs( here.y - m_facingDragAnchor.y ) > TheMouse->m_dragTolerance )
+	{
+		Coord3D dest;
+		if( !TheTacticalView->screenToTerrain( &m_facingDragAnchor, &dest ) )
+			return;
+		TheInGameUI->snapOrderToGrid( &dest );
+
+		const Real angle = TheInGameUI->computePlacementAngle( &m_facingDragAnchor, &here );
+
+		if( TheInGameUI->isFormationFacingDragging() )
+			TheInGameUI->updateFormationFacingDrag( dest, angle );
+		else
+			TheInGameUI->beginFormationFacingDrag( dest, angle );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void CommandTranslator::updateMoveGesture( const ICoord2D& here )
+{
+	if( !m_moveGestureArmed )
+		return;
+
+	const Bool pastTolerance = (UnsignedInt)abs( here.x - m_moveGestureAnchor.x ) > TheMouse->m_dragTolerance
+														|| (UnsignedInt)abs( here.y - m_moveGestureAnchor.y ) > TheMouse->m_dragTolerance;
+	const UnsignedInt elapsedMs = Clock_Milliseconds() - m_moveGestureDownTime;
+	const Bool panActive = m_moveGesturePanLatched
+		|| ( TheLookAtTranslator && TheLookAtTranslator->isRightDragPanning() );
+
+	if( panActive )
+	{
+		m_moveGesturePanLatched = TRUE;
+		if( TheInGameUI->isFormationFacingDragging() || TheInGameUI->isFacingDragPending() )
+		{
+			TheInGameUI->clearFormationFacingDrag();
+			TheInGameUI->setFacingDragPending( FALSE );
+			m_formationFacingDragArmed = FALSE;
+			m_moveGestureFacingReady = FALSE;
+		}
+		if( TheLookAtTranslator )
+			TheLookAtTranslator->beginOrderButtonPan( m_moveGestureAnchor );
+		return;
+	}
+
+	const MoveGestureMode mode = Command_moveGestureMode( TRUE, m_moveGesturePanLatched, pastTolerance,
+																												 elapsedMs, MOVE_FACING_HOLD_MS );
+
+	if( mode == MOVE_GESTURE_PAN )
+	{
+		if( TheLookAtTranslator )
+			TheLookAtTranslator->beginOrderButtonPan( m_moveGestureAnchor );
+		m_moveGesturePanLatched = TRUE;
+		TheInGameUI->clearFormationFacingDrag();
+		TheInGameUI->setFacingDragPending( FALSE );
+		m_formationFacingDragArmed = FALSE;
+		m_moveGestureFacingReady = FALSE;
+		if( TheLookAtTranslator )
+			TheLookAtTranslator->disarmRightPanArm();
+		return;
+	}
+
+	if( mode == MOVE_GESTURE_FACING && !m_moveGestureFacingReady )
+	{
+		const Bool canFace = Command_formationFacingDragArmed( TRUE,
+			TheInGameUI->getSelectCount() > 0 && TheInGameUI->areSelectedObjectsControllable(),
+			TheInGameUI->getGUICommand() != NULL );
+		if( !canFace )
+			return;
+
+		m_moveGestureFacingReady = TRUE;
+		m_facingDragAnchor = m_moveGestureAnchor;
+		m_formationFacingDragArmed = TRUE;
+		m_formationFacingDragRight = m_moveGestureRight;
+		TheInGameUI->setFacingDragPending( TRUE );
+		if( TheLookAtTranslator )
+		{
+			TheLookAtTranslator->endOrderButtonPan();
+			TheLookAtTranslator->disarmRightPanArm();
+		}
+	}
+
+	if( m_moveGestureFacingReady )
+		updateFormationFacingDragPosition( here );
+}
+
+//-------------------------------------------------------------------------------------------------
+void CommandTranslator::handleMoveGestureRelease( const ICoord2D& lift )
+{
+	if( m_formationFacingDragArmed && TheInGameUI->isFormationFacingDragging() )
+	{
+		if( m_moveGesturePanLatched && TheLookAtTranslator )
+			TheLookAtTranslator->endOrderButtonPan();
+		finishFormationFacingDrag( lift );
+		clearMoveGesture();
+		return;
+	}
+
+	if( m_moveGestureFacingReady )
+	{
+		if( m_moveGesturePanLatched && TheLookAtTranslator )
+			TheLookAtTranslator->endOrderButtonPan();
+		TheInGameUI->clearFormationFacingDrag();
+		m_formationFacingDragArmed = FALSE;
+		clearMoveGesture();
+		return;
+	}
+
+	if( m_moveGesturePanLatched )
+	{
+		if( TheLookAtTranslator )
+			TheLookAtTranslator->endOrderButtonPan();
+		clearMoveGesture();
+		return;
+	}
+
+	clearMoveGesture();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1655,7 +1873,10 @@ void CommandTranslator::finishFormationDrag( const ICoord2D& lift )
 	{
 		Coord3D world;
 		if( TheTacticalView->screenToTerrain( &(*it), &world ) )
+		{
+			TheInGameUI->snapOrderToGrid( &world );
 			line.push_back( world );
+		}
 	}
 
 	if( line.size() < 2 )
@@ -1676,6 +1897,37 @@ void CommandTranslator::finishFormationDrag( const ICoord2D& lift )
 		for( std::vector<Coord3D>::const_iterator it = line.begin(); it != line.end(); ++it )
 			newMsg->appendLocationArgument( *it );
 	}
+
+	TheInGameUI->spendOrderKey();
+
+	const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
+	if( selected && !selected->empty() )
+		pickAndPlayUnitVoiceResponse( selected, GameMessage::MSG_DO_MOVETO );
+}
+
+//-------------------------------------------------------------------------------------------------
+void CommandTranslator::finishFormationFacingDrag( const ICoord2D& lift )
+{
+	(void)lift;
+
+	const Bool wasDrag = TheInGameUI->isFormationFacingDragging();
+
+	Coord3D dest = TheInGameUI->getFormationFacingDragDest();
+	Real angle = TheInGameUI->getFormationFacingDragAngle();
+	TheInGameUI->snapOrderToGrid( &dest );
+
+	TheInGameUI->clearFormationFacingDrag();
+	m_formationFacingDragArmed = FALSE;
+
+	if( !wasDrag )
+		return;
+
+	if( TheInGameUI->isInWaypointMode() )
+		TheInGameUI->markNextOrderQueued( ORDER_QUEUE_APPEND );
+
+	GameMessage *newMsg = TheMessageStream->appendMessage( GameMessage::MSG_DO_FORMATION_MOVE_FACING );
+	newMsg->appendLocationArgument( dest );
+	newMsg->appendRealArgument( angle );
 
 	TheInGameUI->spendOrderKey();
 
@@ -2710,7 +2962,9 @@ GameMessage::Type CommandTranslator::evaluateContextCommand( Drawable *draw,
 					msgType = GameMessage::MSG_DO_MOVETO_HINT;
 				}
 				hintMessage = TheMessageStream->appendMessage( msgType );
-				hintMessage->appendLocationArgument( *pos );
+				Coord3D hintPos = *pos;
+				TheInGameUI->snapOrderToGrid( &hintPos );
+				hintMessage->appendLocationArgument( hintPos );
 
 			}  // end else
 
@@ -3539,6 +3793,13 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			break;
 
 		//-----------------------------------------------------------------------------------------
+		case GameMessage::MSG_META_CYCLE_AIRBORNE_FORMATION:
+			TheMessageStream->appendMessage( GameMessage::MSG_CYCLE_AIRBORNE_FORMATION );
+
+			disp = DESTROY_MESSAGE;
+			break;
+
+		//-----------------------------------------------------------------------------------------
 		case GameMessage::MSG_META_DEPLOY:
 			// the selection's first own command on the bar, pressed as its key would (HotkeyScheme.h)
 			HotkeyScheme_pressDeploy();
@@ -3896,6 +4157,12 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		case GameMessage::MSG_META_TOGGLE_RADAR_COLORS:
 			if( TheRadar )
 				TheRadar->toggleSimpleColors();
+			disp = DESTROY_MESSAGE;
+			break;
+
+		case GameMessage::MSG_META_TOGGLE_UNIT_ORDER_GRID:
+			if( TheInGameUI )
+				TheInGameUI->toggleUnitOrderGrid();
 			disp = DESTROY_MESSAGE;
 			break;
 
@@ -4403,6 +4670,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		case GameMessage::MSG_MOUSEOVER_LOCATION_HINT:
 		{
 			Coord3D position = msg->getArgument( 0 )->location;
+			TheInGameUI->snapOrderToGrid( &position );
 
 			//
 			// This message occurs whenever the mouse cursor moves off of a drawable, in which
@@ -4433,11 +4701,15 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			m_mouseRightDragAnchor = msg->getArgument( 0 )->pixel;
 			m_mouseRightDown = (UnsignedInt) msg->getArgument( 2 )->integer;
 
-			// a plain right drag pans the camera (LookAtXlat).  Where the right button gives the move
-			// order, a drag with Shift's move line wanted draws that line instead, and LookAtXlat leaves
-			// it alone.  An armed key's line is the left button's in every mouse
+			// a plain right drag pans the camera (LookAtXlat).  Facing and the move line bind to the
+			// move/order button from Alternate Mouse (right here) — not fixed RMB when Classic left-orders
 			if( TheInGameUI->isOrderDragButton( TRUE ) )
-				armFormationDrag( msg->getArgument( 0 )->pixel, TRUE );
+			{
+				if( TheInGameUI->wantsDragLine() )
+					armFormationDrag( msg->getArgument( 0 )->pixel, TRUE );
+				else if( TheInGameUI->wantsFacingDrag() )
+					armMoveGesture( msg->getArgument( 0 )->pixel, TRUE );
+			}
 			break;
 		}
 
@@ -4451,14 +4723,23 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		case GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN:
 		{
 			if( TheInGameUI->isOrderDragButton( FALSE ) )
-				armFormationDrag( msg->getArgument( 0 )->pixel, FALSE );
+			{
+				if( TheInGameUI->wantsDragLine() )
+					armFormationDrag( msg->getArgument( 0 )->pixel, FALSE );
+				else if( TheInGameUI->wantsFacingDrag() )
+					armMoveGesture( msg->getArgument( 0 )->pixel, FALSE );
+			}
 			break;
 		}
 
 		//-----------------------------------------------------------------------------
 		case GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP:
 		{
-			if( m_formationDragArmed && !m_formationDragRight )
+			if( m_moveGestureArmed && !m_moveGestureRight )
+				handleMoveGestureRelease( msg->getArgument( 0 )->pixel );
+			else if( m_formationFacingDragArmed && !m_formationFacingDragRight )
+				finishFormationFacingDrag( msg->getArgument( 0 )->pixel );
+			else if( m_formationDragArmed && !m_formationDragRight )
 				finishFormationDrag( msg->getArgument( 0 )->pixel );
 			break;
 		}
@@ -4466,11 +4747,14 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		//-----------------------------------------------------------------------------
 		case GameMessage::MSG_RAW_MOUSE_POSITION:
 		{
-			// the line only appears once the cursor has travelled far enough that this is a drag and
-			// not a click that wobbled
-			if( m_formationDragArmed )
+			const ICoord2D& here = msg->getArgument( 0 )->pixel;
+
+			updateMoveGesture( here );
+
+			if( m_formationDragArmed && !m_moveGestureArmed )
 			{
-				const ICoord2D& here = msg->getArgument( 0 )->pixel;
+				// the line only appears once the cursor has travelled far enough that this is a drag and
+				// not a click that wobbled
 				if( TheInGameUI->isFormationDragging() )
 				{
 					// once it is a drag, every position message is a point on the curve
@@ -4496,7 +4780,11 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 
 			// a line drawn with the right button.  A drag is never a click, so the right click behind
 			// this release gives no order of its own
-			if( m_formationDragArmed && m_formationDragRight )
+			if( m_moveGestureArmed && m_moveGestureRight )
+				handleMoveGestureRelease( m_mouseRightDragLift );
+			else if( m_formationFacingDragArmed && m_formationFacingDragRight )
+				finishFormationFacingDrag( m_mouseRightDragLift );
+			else if( m_formationDragArmed && m_formationDragRight )
 				finishFormationDrag( m_mouseRightDragLift );
 
 			// a structure waiting to be placed is dropped by the same release, over in
@@ -4510,6 +4798,14 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		}
 
 		//-----------------------------------------------------------------------------
+		case GameMessage::MSG_FRAME_TICK:
+		{
+			if( m_moveGestureArmed && TheMouse )
+				updateMoveGesture( TheMouse->getMouseStatus()->pos );
+			break;
+		}
+
+		//-----------------------------------------------------------------------------
 		case GameMessage::MSG_MOUSE_RIGHT_DOUBLE_CLICK:
 		{
 			if( TheGlobalData->m_doubleClickAttackMove && TheGlobalData->rightButtonOrders() )
@@ -4518,6 +4814,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 				GameMessage *newMsg = TheMessageStream->appendMessage( GameMessage::MSG_DO_GUARD_POSITION );
 				Coord3D pos;
 				TheTacticalView->screenToTerrain( &msg->getArgument( 0 )->pixel, &pos );
+				TheInGameUI->snapOrderToGrid( &pos );
 				newMsg->appendLocationArgument(pos);
 				newMsg->appendIntegerArgument(GUARDMODE_NORMAL);
 				
@@ -4570,6 +4867,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 				// translate from screen coordinates to terrain coords
 				Coord3D pos;
 				TheTacticalView->screenToTerrain( &msg->getArgument( 0 )->pixel, &pos );
+				TheInGameUI->snapOrderToGrid( &pos );
 
 				const CommandButton *command = TheInGameUI->getGUICommand();
 				Bool controllable = TheInGameUI->areSelectedObjectsControllable()
@@ -4601,6 +4899,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 				GameMessage *newMsg = TheMessageStream->appendMessage( GameMessage::MSG_DO_GUARD_POSITION );
 				Coord3D pos;
 				TheTacticalView->screenToTerrain( &msg->getArgument( 0 )->pixel, &pos );
+				TheInGameUI->snapOrderToGrid( &pos );
 				newMsg->appendLocationArgument(pos);
 				newMsg->appendIntegerArgument(GUARDMODE_NORMAL);
 

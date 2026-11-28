@@ -149,6 +149,10 @@ pub struct HotkeysIni {
     pub buttons: BTreeMap<String, String>,
     /// Text after `HOTKEYS_LAUNCHER_PART` (may start with newline).
     pub launcher_part: String,
+    /// CommandMap blocks from `launcher_part` (`Hotkeys_launcherKeys`).
+    pub launcher_commands: BTreeMap<String, HotkeyBinding>,
+    /// CommandButtonHotKey blocks from `launcher_part`.
+    pub launcher_buttons: BTreeMap<String, String>,
 }
 
 impl Default for HotkeysIni {
@@ -186,6 +190,8 @@ impl HotkeysIni {
             commands: BTreeMap::new(),
             buttons: BTreeMap::new(),
             launcher_part: String::new(),
+            launcher_commands: BTreeMap::new(),
+            launcher_buttons: BTreeMap::new(),
         }
     }
 
@@ -222,22 +228,30 @@ impl HotkeysIni {
                     );
                 }
                 "CommandMap" if !block.name.starts_with("END_") => {
-                    let usable_in = block.field("UseableIn", "");
-                    let modifiers = block.field("Modifiers", "NONE");
-                    let none = lowered(&usable_in) == "none";
-                    let named = is_key_name(&key);
-                    let mods_only =
-                        lowered(&key) == "key_none" && !none && modifiers != "NONE";
-                    let binding = if none || (!named && !mods_only) {
-                        HotkeyBinding::none()
-                    } else if named {
-                        HotkeyBinding::new(key, modifiers)
-                    } else {
-                        HotkeyBinding::new(String::new(), modifiers)
-                    };
-                    out.commands.insert(block.name.clone(), binding);
+                    out.commands
+                        .insert(block.name.clone(), command_map_binding(&block, &key));
                 }
                 _ => {}
+            }
+        }
+
+        // Same as Hotkeys_launcherKeys: the file's trailer is the launcher's moves, not the player's.
+        for block in ini_blocks(&out.launcher_part) {
+            let key = block.field("Key", "");
+            if block.block_type == "CommandButtonHotKey" {
+                let letter =
+                    key.len() == 1 && key.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
+                out.launcher_buttons.insert(
+                    block.name.clone(),
+                    if letter {
+                        key.to_uppercase()
+                    } else {
+                        String::new()
+                    },
+                );
+            } else if block.block_type == "CommandMap" && !block.name.starts_with("END_") {
+                out.launcher_commands
+                    .insert(block.name.clone(), command_map_binding(&block, &key));
             }
         }
 
@@ -257,7 +271,7 @@ impl HotkeysIni {
 
     pub fn format(&self, rows: &[FormatRow]) -> String {
         let mut out = String::from(
-            "; Zero Hour Reforged hotkeys, written by ModManager. Only what differs from the\r\n\
+            "; Zero Hour Reforged hotkeys, written by Game Launcher. Only what differs from the\r\n\
              ; game is here. The game reads it at start; it is not part of the multiplayer checksum.\r\n\
              \r\n",
         );
@@ -578,6 +592,21 @@ impl IniBlock {
     }
 }
 
+fn command_map_binding(block: &IniBlock, key: &str) -> HotkeyBinding {
+    let usable_in = block.field("UseableIn", "");
+    let modifiers = block.field("Modifiers", "NONE");
+    let none = lowered(&usable_in) == "none";
+    let named = is_key_name(key);
+    let mods_only = lowered(key) == "key_none" && !none && modifiers != "NONE";
+    if none || (!named && !mods_only) {
+        HotkeyBinding::none()
+    } else if named {
+        HotkeyBinding::new(key, modifiers)
+    } else {
+        HotkeyBinding::new(String::new(), modifiers)
+    }
+}
+
 fn ini_blocks(text: &str) -> Vec<IniBlock> {
     let mut blocks = Vec::new();
     let mut open = false;
@@ -652,8 +681,8 @@ fn lowered(s: &str) -> String {
     s.to_ascii_lowercase()
 }
 
-pub fn hotkeys_ini_path() -> PathBuf {
-    crate::options_ini::user_data_dir().join("Hotkeys.ini")
+pub fn hotkeys_ini_path_for(file_name: &str) -> PathBuf {
+    crate::options_ini::user_data_dir().join(file_name)
 }
 
 #[cfg(test)]
@@ -736,6 +765,13 @@ mod tests {
         );
         let parsed = HotkeysIni::parse(&text, &rows);
         assert!(parsed.launcher_part.contains("VIEW_COMMAND_CENTER"));
+        assert_eq!(
+            parsed
+                .launcher_commands
+                .get("VIEW_COMMAND_CENTER")
+                .map(|b| b.key.as_str()),
+            Some("KEY_H")
+        );
         let formatted = parsed.format(&rows);
         // Player override strips the same name from launcher part.
         let after = formatted.split(HOTKEYS_LAUNCHER_PART).nth(1).unwrap_or("");

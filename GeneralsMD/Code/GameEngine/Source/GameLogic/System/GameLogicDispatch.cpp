@@ -1447,8 +1447,9 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 
 		//---------------------------------------------------------------------------------------------
 		//
-		// Hold position (fork). MSG_DO_GUARD_POSITION guards ONE point with the whole group, which
-		// makes everyone walk to it; hold position means each unit guards where it already stands,
+		// Hold position (fork). MSG_DO_GUARD_POSITION on a mixed group still uses one point; Create
+		// Formation player guards keep shape (click + offset per member or primary-anchored partial).
+		// Hold position means each unit guards where it already stands,
 		// so the position is resolved here, per member.
 		//
 		case GameMessage::MSG_DO_HOLD_POSITION:
@@ -1526,6 +1527,65 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 				else
 					obj->getAIUpdateInterface()->aiGetHealed( mender, CMD_FROM_PLAYER );
 			}
+		break;
+		}
+		
+		//---------------------------------------------------------------------------------------------
+		//
+		// Move to a point with a chosen arrive-facing.  Shared Create Formation membership always
+		// receives the drag angle (offsets + pending arrive-facing); unformed selections pending-face only.
+		//
+		case GameMessage::MSG_DO_FORMATION_MOVE_FACING:
+		{
+			Coord3D dest = msg->getArgument( 0 )->location;
+			Real angle = msg->getArgument( 1 )->real;
+
+			if (currentlySelectedGroup == NULL)
+				break;
+
+			currentlySelectedGroup->releaseWeaponLockForGroup( LOCKED_TEMPORARILY );
+
+			std::vector<FormationID> formationIds;
+			const VecObjectID& ids = currentlySelectedGroup->getAllIDs();
+			formationIds.reserve( ids.size() );
+			for (VecObjectID::const_iterator it = ids.begin(); it != ids.end(); ++it)
+			{
+				Object *obj = TheGameLogic->findObjectByID( *it );
+				if (!obj || obj->getControllingPlayer() != thisPlayer)
+					continue;
+				if (obj->isKindOf( KINDOF_IMMOBILE ))
+					continue;
+				if (obj->getAIUpdateInterface() == NULL)
+					continue;
+				if (obj->isDisabledByType( DISABLED_HELD ))
+					continue;
+				formationIds.push_back( obj->getFormationID() );
+			}
+
+			const FormationID sharedFormation = AI_sharedFormationID(
+				formationIds.empty() ? NULL : &formationIds.front(), (Int)formationIds.size() );
+
+			if (sharedFormation != NO_FORMATION_ID)
+				AI_applyFormationFacingToID( sharedFormation, thisPlayer, angle );
+			else
+			{
+				for (VecObjectID::const_iterator it = ids.begin(); it != ids.end(); ++it)
+				{
+					Object *obj = TheGameLogic->findObjectByID( *it );
+					if (!obj || obj->getControllingPlayer() != thisPlayer)
+						continue;
+					if (obj->isKindOf( KINDOF_IMMOBILE ))
+						continue;
+					AIUpdateInterface *ai = obj->getAIUpdateInterface();
+					if (ai == NULL)
+						continue;
+					if (obj->isDisabledByType( DISABLED_HELD ))
+						continue;
+					ai->setPendingFormationFacing( angle );
+				}
+			}
+
+			currentlySelectedGroup->groupMoveToPosition( &dest, false, CMD_FROM_PLAYER );
 			break;
 		}
 
@@ -1662,6 +1722,17 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 			if (currentlySelectedGroup)
 			{
 				currentlySelectedGroup->groupCreateFormation(CMD_FROM_PLAYER);
+			}
+
+			break;
+		}
+
+		//---------------------------------------------------------------------------------------------
+		case GameMessage::MSG_CYCLE_AIRBORNE_FORMATION:
+		{
+			if (currentlySelectedGroup)
+			{
+				currentlySelectedGroup->groupCycleAirborneFormation( CMD_FROM_PLAYER );
 			}
 
 			break;

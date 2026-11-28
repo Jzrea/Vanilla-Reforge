@@ -8114,7 +8114,7 @@ GUI:GSKickedGameFull
 END
 
 Network:PacketRouterTimeout
-"Temps du routeur de paquet écoulé"
+"Routeur paquet"
 END
 
 GUI:EstablishingConnectionPaths
@@ -9978,7 +9978,7 @@ TOOLTIP:Shadows
 END
 
 GUI:LowResSlider
-"RESOLUTION TEXTURE"
+"RES. TEXTURE"
 END
 
 GUI:HighResSlower
@@ -10034,7 +10034,7 @@ GUI:CloudShadows
 END
 
 GUI:NoDynamicLOD
-"Désactivation LOD dynamique"
+"Sans LOD dyn."
 END
 
 GUI:UnlockMaxFPS
@@ -10846,7 +10846,7 @@ GUI:InternetDisconnectionMenuHeader
 END
 
 GUI:InternetDisconnectionMenuHeaderCaps
-"MENU DE DECONNEXION INTERNET"
+"DECONNEXION"
 END
 
 GUI:InternetDisconnectionMenuBody1
@@ -10986,7 +10986,7 @@ GUI:GroupRoom13
 END
 
 GUI:ControlOptions
-"OPTIONS COMMANDES"
+"OPTIONS CMD."
 END
 
 GUI:ClassicMouse
@@ -16198,7 +16198,7 @@ TOOLTIP:FrameRateLimit
 END
 
 GUI:ShowFPS
-"Show FPS Counter"
+"Compteur FPS"
 END
 
 TOOLTIP:ShowFPS
@@ -17341,6 +17341,26 @@ GUI:HotkeysOnFixedKey
 "Aussi une touche de la barre de commandes : elle déclenche le bouton qui la porte."
 END
 
+GUI:HotkeysConflictTitle
+"Key conflict"
+END
+
+GUI:HotkeysConflictBody
+"%s is already assigned to %s."
+END
+
+GUI:HotkeysConflictBodyFixed
+"%s is a command-bar key (%s). The bar button may still use the same letter."
+END
+
+GUI:HotkeysKeepOld
+"Keep Old"
+END
+
+GUI:HotkeysUseNew
+"Use New"
+END
+
 GUI:HotkeysCategorySELECTION
 "Sélection"
 END
@@ -17563,6 +17583,10 @@ END
 
 GUI:HotkeysCommandTOGGLE_GUARD
 "Protéger (prochain clic)"
+END
+
+GUI:HotkeysCommandTOGGLE_UNIT_ORDER_GRID
+"Grille pour les ordres d'unité"
 END
 
 GUI:HotkeysCommandTOGGLE_MOVE
@@ -22092,9 +22116,6 @@ TOOLTIP:OnlineKeepSignedIn
 "Votre mot de passe n'est jamais enregistré"
 END
 
-TOOLTIP:OnlineNeedsLauncher
-"Lancez le jeu en ligne depuis le lanceur"
-END
 
 TOOLTIP:OnlinePlayerInfo
 "\n %d victoires/%d défaites"

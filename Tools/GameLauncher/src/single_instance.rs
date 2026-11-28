@@ -7,8 +7,8 @@
 //! attempted.
 
 /// Matches `tauri.conf.json` `identifier` (dots/dashes normalized like the plugin).
-const MUTEX_NAME: &str = "Local\\com.cncgeneralszhreforged.modmanager.SingleInstance";
-const WINDOW_TITLE: &str = "Game Launcher";
+const MUTEX_NAME: &str = "Local\\com.cncgeneralszhreforged.gamelauncher.SingleInstance";
+const WINDOW_TITLE: &str = "Generals 64bit";
 
 /// Holds the OS lock for the lifetime of the primary process.
 pub struct Guard {
@@ -39,6 +39,15 @@ pub fn focus_existing() {
     windows::focus_window_by_title(WINDOW_TITLE);
 }
 
+/// Show a hidden/minimized launcher window and focus it (best-effort).
+///
+/// Used after the game exits: egui may not pump while `Visible(false)`, so the
+/// wait thread calls this via Win32 instead of relying on `ViewportCommand`.
+pub fn show_and_focus() {
+    #[cfg(windows)]
+    windows::show_and_focus_window_by_title(WINDOW_TITLE);
+}
+
 #[cfg(windows)]
 mod windows {
     use std::os::windows::ffi::OsStrExt;
@@ -48,7 +57,8 @@ mod windows {
     };
     use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        FindWindowW, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        SW_SHOW,
     };
 
     pub struct MutexHandle(HANDLE);
@@ -93,6 +103,21 @@ mod windows {
                 return;
             }
             if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hwnd);
+        }
+    }
+
+    pub fn show_and_focus_window_by_title(title: &str) {
+        let wide = wide_null(title);
+        unsafe {
+            let hwnd: HWND = FindWindowW(std::ptr::null(), wide.as_ptr());
+            if hwnd.is_null() {
+                return;
+            }
+            if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_SHOW);
                 ShowWindow(hwnd, SW_RESTORE);
             }
             SetForegroundWindow(hwnd);

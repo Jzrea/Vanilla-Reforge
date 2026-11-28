@@ -548,6 +548,20 @@ public:
 	void clearCrowdLane( void )
 		{ m_crowdLaneIdx = 0; m_crowdLaneOf = 0; m_crowdLaneSpace = 0.0f; m_hasPendingCrowdLat = FALSE; }
 
+	/** Formation arrive-facing: applied once the unit reaches its formation slot move goal. */
+	void setPendingFormationFacing( Real facing )
+		{ m_pendingFormationFacing = facing; m_hasPendingFormationFacing = TRUE; }
+	void clearPendingFormationFacing( void ) { m_hasPendingFormationFacing = FALSE; }
+	Bool hasPendingFormationFacing( void ) const { return m_hasPendingFormationFacing; }
+	Real getPendingFormationFacing( void ) const { return m_pendingFormationFacing; }
+
+	/** Continuous formation escort while a leader attacks, moves, or guards (Create Formation). */
+	void startFormationEscort( ObjectID leaderID,
+			FormationEscortKind kind = FORMATION_ESCORT_ATTACK,
+			GuardMode guardMode = GUARDMODE_NORMAL );
+	void clearFormationEscort( void );
+	Bool isFormationEscorting( void ) const { return m_formationEscortLeaderID != INVALID_ID; }
+
 	Real getCrowdLat( void ) const { return m_crowdLat; }
 	const CrowdCorridor *getCrowdCorridor( void ) const { return m_corridor; }
 	/** Which sample of its own band the unit was beside last frame.  Priority between two units is
@@ -845,6 +859,7 @@ private:
 	/** Is this unit getting anywhere?  One test, once a frame, for every unit that is trying to
 			drive somewhere, and the only place m_noProgress is written. */
 	void updateProgress( void );
+	void updateFormationEscort( void );
 
 	/** And what to do when the answer has been no for long enough.  A ladder with a rung every
 			second and a half, ending in one that always does something, so no unit can want to move
@@ -920,6 +935,12 @@ private:
 	UnsignedInt	m_laneHoldFrame;						///< A lane taken to get round somebody is kept until this frame.
 	Real				m_pendingLane;							///< Lane the ordering group picked for us, waiting for the path to arrive.
 	Bool				m_hasPendingLane;						///< False when nobody handed us one and we have to measure our own.
+	Real				m_pendingFormationFacing;		///< Heading to take up when a formation move ends.
+	Bool				m_hasPendingFormationFacing;///< Cleared when the arrive-facing step completes.
+	ObjectID			m_formationEscortLeaderID;	///< Leader for continuous formation escort.
+	UnsignedInt		m_formationEscortNextUpdate;///< Next frame to retarget escort slot goal.
+	FormationEscortKind	m_formationEscortKind;		///< Attack, move, or guard escort behavior.
+	GuardMode			m_formationEscortGuardMode;	///< Guard mode for FORMATION_ESCORT_GUARD mates.
 	CrowdCorridor* m_corridor;						///< thecurrent route with the width of the ground beside it. Owned; dies with the path.
 	Real				m_crowdLat;									///< howfar left of the route we ride, in world units.
 	Real				m_pendingCrowdLat;					///< thesame, as the ordering group wanted it, waiting for the path.

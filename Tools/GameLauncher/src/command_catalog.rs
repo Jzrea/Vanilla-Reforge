@@ -1,9 +1,68 @@
 //! Command catalog for the Hotkeys tab (`Hotkeys_commandRows` in HotKey.cpp).
 
 use crate::big_archive;
-use crate::hotkeys_ini::{is_key_name, FormatRow, HotkeyBinding};
+use crate::command_bar::HotkeyScheme;
+use crate::hotkeys_ini::{can_clash, is_key_name, FormatRow, HotkeyBinding};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Options.ini TextLanguage index → Data\<lang>\CommandMap.ini (same order as TEXT_LANGUAGE_ITEMS).
+const TEXT_LANGUAGES: &[&str] = &[
+    "English", "German", "French", "Russian", "Turkish", "Ukrainian",
+];
+
+/// Red Alert scheme keys (`HotkeyScheme.cpp` RED_ALERT_KEYS): command, KEY_, modifiers.
+const RED_ALERT_KEYS: &[(&str, &str, &str)] = &[
+    ("TOGGLE_COMMAND_TAB_BUILDINGS", "KEY_Q", "NONE"),
+    ("TOGGLE_COMMAND_TAB_GROUND", "KEY_W", "NONE"),
+    ("TOGGLE_COMMAND_TAB_AIRCRAFT", "KEY_E", "NONE"),
+    ("TOGGLE_COMMAND_TAB_DEFENSE", "KEY_R", "NONE"),
+    ("REPAIR_MODE", "KEY_K", "NONE"),
+    ("SELL_MODE", "KEY_L", "NONE"),
+    ("DEPLOY", "KEY_D", "NONE"),
+    ("SELECT_MATCHING_UNITS", "KEY_T", "NONE"),
+    ("SELECT_ALL", "KEY_P", "NONE"),
+    ("SELECT_NEXT_UNIT", "KEY_N", "NONE"),
+    ("SELECT_PREV_UNIT", "KEY_M", "NONE"),
+    ("BEGIN_WAYPOINTS_KEY", "KEY_Z", "NONE"),
+    ("ALL_CHEER", "KEY_F5", "NONE"),
+    ("SIGNAL_ATTACK", "KEY_F6", "NONE"),
+    ("SIGNAL_DEFEND", "KEY_F7", "NONE"),
+    ("SIGNAL_ATTENTION", "KEY_F8", "NONE"),
+    ("PLACE_BEACON", "KEY_B", "NONE"),
+    ("VIEW_VIEW5", "", "NONE"),
+    ("VIEW_VIEW6", "", "NONE"),
+    ("VIEW_VIEW7", "", "NONE"),
+    ("VIEW_VIEW8", "", "NONE"),
+    ("SAVE_VIEW5", "", "NONE"),
+    ("SAVE_VIEW6", "", "NONE"),
+    ("SAVE_VIEW7", "", "NONE"),
+    ("SAVE_VIEW8", "", "NONE"),
+    ("SELECT_ALL_AIRCRAFT", "", "NONE"),
+    ("COMMAND_SLOT01", "KEY_Q", "ALT"),
+    ("COMMAND_SLOT02", "KEY_W", "ALT"),
+    ("COMMAND_SLOT03", "KEY_E", "ALT"),
+    ("COMMAND_SLOT04", "KEY_R", "ALT"),
+    ("COMMAND_SLOT05", "KEY_T", "ALT"),
+    ("COMMAND_SLOT06", "KEY_Y", "ALT"),
+    ("COMMAND_SLOT07", "KEY_U", "ALT"),
+    ("COMMAND_SLOT08", "KEY_I", "ALT"),
+    ("COMMAND_SLOT09", "KEY_O", "ALT"),
+    ("COMMAND_SLOT10", "KEY_P", "ALT"),
+    ("COMMAND_SLOT11", "KEY_A", "ALT"),
+    ("COMMAND_SLOT12", "KEY_S", "ALT"),
+    ("COMMAND_SLOT13", "KEY_D", "ALT"),
+    ("COMMAND_SLOT14", "KEY_F", "ALT"),
+    ("SHORTCUT_SLOT01", "KEY_F1", "SHIFT"),
+    ("SHORTCUT_SLOT02", "KEY_F2", "SHIFT"),
+    ("SHORTCUT_SLOT03", "KEY_F3", "SHIFT"),
+    ("SHORTCUT_SLOT04", "KEY_F4", "SHIFT"),
+    ("SHORTCUT_SLOT05", "KEY_F5", "SHIFT"),
+    ("SHORTCUT_SLOT06", "KEY_F6", "SHIFT"),
+    ("SHORTCUT_SLOT07", "KEY_F7", "SHIFT"),
+    ("SHORTCUT_SLOT08", "KEY_F8", "SHIFT"),
+    ("TOGGLE_PURCHASE_SCIENCE", "KEY_G", "CTRL"),
+];
 
 #[derive(Clone, Debug)]
 pub struct CommandRow {
@@ -43,8 +102,13 @@ pub struct CommandCatalog {
 }
 
 impl CommandCatalog {
-    pub fn load(game_exe: &Path) -> Self {
-        let map_text = load_command_map_text(game_exe);
+    /// `text_language` is Options.ini TextLanguage (0 = English), matching the game's CommandMap.
+    pub fn load_with(game_exe: &Path, text_language: i32) -> Self {
+        let preferred = TEXT_LANGUAGES
+            .get(text_language as usize)
+            .copied()
+            .unwrap_or("English");
+        let map_text = load_command_map_text(game_exe, preferred);
         let loaded = map_text.is_some();
         let rows = command_rows(map_text.as_deref().unwrap_or(""));
         let note = if loaded {
@@ -71,12 +135,26 @@ impl CommandCatalog {
             .enumerate()
             .filter(|(_, r)| !r.bar_only)
     }
+
+    /// Apply HudLayout's keyboard scheme to row defaults (`HotkeyScheme_applyToRows`).
+    pub fn apply_scheme(&mut self, scheme: HotkeyScheme) {
+        apply_scheme_to_rows(&mut self.rows, scheme);
+    }
 }
 
-fn load_command_map_text(game_exe: &Path) -> Option<String> {
+fn load_command_map_text(game_exe: &Path, preferred: &str) -> Option<String> {
     let root = game_exe.parent()?;
-    let langs = ["English", "German", "French", "Spanish", "Italian", "Korean", "Chinese", "Japanese", "Polish", "Russian", "Ukrainian", "Turkish"];
-    for lang in langs {
+    let mut langs: Vec<&str> = Vec::with_capacity(TEXT_LANGUAGES.len() + 1);
+    langs.push(preferred);
+    if preferred != "English" {
+        langs.push("English");
+    }
+    for lang in TEXT_LANGUAGES {
+        if *lang != preferred && *lang != "English" {
+            langs.push(lang);
+        }
+    }
+    for lang in &langs {
         let loose = root.join("Data").join(lang).join("CommandMap.ini");
         if let Ok(text) = fs::read_to_string(&loose) {
             return Some(text);
@@ -101,7 +179,7 @@ fn load_command_map_text(game_exe: &Path) -> Option<String> {
             .to_ascii_lowercase();
         (!name.starts_with("patch"), name)
     });
-    for lang in langs {
+    for lang in &langs {
         let member = format!("Data\\{lang}\\CommandMap.ini");
         for big in &bigs {
             if let Some(bytes) = big_archive::read_member(big, &member) {
@@ -110,6 +188,62 @@ fn load_command_map_text(game_exe: &Path) -> Option<String> {
         }
     }
     None
+}
+
+fn apply_scheme_to_rows(rows: &mut Vec<CommandRow>, scheme: HotkeyScheme) {
+    if scheme != HotkeyScheme::RedAlert {
+        return;
+    }
+    for row in rows.iter_mut() {
+        row.launcher_default = false;
+    }
+    let mut in_table = vec![false; rows.len()];
+    for &(command, key, modifiers) in RED_ALERT_KEYS {
+        let at = match rows.iter().position(|r| r.id == command) {
+            Some(at) => at,
+            None => {
+                let begin = command.starts_with("BEGIN_");
+                let mut row = command_row(
+                    command,
+                    if begin || command == "DEPLOY" {
+                        "CONTROL"
+                    } else {
+                        "INTERFACE"
+                    },
+                    "",
+                    "NONE",
+                );
+                if begin {
+                    row.pair = format!("END_{}", &command[6..]);
+                }
+                rows.push(row);
+                in_table.push(false);
+                rows.len() - 1
+            }
+        };
+        rows[at].binding = if key.is_empty() {
+            HotkeyBinding::none()
+        } else {
+            HotkeyBinding::new(key, modifiers)
+        };
+        in_table[at] = true;
+    }
+    for each in 0..rows.len() {
+        if in_table[each] || rows[each].binding.key.is_empty() {
+            continue;
+        }
+        let binding = rows[each].binding.clone();
+        let id = rows[each].id.clone();
+        for &(command, key, modifiers) in RED_ALERT_KEYS {
+            if key.is_empty() {
+                continue;
+            }
+            if binding == HotkeyBinding::new(key, modifiers) && can_clash(&id, command) {
+                rows[each].binding = HotkeyBinding::none();
+                break;
+            }
+        }
+    }
 }
 
 fn command_rows(command_map_text: &str) -> Vec<CommandRow> {
@@ -186,6 +320,8 @@ fn command_rows(command_map_text: &str) -> Vec<CommandRow> {
     for id in ORDERS {
         unbound.push(command_row(id, "CONTROL", "", "NONE"));
     }
+    unbound.push(command_row("TOGGLE_UNIT_ORDER_GRID", "CONTROL", "", "NONE"));
+    unbound.push(command_row("CYCLE_AIRBORNE_FORMATION", "CONTROL", "", "NONE"));
     for slot in 1..=8 {
         unbound.push(command_row(
             &format!("SHORTCUT_SLOT{slot:02}"),
@@ -227,12 +363,14 @@ fn command_rows(command_map_text: &str) -> Vec<CommandRow> {
     const DEFAULTS: &[(&str, &str, &str)] = &[
         ("SELECT_NEXT_IDLE_WORKER", "KEY_I", "NONE"),
         ("SIGNAL_ATTACK", "KEY_Z", "ALT"),
+        ("TOGGLE_UNIT_ORDER_GRID", "KEY_Z", "SHIFT"),
         ("SIGNAL_DEFEND", "KEY_X", "ALT"),
         ("SIGNAL_ATTENTION", "KEY_C", "ALT"),
         ("TOGGLE_COMMAND_TAB_BUILDINGS", "KEY_Q", "CTRL"),
         ("TOGGLE_COMMAND_TAB_GROUND", "KEY_W", "CTRL"),
         ("TOGGLE_COMMAND_TAB_AIRCRAFT", "KEY_E", "CTRL"),
         ("TOGGLE_COMMAND_TAB_DEFENSE", "KEY_R", "CTRL"),
+        ("CYCLE_AIRBORNE_FORMATION", "KEY_F", "SHIFT_CTRL"),
     ];
     for row in &mut unbound {
         for (id, key, mods) in DEFAULTS {
@@ -354,6 +492,8 @@ fn known_command_name(id: &str) -> Option<&'static str> {
         "TOGGLE_FORCEATTACK" => "Force attack",
         "TOGGLE_GUARD" => "Guard (order)",
         "TOGGLE_MOVE" => "Move",
+        "TOGGLE_UNIT_ORDER_GRID" => "Unit order grid",
+        "CYCLE_AIRBORNE_FORMATION" => "Cycle airborne formation",
         "HOLD_POSITION" => "Hold position",
         "BEGIN_WAYPOINTS" => "Waypoints (hold)",
         "BEGIN_PREFER_SELECTION" => "Add to selection (hold)",
@@ -536,6 +676,34 @@ mod tests {
             .unwrap();
         assert!(idle.launcher_default);
         assert_eq!(idle.binding.key, "KEY_I");
+    }
+
+    #[test]
+    fn red_alert_scheme_moves_tabs_to_bare_letters() {
+        let mut rows = command_rows("");
+        apply_scheme_to_rows(&mut rows, HotkeyScheme::RedAlert);
+        let buildings = rows
+            .iter()
+            .find(|r| r.id == "TOGGLE_COMMAND_TAB_BUILDINGS")
+            .unwrap();
+        assert_eq!(buildings.binding.key, "KEY_Q");
+        assert_eq!(buildings.binding.modifiers, "NONE");
+        assert!(!buildings.launcher_default);
+        let select_all = rows.iter().find(|r| r.id == "SELECT_ALL").unwrap();
+        assert_eq!(select_all.binding.key, "KEY_P");
+    }
+
+    #[test]
+    fn cycle_airborne_formation_default_chord() {
+        let rows = command_rows("");
+        let cycle = rows
+            .iter()
+            .find(|r| r.id == "CYCLE_AIRBORNE_FORMATION")
+            .expect("cycle airborne formation row");
+        assert!(cycle.launcher_default);
+        assert_eq!(cycle.binding.key, "KEY_F");
+        assert_eq!(cycle.binding.modifiers, "SHIFT_CTRL");
+        assert_eq!(command_display_name(cycle), "Cycle airborne formation");
     }
 
     #[test]

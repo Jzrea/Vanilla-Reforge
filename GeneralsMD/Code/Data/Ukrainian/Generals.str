@@ -114,7 +114,7 @@ GUI:DisplayOptions
 END
 
 GUI:KeyboardOptions
-"Налаштування клавіатури"
+"КЛАВІАТУРА"
 END
 
 GUI:MainMenu
@@ -1646,7 +1646,7 @@ GUI:TryAgain
 END
 
 GUI:NetworkOptions
-"НАЛАШТУВАННЯ МЕРЕЖІ"
+"НАЛ. МЕРЕЖІ"
 END
 
 GUI:GammaAdjustment
@@ -8142,7 +8142,7 @@ GUI:GSKickedGameFull
 END
 
 Network:PacketRouterTimeout
-"Тайм-аут маршрутизатора пакетів"
+"Таймаут пакетів"
 END
 
 GUI:EstablishingConnectionPaths
@@ -10042,7 +10042,7 @@ TOOLTIP:ShowProps
 END
 
 GUI:LowResSlider
-"РОЗДІЛЬНІСТЬ ТЕКСТУР"
+"ТЕКСТУРИ"
 END
 
 GUI:HighResSlower
@@ -10150,7 +10150,7 @@ TOOLTIP:ExtraAnimations
 END
 
 GUI:NoDynamicLOD
-"Вимкнути динамічну деталізацію"
+"Без дин. LOD"
 END
 
 TOOLTIP:NoDynamicLOD
@@ -10974,7 +10974,7 @@ GUI:InternetDisconnectionMenuHeader
 END
 
 GUI:InternetDisconnectionMenuHeaderCaps
-"МЕНЮ ВІДКЛЮЧЕННЯ"
+"ВІДКЛЮЧЕННЯ"
 END
 
 GUI:InternetDisconnectionMenuBody1
@@ -11118,7 +11118,7 @@ GUI:GroupRoom13
 END
 
 GUI:ControlOptions
-"НАЛАШТУВАННЯ КЕРУВАННЯ"
+"КЕРУВАННЯ"
 END
 
 GUI:ClassicMouse
@@ -16194,7 +16194,7 @@ TOOLTIP:FrameRateLimit
 END
 
 GUI:ShowFPS
-"Show FPS Counter"
+"Лічильник FPS"
 END
 
 TOOLTIP:ShowFPS
@@ -17261,6 +17261,26 @@ GUI:HotkeysOnFixedKey
 "Це також клавіша панелі команд: спрацьовує разом із кнопкою, яка її має."
 END
 
+GUI:HotkeysConflictTitle
+"Key conflict"
+END
+
+GUI:HotkeysConflictBody
+"%s is already assigned to %s."
+END
+
+GUI:HotkeysConflictBodyFixed
+"%s is a command-bar key (%s). The bar button may still use the same letter."
+END
+
+GUI:HotkeysKeepOld
+"Keep Old"
+END
+
+GUI:HotkeysUseNew
+"Use New"
+END
+
 GUI:HotkeysCategorySELECTION
 "Виділення"
 END
@@ -17483,6 +17503,10 @@ END
 
 GUI:HotkeysCommandTOGGLE_GUARD
 "Охорона (наступний клік)"
+END
+
+GUI:HotkeysCommandTOGGLE_UNIT_ORDER_GRID
+"Сітка наказів юнітам"
 END
 
 GUI:HotkeysCommandTOGGLE_MOVE
@@ -22078,10 +22102,6 @@ END
 
 TOOLTIP:OnlineKeepSignedIn
 "Ваш пароль ніколи не зберігається"
-END
-
-TOOLTIP:OnlineNeedsLauncher
-"Запускайте онлайн-гру з лаунчера"
 END
 
 TOOLTIP:UpgradeChangesHint

@@ -54,6 +54,7 @@
 #include "Common/NameKeyGenerator.h"
 #include "Common/Radar.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/GUICallbacks.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/WindowXlat.h"
 #include "GameClient/LookAtXlat.h"
@@ -417,6 +418,13 @@ GameMessageDisposition WindowTranslator::translateGameMessage(const GameMessage 
 			// get key and state from args
 			UnsignedByte key		= msg->getArgument( 0 )->integer;
 			UnsignedByte state	= msg->getArgument( 1 )->integer;
+			const Int fullState	= msg->getArgument( 1 )->integer;
+
+			if( OptionsHotkeysIsCapturing() && OptionsHotkeysKey( key, fullState ) )
+			{
+				returnCode = WIN_INPUT_USED;
+				break;
+			}
 
 			// process event through window system
 			if( TheWindowManager )

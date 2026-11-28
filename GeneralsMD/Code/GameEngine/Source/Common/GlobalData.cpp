@@ -221,6 +221,7 @@ static const INI::RealRange PARTITION_CELL_SIZE_RANGE = { 20.0f, 400.0f };
 	{ "SnapBuildPlacementTo45",		INI::parseBool,				NULL,			offsetof( GlobalData, m_snapBuildPlacementTo45 ) },
 	{ "SnapCameraRotateTo45",			INI::parseBool,				NULL,			offsetof( GlobalData, m_snapCameraRotateTo45 ) },
 	{ "GridBuildPlacement",				INI::parseBool,				NULL,			offsetof( GlobalData, m_gridBuildPlacement ) },
+	{ "GridUnitOrders",						INI::parseBool,				NULL,			offsetof( GlobalData, m_gridUnitOrders ) },
 	{ "NudgeBuildPlacement",			INI::parseBool,				NULL,			offsetof( GlobalData, m_nudgeBuildPlacement ) },
 	{ "MoneyPerMinute",						INI::parseInt,				NULL,			offsetof( GlobalData, m_moneyPerMinute ) },
 	{ "BuildPlacementOpacity",		INI::parseReal,				NULL,			offsetof( GlobalData, m_buildPlacementOpacity ) },
@@ -1277,6 +1278,7 @@ GlobalData::GlobalData()
 
 	m_snapBuildPlacementTo45 = FALSE;
 	m_gridBuildPlacement = FALSE;
+	m_gridUnitOrders = FALSE;
 	m_snapBuildToNeighbour = FALSE;
 	m_nudgeBuildPlacement = FALSE;
 	m_moneyPerMinute = 0;

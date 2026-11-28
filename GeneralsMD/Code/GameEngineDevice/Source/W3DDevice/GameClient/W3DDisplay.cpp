@@ -57,6 +57,10 @@ static void drawFramerateBar(void);
 #include "Common/ThingFactory.h"
 #include "Common/LogicThread.h"
 #include "Common/GameEngine.h"
+#if defined(_WIN32)
+#include "Common/CrashReporting.h"
+#include "Common/FileWriteQueue.h"
+#endif
 #include "GameClient/LookAtXlat.h"
 #include "Common/GlobalData.h"
 #include "Common/Monitors.h"
@@ -1226,6 +1230,9 @@ void W3DDisplay::init( void )
 		// without these the first drawable built takes the process down.
 		DX8Wrapper::Do_Onetime_Device_Independent_Inits();
 		DEBUG_LOG(("W3DDisplay::init - headless: no render device, nothing will be drawn\n"));
+#if defined(_WIN32)
+		CrashReporting_ReinstallFilters();
+#endif
 		m_initialized = true;
 		return;
 	}
@@ -1437,6 +1444,9 @@ void W3DDisplay::init( void )
 	DX8WebBrowser::Initialize();
 #endif
 
+#if defined(_WIN32)
+	CrashReporting_ReinstallFilters();
+#endif
 	// we're now online
 	m_initialized = true;
 	if( TheGlobalData->m_displayDebug )
@@ -3269,6 +3279,14 @@ AGAIN:
 					if( gpuReport && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() )
 						DEBUG_LOG(("DX11 GPU frame %d: %s\n", TheGameLogic->getFrame(), gpuReport));
 
+#if defined(_WIN32)
+					if( TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() )
+					{
+						DEBUG_LOG(("match heartbeat frame %d\n", TheGameLogic->getFrame()));
+						FileWriteQueue::flushAll();
+					}
+#endif
+
 					long presentResult = 0;
 					if( Direct3D11_Take_Present_Failure( presentResult ) )
 						DEBUG_LOG(("DX11 PRESENT refused at frame %d: 0x%08X, logged once\n",
@@ -3302,6 +3320,10 @@ AGAIN:
 						s_wasDeviceLost = lost;
 						DEBUG_LOG(("Direct3D device %s\n",
 							lost ? "LOST - End_Render will try to reset it" : "recovered"));
+#if defined(_WIN32)
+						if( !lost )
+							CrashReporting_ReinstallFilters();
+#endif
 					}
 				}
 			}

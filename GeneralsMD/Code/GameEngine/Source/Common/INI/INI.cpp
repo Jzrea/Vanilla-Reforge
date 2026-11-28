@@ -90,6 +90,7 @@ struct BlockParse
 static const BlockParse theTypeTable[] =
 {
 	{ "AIData",							INI::parseAIDataDefinition },
+	{ "AIModMap",							INI::parseAIModMapDefinition },
 	{ "Animation",					INI::parseAnim2DDefinition },
 	{ "Armor",							INI::parseArmorDefinition },
 	{ "AudioEvent",					INI::parseAudioEventDefinition },

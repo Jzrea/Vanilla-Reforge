@@ -1,17 +1,33 @@
 use crate::catalog::{self, CatalogEntry, CatalogKind, ModificationManifest};
 use crate::config::{mods_library_path, AppConfig, ModSelection, WindowMode};
 use crate::download::{self, InstallRequest};
+use crate::exe_arch;
+use crate::command_bar::{
+    self, bar_clashes, bar_letter_for_slot, button_keys_from_draft, file_button_name, fixed_button_key,
+    CommandBarCatalog, HotkeyScheme,
+};
 use crate::command_catalog::{category_label, CommandCatalog, CATEGORY_ORDER};
 use crate::hotkeys_ini::{
-    can_clash, chord_text, hotkeys_ini_path, is_key_name, modifier_name, HotkeyBinding, HotkeysIni,
+    can_clash, chord_text, hotkeys_ini_path_for, is_key_name, modifier_name, HotkeyBinding,
+    HotkeysIni,
 };
-use crate::options_catalog::*;
+use crate::options_catalog::{
+    BLOOM_ITEMS, CLOUD_STYLE_ITEMS, DETAIL_PRESET_ITEMS, FRAME_RATE_LIMIT_ITEMS,
+    FULLSCREEN_SCALING_ITEMS, GAME_SPEED_ITEMS, HEALTH_BARS_ITEMS, HEALTH_BAR_COLORS_ITEMS,
+    HUD_LAYOUT_ITEMS, HUD_WIDTH_ITEMS, LIGHTING_ITEMS, MSAA_ITEMS, PLAYER_COLORS_ITEMS,
+    SHADOW_QUALITY_ITEMS, SMOKE_ITEMS, SPEAKER_TYPE_ITEMS, SUN_SHAFTS_ITEMS, TEXT_LANGUAGE_ITEMS,
+    TEXTURE_FILTER_ITEMS, WATER_FFT_ITEMS, WATER_REFLECTION_DETAIL_ITEMS, WATER_REFLECTION_ITEMS,
+    WATER_REFRACTION_ITEMS, WATER_STYLE_ITEMS, WINDOW_MODE_ITEMS,
+};
+use crate::graphics_quality;
 use crate::import::{import_mod_auto, import_variant};
 use crate::options_ini::{options_ini_path, OptionsIni};
 use crate::options_tooltips;
+use crate::patch;
 use crate::scanner::{scan_glm_library, ModEntry, VariantEntry};
 use crate::splash;
 use crate::theme::{self, LauncherTheme};
+use crate::tray::{LauncherTray, TrayAction};
 use eframe::egui;
 use egui::{ColorImage, RichText, TextureHandle, TextureOptions};
 use rfd::FileDialog;
@@ -20,11 +36,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 thread_local! {
     /// Locked body content width for Settings (prevents egui min-size cascade past viewport).
@@ -78,6 +95,25 @@ enum DeleteTarget {
     Addon { label: String, path: PathBuf },
 }
 
+#[derive(Clone)]
+enum PendingHotkeyKind {
+    Command(HotkeyBinding),
+    Button(char),
+}
+
+/// Pending hotkey apply blocked by clash with another command, bar button, or fixed bar letter.
+#[derive(Clone)]
+struct HotkeyConflictPending {
+    kind: PendingHotkeyKind,
+    command_id: Option<String>,
+    button_id: Option<String>,
+    chord_label: String,
+    owner_names: Vec<String>,
+    steal_command_ids: Vec<String>,
+    steal_button_ids: Vec<String>,
+    on_fixed_key: bool,
+}
+
 enum CatalogWorkerMsg {
     Loaded {
         entries: Vec<CatalogEntry>,
@@ -89,6 +125,42 @@ enum CatalogWorkerMsg {
         fraction: Option<f32>,
     },
     Finished(Result<PathBuf, String>),
+}
+
+enum PatchWorkerMsg {
+    /// Size/hash scan over the full payload (skip files that already match).
+    Checking {
+        done: usize,
+        total: usize,
+        file: String,
+    },
+    /// Copying only files that need an update.
+    Updating {
+        done: usize,
+        total: usize,
+        file: String,
+    },
+    Finished(Result<(), String>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PatchPhase {
+    Checking,
+    Updating,
+}
+
+struct PendingPatch {
+    rx: Receiver<PatchWorkerMsg>,
+    phase: PatchPhase,
+    done: usize,
+    total: usize,
+    current_file: String,
+}
+
+/// Game process watch + optional tray while the launcher window is hidden.
+struct RunningGame {
+    rx: Receiver<()>,
+    tray: Option<LauncherTray>,
 }
 
 #[derive(Clone, Copy)]
@@ -126,7 +198,6 @@ struct VariantCatalogState {
     status: String,
     phase: CatalogPhase,
     rx: Receiver<CatalogWorkerMsg>,
-    cancel: Arc<AtomicBool>,
 }
 
 /// In-flight catalog install (Mods banner / Patches·Addons row progress).
@@ -200,7 +271,7 @@ fn catalog_rows_from_entries(entries: Vec<CatalogEntry>) -> Vec<CatalogRow> {
     rows
 }
 
-pub struct ModManagerApp {
+pub struct GameLauncherApp {
     config: AppConfig,
     mods: Vec<ModEntry>,
     page: Page,
@@ -223,23 +294,39 @@ pub struct ModManagerApp {
     launcher_theme: LauncherTheme,
     options_saved: OptionsIni,
     options_draft: OptionsIni,
+    /// Keys present in Options.ini before launcher display expansion (lowercased).
+    options_file_keys: HashSet<String>,
     hotkeys_saved: HotkeysIni,
     hotkeys_draft: HotkeysIni,
     hotkey_catalog: CommandCatalog,
+    hotkey_bar_catalog: CommandBarCatalog,
+    hotkey_faction: usize,
+    hotkey_object: usize,
+    hotkey_cameos: HashMap<String, TextureHandle>,
     selected_hotkey_command: Option<String>,
     selected_hotkey_button: Option<String>,
+    selected_hotkey_button_slot: Option<usize>,
     hotkey_capture: HotkeyCapture,
     hotkey_active: HotkeyActive,
     hotkey_hold_candidate: String,
     hotkey_note: String,
+    hotkey_conflict: Option<HotkeyConflictPending>,
     delete_target: Option<DeleteTarget>,
     show_about: bool,
     catalog_dialog: Option<CatalogDialog>,
     variant_catalog: Option<VariantCatalogState>,
     pending_install: Option<PendingInstall>,
+    /// True when every launcher payload file matches the game directory (size + SHA-256).
+    game_patched: bool,
+    /// Background Patch job (Home button); progress + result polled each frame.
+    pending_patch: Option<PendingPatch>,
+    /// Active game process; tray present until exit (or Quit from tray).
+    running_game: Option<RunningGame>,
+    /// PE bitness of `generals.exe` (`"32bit"` / `"64bit"`), refreshed with the game path.
+    game_bit_label: Option<&'static str>,
 }
 
-impl ModManagerApp {
+impl GameLauncherApp {
     pub fn new() -> Self {
         let mut app = Self {
             config: AppConfig::load(),
@@ -261,25 +348,207 @@ impl ModManagerApp {
             launcher_theme: theme::fallback_theme(),
             options_saved: OptionsIni::default(),
             options_draft: OptionsIni::default(),
+            options_file_keys: HashSet::new(),
             hotkeys_saved: HotkeysIni::default(),
             hotkeys_draft: HotkeysIni::default(),
             hotkey_catalog: CommandCatalog::default(),
+            hotkey_bar_catalog: CommandBarCatalog::default(),
+            hotkey_faction: 0,
+            hotkey_object: 0,
+            hotkey_cameos: HashMap::new(),
             selected_hotkey_command: None,
             selected_hotkey_button: None,
+            selected_hotkey_button_slot: None,
             hotkey_capture: HotkeyCapture::None,
             hotkey_active: HotkeyActive::Commands,
             hotkey_hold_candidate: String::new(),
             hotkey_note: String::new(),
+            hotkey_conflict: None,
             delete_target: None,
             show_about: false,
             catalog_dialog: None,
             variant_catalog: None,
             pending_install: None,
+            game_patched: false,
+            pending_patch: None,
+            running_game: None,
+            game_bit_label: None,
         };
+        app.refresh_game_bit_label();
         app.refresh_scan();
         app.reload_hotkey_catalog();
         app.reload_settings_files();
+        app.refresh_patch_status();
         app
+    }
+
+    fn refresh_patch_status(&mut self) {
+        self.game_patched = self
+            .current_game_dir()
+            .map(|dir| patch::is_game_patched(dir))
+            .unwrap_or(false);
+    }
+
+    fn poll_pending_patch(&mut self, ctx: &egui::Context) {
+        if self.pending_patch.is_none() {
+            return;
+        }
+        let mut finished: Option<Result<(), String>> = None;
+        let mut disconnected = false;
+        {
+            let pending = self.pending_patch.as_mut().unwrap();
+            loop {
+                match pending.rx.try_recv() {
+                    Ok(PatchWorkerMsg::Checking { done, total, file }) => {
+                        pending.phase = PatchPhase::Checking;
+                        pending.done = done;
+                        pending.total = total;
+                        pending.current_file = file;
+                        ctx.request_repaint();
+                    }
+                    Ok(PatchWorkerMsg::Updating { done, total, file }) => {
+                        pending.phase = PatchPhase::Updating;
+                        pending.done = done;
+                        pending.total = total;
+                        pending.current_file = file;
+                        ctx.request_repaint();
+                    }
+                    Ok(PatchWorkerMsg::Finished(result)) => {
+                        finished = Some(result);
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => {
+                        ctx.request_repaint();
+                        break;
+                    }
+                    Err(TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if disconnected {
+            self.pending_patch = None;
+            self.status_message = "Patch failed: worker stopped unexpectedly".to_string();
+            self.refresh_patch_status();
+            return;
+        }
+        let Some(result) = finished else {
+            return;
+        };
+        self.pending_patch = None;
+        match result {
+            Ok(()) => {
+                // Trust a successful worker run; do not re-hash the whole tree on the UI thread
+                // (that hung/crashed the launcher at ~99% after a full copy).
+                self.game_patched = true;
+                self.status_message = "Game directory patched".to_string();
+                self.refresh_game_bit_label();
+            }
+            Err(err) => {
+                self.status_message = format!("Patch failed: {err}");
+                self.refresh_patch_status();
+                self.refresh_game_bit_label();
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn patch_game(&mut self) {
+        if self.pending_patch.is_some() {
+            self.status_message = "Patch already in progress…".to_string();
+            return;
+        }
+        let Some(game_dir) = self.current_game_dir() else {
+            self.status_message = "Set a game path first".to_string();
+            return;
+        };
+        self.status_message = format!("Patching {}…", game_dir.display());
+        let (tx, rx) = mpsc::channel();
+        self.pending_patch = Some(PendingPatch {
+            rx,
+            phase: PatchPhase::Checking,
+            done: 0,
+            total: 0,
+            current_file: String::new(),
+        });
+        thread::spawn(move || {
+            let check_tx = tx.clone();
+            let update_tx = tx.clone();
+            let result = patch::patch_game_dir_with_progress_phased(
+                &game_dir,
+                |done, total, rel| {
+                    let _ = check_tx.send(PatchWorkerMsg::Checking {
+                        done,
+                        total,
+                        file: rel.display().to_string(),
+                    });
+                },
+                |done, total, rel| {
+                    let _ = update_tx.send(PatchWorkerMsg::Updating {
+                        done,
+                        total,
+                        file: rel.display().to_string(),
+                    });
+                },
+            )
+            .map_err(|err| err.to_string());
+            let _ = tx.send(PatchWorkerMsg::Finished(result));
+        });
+    }
+
+    fn show_patch_progress_dialog(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_patch.as_ref() else {
+            return;
+        };
+        let theme = self.launcher_theme.clone();
+        let done = pending.done;
+        let total = pending.total;
+        let current = pending.current_file.clone();
+        let fraction = if total > 0 {
+            done as f32 / total as f32
+        } else {
+            0.0
+        };
+        let label = match pending.phase {
+            PatchPhase::Checking if total == 0 => "Checking which files need updating…".to_string(),
+            PatchPhase::Checking => format!("Checking files… {done} / {total}"),
+            PatchPhase::Updating if total == 0 => "Already up to date".to_string(),
+            PatchPhase::Updating => format!("Updating files… {done} / {total}"),
+        };
+
+        egui::Window::new("Patching game")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(theme::content_overlay_frame(&theme))
+            .min_width(420.0)
+            .show(ctx, |ui| {
+                ui.set_min_width(396.0);
+                ui.label(
+                    RichText::new("Patching game")
+                        .strong()
+                        .color(egui::Color32::WHITE)
+                        .size(16.0),
+                );
+                ui.add_space(4.0);
+                ui.label(RichText::new(&label).color(theme.glow).size(13.0));
+                ui.add_space(10.0);
+                paint_catalog_progress(ui, &theme, fraction, true);
+                ui.add_space(8.0);
+                let file_line = if current.is_empty() {
+                    "Collecting payload…".to_string()
+                } else {
+                    current
+                };
+                ui.label(
+                    RichText::new(file_line)
+                        .color(egui::Color32::from_rgb(160, 168, 180))
+                        .size(12.0),
+                );
+            });
     }
 
     fn open_catalog_dialog(&mut self, kind: CatalogKind) {
@@ -579,7 +848,6 @@ impl ModManagerApp {
 
     fn start_variant_catalog_fetch(&mut self, kind: CatalogKind, parent_mod: String) {
         let (tx, rx) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
         let load_mod = parent_mod.clone();
         let status = Self::variant_catalog_loading_status(kind);
         thread::spawn(move || {
@@ -596,7 +864,6 @@ impl ModManagerApp {
             status,
             phase: CatalogPhase::Loading,
             rx,
-            cancel,
         });
     }
 
@@ -1248,10 +1515,22 @@ impl ModManagerApp {
             .map(Path::to_path_buf)
     }
 
-    fn target_label(&self) -> String {
+    /// Mod title + version when a stack is selected; `None` for retail.
+    fn mod_meta_label(&self) -> Option<String> {
         match (&self.selected_mod, &self.selected_version) {
-            (Some(mod_name), Some(version)) => format!("{mod_name} · {version}"),
-            _ => "Retail".to_string(),
+            (Some(mod_name), Some(version)) => Some(format!("{mod_name} · {version}")),
+            _ => None,
+        }
+    }
+
+    fn refresh_game_bit_label(&mut self) {
+        self.game_bit_label = exe_arch::pe_bit_label(&self.config.generals_exe);
+    }
+
+    fn game_meta_label(&self) -> String {
+        match self.game_bit_label {
+            Some(bits) => format!("{} {bits}", theme::GAME_RELEASE_VERSION),
+            None => theme::GAME_RELEASE_VERSION.to_string(),
         }
     }
 
@@ -1294,9 +1573,11 @@ impl ModManagerApp {
         self.config.generals_exe = path.display().to_string();
         self.config.glm_library = mods_path.display().to_string();
         let _ = fs::create_dir_all(&mods_path);
+        self.refresh_game_bit_label();
         self.refresh_scan();
         self.reload_hotkey_catalog();
         self.reload_settings_files();
+        self.refresh_patch_status();
         match self.config.save() {
             Ok(()) => {
                 self.status_message = format!("Game path set to {}", path.display());
@@ -1424,7 +1705,12 @@ impl ModManagerApp {
         theme::apply_visuals(ctx, &self.launcher_theme);
     }
 
-    fn launch_game(&mut self) {
+    fn launch_game(&mut self, ctx: &egui::Context) {
+        if self.running_game.is_some() {
+            self.status_message = "Game is already running".to_string();
+            return;
+        }
+
         let exe = PathBuf::from(self.config.generals_exe.clone());
         let Some(working_dir) = exe.parent().map(Path::to_path_buf) else {
             self.status_message = "Invalid generals.exe path".to_string();
@@ -1471,14 +1757,37 @@ impl ModManagerApp {
         }
 
         match command.spawn() {
-            Ok(_) => {
+            Ok(child) => {
                 self.save_current_selection();
-                match self.config.save() {
-                    Ok(()) => self.status_message = "Game process started".to_string(),
-                    Err(err) => {
-                        self.status_message = format!("Game started, config save failed: {err}")
+                let mut status = match self.config.save() {
+                    Ok(()) => "Game process started".to_string(),
+                    Err(err) => format!("Game started, config save failed: {err}"),
+                };
+
+                let (tx, rx) = mpsc::channel();
+                thread::spawn(move || {
+                    let mut child: Child = child;
+                    let _ = child.wait();
+                    let _ = tx.send(());
+                    // egui often stops pumping while Visible(false); Win32 show
+                    // wakes the window even if update() has not run yet.
+                    crate::single_instance::show_and_focus();
+                });
+
+                let tray = match LauncherTray::create() {
+                    Ok(tray) => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        Some(tray)
                     }
-                }
+                    Err(err) => {
+                        status = format!("{status}; tray unavailable: {err}");
+                        None
+                    }
+                };
+
+                self.running_game = Some(RunningGame { rx, tray });
+                self.status_message = status;
+                ctx.request_repaint_after(Duration::from_millis(250));
             }
             Err(err) => {
                 self.status_message = format!("Launch failed: {err}");
@@ -1486,45 +1795,154 @@ impl ModManagerApp {
         }
     }
 
-    fn reload_hotkey_catalog(&mut self) {
-        let exe = PathBuf::from(&self.config.generals_exe);
-        self.hotkey_catalog = CommandCatalog::load(&exe);
-        if !self.hotkey_catalog.loaded_command_map && !self.hotkey_catalog.note.is_empty() {
-            if self.status_message.is_empty() {
-                self.status_message = self.hotkey_catalog.note.clone();
+    fn restore_launcher_window(ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        crate::single_instance::show_and_focus();
+    }
+
+    fn poll_running_game(&mut self, ctx: &egui::Context) {
+        if self.running_game.is_none() {
+            return;
+        }
+
+        let tray_action = self
+            .running_game
+            .as_ref()
+            .and_then(|g| g.tray.as_ref())
+            .and_then(|tray| tray.poll_action());
+
+        match tray_action {
+            Some(TrayAction::Show) => {
+                Self::restore_launcher_window(ctx);
+            }
+            Some(TrayAction::Quit) => {
+                self.running_game = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            None => {}
+        }
+
+        let exit = self
+            .running_game
+            .as_ref()
+            .map(|g| g.rx.try_recv())
+            .unwrap_or(Err(TryRecvError::Empty));
+
+        match exit {
+            Ok(()) | Err(TryRecvError::Disconnected) => {
+                self.running_game = None;
+                Self::restore_launcher_window(ctx);
+                self.status_message = "Game exited".to_string();
+            }
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(250));
             }
         }
     }
 
-    fn reload_settings_files(&mut self) {
-        match OptionsIni::load_from(options_ini_path()) {
-            Ok(mut ini) => {
-                // Keys the game omits still use engine defaults in-game; fill those so the
-                // launcher UI matches what the player already sees, without overwriting saved lines.
-                for (key, value) in SETTINGS_DEFAULTS {
-                    if ini.get_string(key).is_none() {
-                        ini.set_string(key, *value);
-                    }
-                }
-                self.options_saved = ini.clone();
-                self.options_draft = ini;
-                self.status_message = format!("Loaded {}", options_ini_path().display());
-            }
-            Err(err) => {
-                self.status_message = format!("Options.ini load failed: {err}");
-                self.options_saved = OptionsIni::default();
-                self.options_draft = OptionsIni::default();
-            }
-        }
+    fn hotkey_scheme(&self) -> HotkeyScheme {
+        let layout = self.options_draft.get_i32("HudLayout").unwrap_or(0);
+        HotkeyScheme::from_hud_layout(layout)
+    }
 
+    fn hotkeys_file_path(&self) -> PathBuf {
+        hotkeys_ini_path_for(self.hotkey_scheme().file_name())
+    }
+
+    fn hotkey_mod_overlays(&self) -> Vec<PathBuf> {
+        let mut overlays = Vec::new();
+        let Some(mod_entry) = self.current_mod() else {
+            return overlays;
+        };
+        if let Some(version) = self.selected_version_path() {
+            overlays.push(version.to_path_buf());
+        }
+        for patch in self.selected_variants(&mod_entry.patches, &self.selected_patches) {
+            overlays.push(patch.path.clone());
+        }
+        for addon in self.selected_variants(&mod_entry.addons, &self.selected_addons) {
+            overlays.push(addon.path.clone());
+        }
+        overlays
+    }
+
+    fn reload_hotkey_catalog(&mut self) {
+        let exe = PathBuf::from(&self.config.generals_exe);
+        let overlays = self.hotkey_mod_overlays();
+        let text_language = self.options_draft.get_i32("TextLanguage").unwrap_or(0);
+        self.hotkey_catalog = CommandCatalog::load_with(&exe, text_language);
+        self.hotkey_catalog.apply_scheme(self.hotkey_scheme());
+        self.hotkey_bar_catalog = CommandBarCatalog::load_with(&exe, &overlays, text_language);
+        self.hotkey_cameos.clear();
+        self.hotkey_faction = 0;
+        self.hotkey_object = 0;
+        if !self.hotkey_catalog.loaded_command_map && !self.hotkey_catalog.note.is_empty() {
+            if self.status_message.is_empty() {
+                self.status_message = self.hotkey_catalog.note.clone();
+            }
+        } else if !self.hotkey_bar_catalog.note.is_empty() && self.status_message.is_empty() {
+            self.status_message = self.hotkey_bar_catalog.note.clone();
+        }
+    }
+
+    /// Reload only the scheme's Hotkeys*.ini (keeps Options.ini draft). Used when HudLayout flips.
+    fn reload_hotkeys_for_scheme(&mut self) {
         let rows = self.hotkey_catalog.format_rows();
-        match HotkeysIni::load_from(hotkeys_ini_path(), &rows) {
+        let hotkeys_path = self.hotkeys_file_path();
+        match HotkeysIni::load_from(&hotkeys_path, &rows) {
             Ok(ini) => {
                 self.hotkeys_saved = ini.clone();
                 self.hotkeys_draft = ini;
             }
             Err(err) => {
-                self.status_message = format!("Hotkeys.ini load failed: {err}");
+                self.status_message = format!("{} load failed: {err}", hotkeys_path.display());
+                self.hotkeys_saved = HotkeysIni::default();
+                self.hotkeys_draft = HotkeysIni::default();
+            }
+        }
+        self.hotkey_capture = HotkeyCapture::None;
+        self.hotkey_conflict = None;
+        self.refresh_hotkey_note();
+    }
+
+    fn reload_settings_files(&mut self) {
+        let prior_language = self.options_draft.get_i32("TextLanguage").unwrap_or(0);
+        match OptionsIni::load_from(options_ini_path()) {
+            Ok(mut ini) => {
+                // Keys the game omits still use engine defaults in-game; fill those so the
+                // launcher UI matches what the player already sees, without overwriting saved lines.
+                self.options_file_keys = ini.keys_lowercase().cloned().collect();
+                for (key, value) in SETTINGS_DEFAULTS {
+                    if graphics_quality::is_classic_custom_only_key(key) {
+                        continue;
+                    }
+                    if ini.get_string(key).is_none() {
+                        ini.set_string(key, *value);
+                    }
+                }
+                graphics_quality::expand_for_display(&mut ini);
+                self.options_saved = ini.clone();
+                self.options_draft = ini;
+            }
+            Err(err) => {
+                self.status_message = format!("Options.ini load failed: {err}");
+                self.options_saved = OptionsIni::default();
+                self.options_draft = OptionsIni::default();
+                self.options_file_keys.clear();
+            }
+        }
+
+        let rows = self.hotkey_catalog.format_rows();
+        let hotkeys_path = self.hotkeys_file_path();
+        match HotkeysIni::load_from(&hotkeys_path, &rows) {
+            Ok(ini) => {
+                self.hotkeys_saved = ini.clone();
+                self.hotkeys_draft = ini;
+            }
+            Err(err) => {
+                self.status_message = format!("{} load failed: {err}", hotkeys_path.display());
                 self.hotkeys_saved = HotkeysIni::default();
                 self.hotkeys_draft = HotkeysIni::default();
             }
@@ -1542,17 +1960,28 @@ impl ModManagerApp {
             .list_rows()
             .next()
             .map(|(_, r)| r.id.clone());
-        self.selected_hotkey_button = self.hotkeys_draft.buttons.keys().next().cloned();
+        self.selected_hotkey_button = None;
+        self.selected_hotkey_button_slot = None;
+        self.hotkey_faction = 0;
+        self.hotkey_object = 0;
         self.hotkey_capture = HotkeyCapture::None;
         self.hotkey_active = HotkeyActive::Commands;
         self.hotkey_hold_candidate.clear();
         self.refresh_hotkey_note();
+        let new_lang = self.options_draft.get_i32("TextLanguage").unwrap_or(0);
+        if new_lang != prior_language {
+            self.reload_hotkey_catalog();
+        }
     }
 
     fn reset_options_defaults(&mut self) {
         for (key, value) in SETTINGS_DEFAULTS {
+            if graphics_quality::is_classic_custom_only_key(key) {
+                continue;
+            }
             self.options_draft.set_string(key, *value);
         }
+        graphics_quality::apply_high_preset_defaults(&mut self.options_draft);
         self.hotkeys_draft = HotkeysIni::default();
         self.hotkey_capture = HotkeyCapture::None;
         self.refresh_hotkey_note();
@@ -1560,8 +1989,10 @@ impl ModManagerApp {
 
     fn accept_options_changes(&mut self) {
         let options_path = options_ini_path();
-        let hotkeys_path = hotkeys_ini_path();
-        if let Err(err) = self.options_draft.save_to(&options_path) {
+        let hotkeys_path = self.hotkeys_file_path();
+        let mut to_save = self.options_draft.clone();
+        graphics_quality::clean_ini_for_save(&mut to_save);
+        if let Err(err) = to_save.save_to(&options_path) {
             self.status_message = format!("Options.ini save failed: {err}");
             return;
         }
@@ -1571,7 +2002,8 @@ impl ModManagerApp {
             return;
         }
 
-        self.options_saved = self.options_draft.clone();
+        self.options_draft = to_save.clone();
+        self.options_saved = to_save;
         self.hotkeys_saved = self.hotkeys_draft.clone();
         self.sync_window_mode_from_options();
         let _ = self.config.save();
@@ -1580,6 +2012,7 @@ impl ModManagerApp {
             options_path.display(),
             hotkeys_path.display()
         );
+        self.reload_settings_files();
     }
 
     fn cancel_options_changes(&mut self) {
@@ -1607,6 +2040,7 @@ impl ModManagerApp {
             if self.mod_tab != ModTab::Mods {
                 self.mod_tab = ModTab::Mods;
             }
+            self.reload_hotkey_catalog();
             return;
         }
         self.save_current_selection();
@@ -1617,6 +2051,7 @@ impl ModManagerApp {
         if matches!(self.mod_tab, ModTab::Patches | ModTab::Addons) {
             self.variant_catalog = None;
         }
+        self.reload_hotkey_catalog();
     }
 
     fn add_mod_from_local(&mut self) {
@@ -1705,63 +2140,94 @@ impl ModManagerApp {
         theme::paint_vignette(&painter, full);
 
         let layout = theme::home_layout(full);
+        let meta_font = egui::FontId::proportional(14.0 * layout.scale.clamp(0.85, 1.4));
+        painter.text(
+            egui::pos2(layout.meta_left.left(), layout.meta_left.bottom()),
+            egui::Align2::LEFT_BOTTOM,
+            self.game_meta_label(),
+            meta_font.clone(),
+            theme.glow,
+        );
+        if let Some(mod_label) = self.mod_meta_label() {
+            painter.text(
+                egui::pos2(layout.meta_right.right(), layout.meta_right.bottom()),
+                egui::Align2::RIGHT_BOTTOM,
+                mod_label,
+                meta_font,
+                theme.glow,
+            );
+        }
+
         let mode_label = Self::window_mode_label(self.config.window_mode);
+        let patched = self.game_patched;
 
-        theme::home_slot_ui(ui, layout.side_left, |ui| {
-            if ui
-                .add(theme::accent_home_fixed_button(
-                    mode_label,
-                    &theme,
-                    false,
-                    layout.side_w,
-                    layout.side_h,
-                ))
-                .clicked()
-            {
-                self.config.window_mode = Self::cycle_window_mode(self.config.window_mode);
-                let mode_value = match self.config.window_mode {
-                    WindowMode::Fullscreen => 0,
-                    WindowMode::Windowed => 1,
-                    WindowMode::Borderless => 2,
-                };
-                self.options_draft.set_i32("WindowMode", mode_value);
-                self.options_saved.set_i32("WindowMode", mode_value);
-                let _ = self.options_draft.save_to(options_ini_path());
-                let _ = self.config.save();
-            }
-        });
+        if patched {
+            theme::home_slot_ui(ui, layout.side_left, |ui| {
+                if ui
+                    .add(theme::accent_home_fixed_button(
+                        mode_label,
+                        &theme,
+                        false,
+                        layout.side_w,
+                        layout.side_h,
+                    ))
+                    .clicked()
+                {
+                    self.config.window_mode = Self::cycle_window_mode(self.config.window_mode);
+                    let mode_value = match self.config.window_mode {
+                        WindowMode::Fullscreen => 0,
+                        WindowMode::Windowed => 1,
+                        WindowMode::Borderless => 2,
+                    };
+                    self.options_draft.set_i32("WindowMode", mode_value);
+                    self.options_saved.set_i32("WindowMode", mode_value);
+                    let _ = self.options_draft.save_to(options_ini_path());
+                    let _ = self.config.save();
+                }
+            });
+        }
 
+        let patch_busy = self.pending_patch.is_some();
+        let game_running = self.running_game.is_some();
         theme::home_slot_ui(ui, layout.launch, |ui| {
-            if ui
-                .add(theme::accent_home_fixed_button(
-                    "Launch",
+            let label = if patched { "Launch" } else { "Patch" };
+            let response = ui.add_enabled(
+                (!patch_busy || patched) && !(patched && game_running),
+                theme::accent_home_fixed_button(
+                    label,
                     &theme,
                     true,
                     layout.launch_w,
                     layout.launch_h,
-                ))
-                .clicked()
-            {
-                self.launch_game();
+                ),
+            );
+            if response.clicked() {
+                if patched {
+                    self.launch_game(ui.ctx());
+                } else {
+                    self.patch_game();
+                }
             }
         });
 
-        theme::home_slot_ui(ui, layout.side_right, |ui| {
-            let quick_label = theme::checked_label("Quick start", self.config.quick_start);
-            if ui
-                .add(theme::accent_home_fixed_button(
-                    &quick_label,
-                    &theme,
-                    false,
-                    layout.side_w,
-                    layout.side_h,
-                ))
-                .clicked()
-            {
-                self.config.quick_start = !self.config.quick_start;
-                let _ = self.config.save();
-            }
-        });
+        if patched {
+            theme::home_slot_ui(ui, layout.side_right, |ui| {
+                let quick_label = theme::checked_label("Quick start", self.config.quick_start);
+                if ui
+                    .add(theme::accent_home_fixed_button(
+                        &quick_label,
+                        &theme,
+                        false,
+                        layout.side_w,
+                        layout.side_h,
+                    ))
+                    .clicked()
+                {
+                    self.config.quick_start = !self.config.quick_start;
+                    let _ = self.config.save();
+                }
+            });
+        }
 
         let row2_labels = ["Settings", "Mods", "Game Path", "About"];
         for (slot, label) in row2_labels.iter().enumerate() {
@@ -1793,7 +2259,7 @@ impl ModManagerApp {
             return;
         }
 
-        egui::Window::new("Game Launcher")
+        egui::Window::new("Generals 64bit")
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -1918,7 +2384,7 @@ impl ModManagerApp {
             painter.rect_stroke(
                 full,
                 0.0,
-                egui::Stroke::new(1.0, accent),
+                egui::Stroke::new(1.0_f32, accent),
                 egui::StrokeKind::Inside,
             );
         }
@@ -2342,6 +2808,7 @@ impl ModManagerApp {
                     self.selected_version = Some(local_version.clone());
                     self.hero_source = None;
                     self.hero_fingerprint = None;
+                    self.reload_hotkey_catalog();
                 }
 
                 ui.add_space(6.0);
@@ -2496,12 +2963,12 @@ impl ModManagerApp {
         let id = variant.id();
         theme::accent_group_frame(theme).show(ui, |ui| {
             ui.horizontal(|ui| {
-                let selected_set = if patches {
-                    &mut self.selected_patches
+                let mut enabled = if patches {
+                    self.selected_patches.contains(&id)
                 } else {
-                    &mut self.selected_addons
+                    self.selected_addons.contains(&id)
                 };
-                let mut enabled = selected_set.contains(&id);
+                let mut selection_changed = false;
                 if ui
                     .checkbox(
                         &mut enabled,
@@ -2509,11 +2976,20 @@ impl ModManagerApp {
                     )
                     .changed()
                 {
+                    let selected_set = if patches {
+                        &mut self.selected_patches
+                    } else {
+                        &mut self.selected_addons
+                    };
                     if enabled {
                         selected_set.insert(id.clone());
                     } else {
                         selected_set.remove(&id);
                     }
+                    selection_changed = true;
+                }
+                if selection_changed {
+                    self.reload_hotkey_catalog();
                 }
                 if ui
                     .add(theme::accent_button_compact("Delete", theme, 70.0))
@@ -2875,7 +3351,7 @@ impl ModManagerApp {
             ui.set_max_width(content_w);
             if self.settings_tab == SettingsTab::Hotkeys {
                 ui.set_width(content_w);
-                self.show_hotkeys_tab(ui, body_h);
+                self.show_hotkeys_tab(ui, ctx, body_h);
             } else {
                 // Default thin floating scrollbar — do not widen or force-reserve a bar strip.
                 egui::ScrollArea::vertical()
@@ -2996,22 +3472,15 @@ impl ModManagerApp {
         let theme = self.launcher_theme.clone();
         Self::settings_row(ui, |i, ui| match i {
             0 => Self::show_settings_group(ui, &theme, "Quality", |ui| {
-                string_enum_combo(
+                detail_preset_combo(
                     ui,
                     &mut self.options_draft,
                     "StaticGameLOD",
                     "Detail Preset",
                     DETAIL_PRESET_ITEMS,
-                    // Same names GameLODManager::getStaticGameLODLevelName writes.
                     ["Ultra", "High", "Medium", "Low", "Custom"].as_ref(),
                 );
-                int_slider(
-                    ui,
-                    &mut self.options_draft,
-                    "GraphicsQuality",
-                    "Performance / Quality",
-                    0..=10,
-                );
+                graphics_quality_slider(ui, &mut self.options_draft);
                 // OptionsMenu shows slider as (2 - TextureReduction); Accept stores the inverse.
                 inverted_int_slider(
                     ui,
@@ -3165,7 +3634,7 @@ impl ModManagerApp {
                         &mut self.options_draft,
                         "MaxParticleCount",
                         "Particle Limit",
-                        0..=10000,
+                        100..=5000,
                     );
                     enum_combo(ui, &mut self.options_draft, "Smoke", "Smoke", SMOKE_ITEMS);
                     bool_toggle(
@@ -3471,7 +3940,9 @@ impl ModManagerApp {
     fn show_interface_tab(&mut self, ui: &mut egui::Ui) {
         let theme = self.launcher_theme.clone();
         Self::settings_row(ui, |i, ui| match i {
-            0 => Self::show_settings_group(ui, &theme, "HUD", |ui| {
+            0 => {
+                let layout_before = self.options_draft.get_i32("HudLayout").unwrap_or(0);
+                Self::show_settings_group(ui, &theme, "HUD", |ui| {
                 enum_combo(
                     ui,
                     &mut self.options_draft,
@@ -3502,7 +3973,13 @@ impl ModManagerApp {
                     "IdleWorkerCamera",
                     "Jump To Idle Worker",
                 );
-            }),
+                });
+                if self.options_draft.get_i32("HudLayout").unwrap_or(0) != layout_before {
+                    // Same as the in-game Hotkeys page: layout picks Classic vs Red Alert keys.
+                    self.reload_hotkey_catalog();
+                    self.reload_hotkeys_for_scheme();
+                }
+            }
             1 => Self::show_settings_group(ui, &theme, "Battlefield", |ui| {
                 enum_combo(
                     ui,
@@ -3548,22 +4025,28 @@ impl ModManagerApp {
             _ => {}
         });
         Self::settings_row(ui, |i, ui| match i {
-            0 => Self::show_settings_group(ui, &theme, "Game Speed And Language", |ui| {
-                enum_combo(
-                    ui,
-                    &mut self.options_draft,
-                    "MissionGameSpeed",
-                    "Game Speed In Missions",
-                    GAME_SPEED_ITEMS,
-                );
-                enum_combo(
-                    ui,
-                    &mut self.options_draft,
-                    "TextLanguage",
-                    "Text Language",
-                    TEXT_LANGUAGE_ITEMS,
-                );
-            }),
+            0 => {
+                let lang_before = self.options_draft.get_i32("TextLanguage").unwrap_or(0);
+                Self::show_settings_group(ui, &theme, "Game Speed And Language", |ui| {
+                    enum_combo(
+                        ui,
+                        &mut self.options_draft,
+                        "MissionGameSpeed",
+                        "Game Speed In Missions",
+                        GAME_SPEED_ITEMS,
+                    );
+                    enum_combo(
+                        ui,
+                        &mut self.options_draft,
+                        "TextLanguage",
+                        "Text Language",
+                        TEXT_LANGUAGE_ITEMS,
+                    );
+                });
+                if self.options_draft.get_i32("TextLanguage").unwrap_or(0) != lang_before {
+                    self.reload_hotkey_catalog();
+                }
+            }
             1 => Self::show_settings_group(ui, &theme, "Replays", |ui| {
                 bool_toggle(
                     ui,
@@ -3613,8 +4096,12 @@ impl ModManagerApp {
         });
     }
 
+    /// Same order as OptionsMenuHotkeys `bindingOf`: player override → launcher part → row default.
     fn binding_of(&self, id: &str) -> HotkeyBinding {
         if let Some(b) = self.hotkeys_draft.commands.get(id) {
+            return b.clone();
+        }
+        if let Some(b) = self.hotkeys_draft.launcher_commands.get(id) {
             return b.clone();
         }
         self.hotkey_catalog
@@ -3623,6 +4110,15 @@ impl ModManagerApp {
             .find(|r| r.id == id)
             .map(|r| r.binding.clone())
             .unwrap_or_default()
+    }
+
+    /// Player button letters over the launcher-part letters (OptionsMenuHotkeys `buttonKeys`).
+    fn merged_button_keys(&self) -> std::collections::BTreeMap<String, String> {
+        let mut keys = self.hotkeys_draft.launcher_buttons.clone();
+        for (name, letter) in &self.hotkeys_draft.buttons {
+            keys.insert(name.clone(), letter.clone());
+        }
+        keys
     }
 
     fn command_changed(&self, id: &str) -> bool {
@@ -3635,45 +4131,222 @@ impl ModManagerApp {
 
     fn same_chord_names(&self, id: &str) -> Vec<String> {
         let binding = self.binding_of(id);
+        self.command_chord_owners(id, &binding)
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect()
+    }
+
+    fn command_chord_owners(
+        &self,
+        except_id: &str,
+        binding: &HotkeyBinding,
+    ) -> Vec<(String, String)> {
         if binding.is_empty() {
             return Vec::new();
         }
         let mut others = Vec::new();
         for (_, row) in self.hotkey_catalog.list_rows() {
-            if row.id == id || !can_clash(id, &row.id) {
+            if row.id == except_id || !can_clash(except_id, &row.id) {
                 continue;
             }
-            if self.binding_of(&row.id) == binding {
-                others.push(row.display_name());
+            if self.binding_of(&row.id) == *binding {
+                others.push((row.id.clone(), row.display_name()));
             }
         }
         others
     }
 
-    fn on_fixed_key(id: &str, binding: &HotkeyBinding) -> bool {
-        const FIXED: &[u8] = b"ASGYVNCH";
-        binding.modifiers == "NONE"
-            && binding.key.len() == 5
-            && binding.key.starts_with("KEY_")
-            && FIXED.contains(&binding.key.as_bytes()[4])
-            && !(id == "STOP" && binding.key == "KEY_S")
+    fn bare_letter_from_binding(binding: &HotkeyBinding) -> Option<char> {
+        if binding.modifiers != "NONE"
+            || binding.key.len() != 5
+            || !binding.key.starts_with("KEY_")
+        {
+            return None;
+        }
+        let ch = binding.key.as_bytes()[4] as char;
+        ch.is_ascii_alphanumeric()
+            .then_some(ch.to_ascii_uppercase())
     }
 
-    fn button_letter_clashes(&self) -> Vec<(String, Vec<String>)> {
-        let mut by_key: HashMap<String, Vec<String>> = HashMap::new();
-        for (id, letter) in &self.hotkeys_draft.buttons {
-            if letter.is_empty() {
+    /// Whether this bar button has a player/launcher letter override (not fixed-order default).
+    fn button_letter_is_assigned(&self, file_id: &str, button_name: &str) -> bool {
+        let lower = button_name.to_ascii_lowercase();
+        self.merged_button_keys().keys().any(|k| {
+            k == file_id || k.eq_ignore_ascii_case(button_name) || k.to_ascii_lowercase() == lower
+        })
+    }
+
+    /// Bar buttons on the open bar already showing this letter (current draft; no pending edit).
+    /// `player_assigned_only`: skip fixed-order defaults (combat drop on C, …) so command assign
+    /// matches in-game Options — those defaults are not listed as command bindings.
+    fn bar_letter_binding_owners(
+        &self,
+        except_id: Option<&str>,
+        letter: char,
+        player_assigned_only: bool,
+    ) -> Vec<(String, String)> {
+        let Some(object) = self.selected_bar_object() else {
+            return Vec::new();
+        };
+        let merged = self.merged_button_keys();
+        let keys = button_keys_from_draft(merged.iter());
+        let scheme = self.hotkey_scheme();
+        let fixed = self.hotkeys_draft.fixed_order_keys;
+        let grid = self.hotkeys_draft.command_bar_grid;
+        let mut others = Vec::new();
+        for slot in 0..command_bar::BAR_SLOTS {
+            let Some(button) = object.slots[slot].as_ref() else {
+                continue;
+            };
+            let file_id = file_button_name(&button.name);
+            if except_id == Some(file_id.as_str()) {
                 continue;
             }
-            by_key
-                .entry(letter.clone())
-                .or_default()
-                .push(id.clone());
+            let slot_letter = bar_letter_for_slot(
+                object, slot, &keys, scheme, fixed, grid,
+            );
+            if slot_letter != letter {
+                continue;
+            }
+            if player_assigned_only && !self.button_letter_is_assigned(&file_id, &button.name) {
+                continue;
+            }
+            others.push((file_id, button.display_name.clone()));
         }
-        by_key
-            .into_iter()
-            .filter(|(_, names)| names.len() > 1)
-            .collect()
+        others
+    }
+
+    /// Commands whose binding is this bare letter chord (button capture; any non–bar-only row).
+    fn command_letter_chord_owners(&self, letter: char) -> Vec<(String, String)> {
+        let binding = HotkeyBinding::new(&format!("KEY_{letter}"), "NONE");
+        let mut others = Vec::new();
+        for (_, row) in self.hotkey_catalog.list_rows() {
+            if row.bar_only {
+                continue;
+            }
+            if self.binding_of(&row.id) == binding {
+                others.push((row.id.clone(), row.display_name()));
+            }
+        }
+        others
+    }
+
+    fn button_letter_bar_owners(
+        &self,
+        except_id: &str,
+        letter: char,
+    ) -> Vec<(String, String)> {
+        let Some(object) = self.selected_bar_object() else {
+            return Vec::new();
+        };
+        let mut draft_buttons = self.merged_button_keys();
+        draft_buttons.insert(except_id.to_string(), letter.to_string());
+        let keys = button_keys_from_draft(draft_buttons.iter());
+        let scheme = self.hotkey_scheme();
+        let fixed = self.hotkeys_draft.fixed_order_keys;
+        let grid = self.hotkeys_draft.command_bar_grid;
+        let mut others = Vec::new();
+        for slot in 0..command_bar::BAR_SLOTS {
+            let Some(button) = object.slots[slot].as_ref() else {
+                continue;
+            };
+            let file_id = file_button_name(&button.name);
+            if file_id == except_id {
+                continue;
+            }
+            let slot_letter = bar_letter_for_slot(
+                object, slot, &keys, scheme, fixed, grid,
+            );
+            if slot_letter == letter {
+                others.push((file_id, button.display_name.clone()));
+            }
+        }
+        others
+    }
+
+    /// True only when the open bar shows a button whose fixed-order letter is this bare key.
+    /// Combat drop's C is Chinook-only — not a wide-game reservation from the fixed-letter table alone.
+    fn on_fixed_key(&self, id: &str, binding: &HotkeyBinding) -> bool {
+        if id == "STOP" && binding.key == "KEY_S" {
+            return false;
+        }
+        let Some(letter) = Self::bare_letter_from_binding(binding) else {
+            return false;
+        };
+        let scheme = self.hotkey_scheme();
+        if !scheme.fixed_letters().contains(letter) {
+            return false;
+        }
+        let Some(object) = self.selected_bar_object() else {
+            return false;
+        };
+        if !self.hotkeys_draft.fixed_order_keys {
+            return false;
+        }
+        for slot in 0..command_bar::BAR_SLOTS {
+            let Some(button) = object.slots[slot].as_ref() else {
+                continue;
+            };
+            let fixed = fixed_button_key(
+                &button.name.to_ascii_lowercase(),
+                button.command,
+                scheme,
+            );
+            if fixed != '\0' && fixed.eq_ignore_ascii_case(&letter) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn selected_bar_object(&self) -> Option<&command_bar::BarObject> {
+        let faction = self.hotkey_bar_catalog.factions.get(self.hotkey_faction)?;
+        // Object combo: buildings first then units (same order as Options fillObjects)
+        let mut order: Vec<usize> = Vec::new();
+        for pass in 0..2 {
+            for (i, obj) in faction.objects.iter().enumerate() {
+                if obj.building == (pass == 0) {
+                    order.push(i);
+                }
+            }
+        }
+        let idx = *order.get(self.hotkey_object)?;
+        faction.objects.get(idx)
+    }
+
+    fn bar_object_choices(&self) -> Vec<(usize, String)> {
+        let Some(faction) = self.hotkey_bar_catalog.factions.get(self.hotkey_faction) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for pass in 0..2 {
+            for (i, obj) in faction.objects.iter().enumerate() {
+                if obj.building == (pass == 0) {
+                    out.push((i, obj.name.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    fn ensure_hotkey_cameo(&mut self, ctx: &egui::Context, image_name: &str) -> Option<TextureHandle> {
+        if image_name.is_empty() {
+            return None;
+        }
+        if let Some(tex) = self.hotkey_cameos.get(image_name) {
+            return Some(tex.clone());
+        }
+        let rgba = self.hotkey_bar_catalog.cameo_rgba(image_name)?;
+        let (w, h, pixels) = rgba;
+        let image = ColorImage::from_rgba_unmultiplied([w, h], &pixels);
+        let tex = ctx.load_texture(
+            format!("hotkey-cameo-{image_name}"),
+            image,
+            TextureOptions::LINEAR,
+        );
+        self.hotkey_cameos.insert(image_name.to_string(), tex.clone());
+        Some(tex)
     }
 
     fn refresh_hotkey_note(&mut self) {
@@ -3708,7 +4381,7 @@ impl ModManagerApp {
                         if !others.is_empty() {
                             note.push_str(&format!(" Same key as {}.", others.join(", ")));
                         }
-                        if changed && Self::on_fixed_key(&id, &binding) {
+                        if changed && self.on_fixed_key(&id, &binding) {
                             note.push_str(
                                 " A command bar key too: it fires with the button that has it.",
                             );
@@ -3728,20 +4401,10 @@ impl ModManagerApp {
                     if self.hotkey_capture == HotkeyCapture::Button {
                         note = "Press a letter, or Esc to cancel".to_string();
                     } else if changed {
-                        let letter = self
-                            .hotkeys_draft
-                            .buttons
-                            .get(&id)
-                            .cloned()
-                            .unwrap_or_default();
-                        note = if letter.is_empty() {
-                            "The game's own key is none.".to_string()
-                        } else {
-                            format!("Override letter: {letter}.")
-                        };
-                    } else {
-                        note = "Pick a command or a button, then double-click it or press Change."
+                        note = "The game's own key may differ; GAME'S KEY clears your override."
                             .to_string();
+                    } else {
+                        note = "Common order defaults when that button is on the bar: A attack move, S stop, G guard, Y rally, V evacuate, N sell (L under Sidebar). C is combat drop on Chinooks only; H mines/camo/switch where those buttons exist. Change moves it.".to_string();
                     }
                 } else {
                     can_change = false;
@@ -3753,12 +4416,23 @@ impl ModManagerApp {
         }
 
         if self.hotkey_capture == HotkeyCapture::None {
-            for (letter, names) in self.button_letter_clashes() {
-                note.push_str(&format!(
-                    " {}: {} share this key. Only one of them gets it in the game: a fixed order keeps its own, and a letter you set beats the game's.",
-                    letter,
-                    names.join(", ")
-                ));
+            if let Some(object) = self.selected_bar_object() {
+                let merged = self.merged_button_keys();
+                let keys = button_keys_from_draft(merged.iter());
+                let scheme = self.hotkey_scheme();
+                for (letter, names) in bar_clashes(
+                    object,
+                    &keys,
+                    scheme,
+                    self.hotkeys_draft.fixed_order_keys,
+                    self.hotkeys_draft.command_bar_grid,
+                ) {
+                    note.push_str(&format!(
+                        " {}: {} share this key. Only one of them gets it in the game: a fixed order keeps its own, and a letter you set beats the game's.",
+                        letter,
+                        names.join(", ")
+                    ));
+                }
             }
         }
 
@@ -3781,7 +4455,7 @@ impl ModManagerApp {
         self.refresh_hotkey_note();
     }
 
-    fn apply_command_binding(&mut self, binding: HotkeyBinding, back_to_game: bool) {
+    fn commit_command_binding(&mut self, binding: HotkeyBinding, back_to_game: bool) {
         let Some(id) = self.selected_hotkey_command.clone() else {
             return;
         };
@@ -3795,7 +4469,7 @@ impl ModManagerApp {
         self.refresh_hotkey_note();
     }
 
-    fn apply_button_letter(&mut self, letter: Option<&str>, back_to_game: bool) {
+    fn commit_button_letter(&mut self, letter: Option<&str>, back_to_game: bool) {
         let Some(id) = self.selected_hotkey_button.clone() else {
             return;
         };
@@ -3809,6 +4483,189 @@ impl ModManagerApp {
         self.hotkey_capture = HotkeyCapture::None;
         self.hotkey_hold_candidate.clear();
         self.refresh_hotkey_note();
+    }
+
+    fn begin_hotkey_conflict(&mut self, pending: HotkeyConflictPending) {
+        self.hotkey_capture = HotkeyCapture::None;
+        self.hotkey_hold_candidate.clear();
+        self.hotkey_conflict = Some(pending);
+        self.refresh_hotkey_note();
+    }
+
+    fn try_apply_command_binding(&mut self, binding: HotkeyBinding, back_to_game: bool) {
+        if back_to_game {
+            self.commit_command_binding(binding, true);
+            return;
+        }
+        let Some(id) = self.selected_hotkey_command.clone() else {
+            return;
+        };
+        let chord_owners = self.command_chord_owners(&id, &binding);
+        let on_fixed = self.on_fixed_key(&id, &binding);
+        let bar_owners = Self::bare_letter_from_binding(&binding)
+            .map(|ch| self.bar_letter_binding_owners(None, ch, true))
+            .unwrap_or_default();
+        if chord_owners.is_empty() && bar_owners.is_empty() {
+            self.commit_command_binding(binding, false);
+            return;
+        }
+        let steal_command_ids: Vec<String> = chord_owners.iter().map(|(id, _)| id.clone()).collect();
+        let steal_button_ids: Vec<String> = bar_owners.iter().map(|(id, _)| id.clone()).collect();
+        let mut owner_names: Vec<String> = chord_owners.iter().map(|(_, n)| n.clone()).collect();
+        owner_names.extend(bar_owners.iter().map(|(_, n)| n.clone()));
+        let chord_label = chord_text(&binding);
+        self.begin_hotkey_conflict(HotkeyConflictPending {
+            kind: PendingHotkeyKind::Command(binding),
+            command_id: Some(id),
+            button_id: None,
+            chord_label,
+            owner_names,
+            steal_command_ids,
+            steal_button_ids,
+            on_fixed_key: on_fixed,
+        });
+    }
+
+    fn try_apply_button_letter(&mut self, letter: Option<&str>, back_to_game: bool) {
+        if back_to_game {
+            self.commit_button_letter(letter, true);
+            return;
+        }
+        let Some(letter) = letter else {
+            self.commit_button_letter(None, false);
+            return;
+        };
+        let ch = letter
+            .chars()
+            .next()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_uppercase())
+            .unwrap_or('\0');
+        if ch == '\0' {
+            self.commit_button_letter(None, false);
+            return;
+        }
+        let Some(id) = self.selected_hotkey_button.clone() else {
+            return;
+        };
+        let bar_owners = self.button_letter_bar_owners(&id, ch);
+        let command_owners = self.command_letter_chord_owners(ch);
+        if bar_owners.is_empty() && command_owners.is_empty() {
+            self.commit_button_letter(Some(letter), false);
+            return;
+        }
+        let steal_button_ids: Vec<String> = bar_owners.iter().map(|(id, _)| id.clone()).collect();
+        let steal_command_ids: Vec<String> = command_owners.iter().map(|(id, _)| id.clone()).collect();
+        let mut owner_names: Vec<String> = bar_owners.iter().map(|(_, n)| n.clone()).collect();
+        owner_names.extend(command_owners.iter().map(|(_, n)| n.clone()));
+        self.begin_hotkey_conflict(HotkeyConflictPending {
+            kind: PendingHotkeyKind::Button(ch),
+            command_id: None,
+            button_id: Some(id),
+            chord_label: ch.to_string(),
+            owner_names,
+            steal_command_ids,
+            steal_button_ids,
+            on_fixed_key: false,
+        });
+    }
+
+    fn confirm_hotkey_conflict_use_new(&mut self) {
+        let Some(pending) = self.hotkey_conflict.take() else {
+            return;
+        };
+        // Match in-game steal: write unbound, do not clear back to the conflicting default.
+        for id in &pending.steal_command_ids {
+            self.hotkeys_draft
+                .set_command_binding(id, HotkeyBinding::none());
+        }
+        for id in &pending.steal_button_ids {
+            self.hotkeys_draft.set_button_letter(id, "NONE");
+        }
+        match pending.kind {
+            PendingHotkeyKind::Command(binding) => {
+                if let Some(id) = pending.command_id {
+                    self.selected_hotkey_command = Some(id);
+                    self.hotkey_active = HotkeyActive::Commands;
+                }
+                self.commit_command_binding(binding, false);
+            }
+            PendingHotkeyKind::Button(ch) => {
+                if let Some(id) = pending.button_id {
+                    self.selected_hotkey_button = Some(id);
+                    self.hotkey_active = HotkeyActive::Buttons;
+                }
+                let s = ch.to_string();
+                self.commit_button_letter(Some(&s), false);
+            }
+        }
+    }
+
+    fn show_hotkey_conflict_dialog(&mut self, ctx: &egui::Context) {
+        if self.hotkey_conflict.is_none() {
+            return;
+        }
+        let theme = self.launcher_theme.clone();
+        let pending = self.hotkey_conflict.as_ref().unwrap();
+        let chord = pending.chord_label.clone();
+        let owners = pending.owner_names.join(", ");
+        let mut body = match pending.kind {
+            PendingHotkeyKind::Command(_) => {
+                if owners.is_empty() {
+                    format!(
+                        "{chord} is a command-bar fixed-order letter for this command."
+                    )
+                } else {
+                    format!("{chord} is already used by {owners}.")
+                }
+            }
+            PendingHotkeyKind::Button(_) => {
+                format!("Letter {chord} is already used on this command bar by {owners}.")
+            }
+        };
+        if pending.on_fixed_key {
+            body.push_str(
+                " The command bar may still use the same letter on its buttons.",
+            );
+        }
+
+        let mut keep_old = false;
+        let mut use_new = false;
+        egui::Window::new("Hotkey conflict")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(theme::content_overlay_frame(&theme))
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(&body)
+                        .color(egui::Color32::from_rgb(230, 232, 236))
+                        .size(13.0),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(theme::accent_button_compact("Keep Old", &theme, 100.0))
+                        .clicked()
+                    {
+                        keep_old = true;
+                    }
+                    if ui
+                        .add(theme::accent_button_compact("Use New", &theme, 100.0))
+                        .clicked()
+                    {
+                        use_new = true;
+                    }
+                });
+            });
+
+        if keep_old {
+            self.hotkey_conflict = None;
+            self.refresh_hotkey_note();
+        } else if use_new {
+            self.confirm_hotkey_conflict_use_new();
+        }
     }
 
     fn egui_key_to_name(key: egui::Key) -> Option<&'static str> {
@@ -3893,7 +4750,8 @@ impl ModManagerApp {
     }
 
     fn poll_hotkey_capture(&mut self, ctx: &egui::Context) {
-        if self.hotkey_capture == HotkeyCapture::None
+        if self.hotkey_conflict.is_some()
+            || self.hotkey_capture == HotkeyCapture::None
             || self.page != Page::GameSettings
             || self.settings_tab != SettingsTab::Hotkeys
         {
@@ -4010,10 +4868,10 @@ impl ModManagerApp {
                     self.refresh_hotkey_note();
                 }
                 CapAction::ButtonLetter(letter) => {
-                    self.apply_button_letter(Some(&letter), false);
+                    self.try_apply_button_letter(Some(&letter), false);
                 }
                 CapAction::Command(binding) => {
-                    self.apply_command_binding(binding, false);
+                    self.try_apply_command_binding(binding, false);
                 }
                 CapAction::HoldTrack(name) => {
                     if name == "-" {
@@ -4023,13 +4881,13 @@ impl ModManagerApp {
                     }
                 }
                 CapAction::HoldCommit(mods_name) => {
-                    self.apply_command_binding(HotkeyBinding::new("", mods_name), false);
+                    self.try_apply_command_binding(HotkeyBinding::new("", mods_name), false);
                 }
             }
         }
     }
 
-    fn show_hotkeys_tab(&mut self, ui: &mut egui::Ui, body_h: f32) {
+    fn show_hotkeys_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, body_h: f32) {
         let theme = self.launcher_theme.clone();
         const EDITOR_BLOCK: f32 = 96.0;
         let list_h = (body_h - EDITOR_BLOCK).max(72.0);
@@ -4043,9 +4901,11 @@ impl ModManagerApp {
         let mut clear_key = false;
         let mut game_key = false;
         let mut select_command: Option<String> = None;
-        let mut select_button: Option<String> = None;
+        let mut select_button: Option<(String, usize)> = None;
         let mut double_command: Option<String> = None;
-        let mut double_button: Option<String> = None;
+        let mut double_button: Option<(String, usize)> = None;
+        let mut new_faction: Option<usize> = None;
+        let mut new_object: Option<usize> = None;
 
         Self::settings_row(ui, |i, ui| match i {
             0 => Self::show_settings_group(ui, &theme, "Commands", |ui| {
@@ -4080,7 +4940,7 @@ impl ModManagerApp {
                                     && self.selected_hotkey_command.as_deref() == Some(row.id.as_str());
                                 let changed = self.command_changed(&row.id);
                                 let clash = !self.same_chord_names(&row.id).is_empty()
-                                    || (changed && Self::on_fixed_key(&row.id, &binding));
+                                    || (changed && self.on_fixed_key(&row.id, &binding));
                                 let name_color = if changed { CHANGED } else { TEXT };
                                 let chord = if waiting {
                                     "...".to_string()
@@ -4100,10 +4960,13 @@ impl ModManagerApp {
                                 };
                                 let selected =
                                     self.selected_hotkey_command.as_deref() == Some(row.id.as_str());
-                                let label = format!("{:<28} {}", row.display_name(), chord);
-                                let response = ui.selectable_label(
+                                let response = hotkey_binding_row(
+                                    ui,
                                     selected,
-                                    RichText::new(label).color(name_color),
+                                    &row.display_name(),
+                                    name_color,
+                                    &chord,
+                                    chord_color,
                                 );
                                 if response.clicked() {
                                     select_command = Some(row.id.clone());
@@ -4117,72 +4980,143 @@ impl ModManagerApp {
                                         RichText::new(format!("Clash: {chord}")).color(CLASH),
                                     );
                                 }
-                                let _ = chord_color;
                             }
                         }
                     });
             }),
             1 => Self::show_settings_group(ui, &theme, "Command Bar", |ui| {
+                let faction_names: Vec<String> = self
+                    .hotkey_bar_catalog
+                    .factions
+                    .iter()
+                    .map(|f| f.name.clone())
+                    .collect();
+                if faction_names.is_empty() {
+                    ui.label(
+                        RichText::new("No command bars loaded. Set Game Path to a Zero Hour install with INIZH.big.")
+                            .color(QUIET)
+                            .size(12.0),
+                    );
+                } else {
+                    let faction_idx = self.hotkey_faction.min(faction_names.len() - 1);
+                    egui::ComboBox::from_id_salt("hotkey-faction")
+                        .selected_text(&faction_names[faction_idx])
+                        .width(ui.available_width().min(280.0))
+                        .show_ui(ui, |ui| {
+                            for (i, name) in faction_names.iter().enumerate() {
+                                if ui.selectable_label(i == faction_idx, name).clicked() {
+                                    new_faction = Some(i);
+                                }
+                            }
+                        });
+                    let object_choices = self.bar_object_choices();
+                    if !object_choices.is_empty() {
+                        let obj_idx = self.hotkey_object.min(object_choices.len() - 1);
+                        egui::ComboBox::from_id_salt("hotkey-object")
+                            .selected_text(&object_choices[obj_idx].1)
+                            .width(ui.available_width().min(280.0))
+                            .show_ui(ui, |ui| {
+                                for (combo_i, (_, name)) in object_choices.iter().enumerate() {
+                                    if ui.selectable_label(combo_i == obj_idx, name).clicked() {
+                                        new_object = Some(combo_i);
+                                    }
+                                }
+                            });
+                    }
+                }
+
+                let scheme = self.hotkey_scheme();
+                let merged = self.merged_button_keys();
+                let keys = button_keys_from_draft(merged.iter());
+                let fixed = self.hotkeys_draft.fixed_order_keys;
+                let grid = self.hotkeys_draft.command_bar_grid;
+                let clash_letters: BTreeSet<char> = self
+                    .selected_bar_object()
+                    .map(|obj| {
+                        bar_clashes(obj, &keys, scheme, fixed, grid)
+                            .into_iter()
+                            .map(|(c, _)| c)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
                 egui::ScrollArea::vertical()
                     .id_salt("hotkeys-command-bar")
                     .auto_shrink([false, false])
-                    .max_height((list_h - 56.0).max(48.0))
+                    .max_height((list_h - 100.0).max(48.0))
                     .show(ui, |ui| {
-                        let clashes = self.button_letter_clashes();
-                        let clash_letters: BTreeSet<String> =
-                            clashes.iter().map(|(l, _)| l.clone()).collect();
-                        let mut button_ids: Vec<String> =
-                            self.hotkeys_draft.buttons.keys().cloned().collect();
-                        button_ids.sort();
-                        if button_ids.is_empty() {
-                            ui.label(
-                                RichText::new("No button overrides yet. Save a letter from in-game Options, or add one after import.")
-                                    .color(QUIET)
-                                    .size(12.0),
+                        let Some(object) = self.selected_bar_object().cloned() else {
+                            return;
+                        };
+                        for slot in 0..command_bar::BAR_SLOTS {
+                            let Some(button) = object.slots[slot].as_ref() else {
+                                continue;
+                            };
+                            let file_id = file_button_name(&button.name);
+                            let letter = bar_letter_for_slot(
+                                &object, slot, &keys, scheme, fixed, grid,
                             );
-                        }
-                        for id in button_ids {
-                            let letter = self
-                                .hotkeys_draft
-                                .buttons
-                                .get(&id)
-                                .cloned()
-                                .unwrap_or_default();
                             let waiting = self.hotkey_capture == HotkeyCapture::Button
-                                && self.selected_hotkey_button.as_deref() == Some(id.as_str());
-                            let changed = self.button_changed(&id);
-                            let clash = !letter.is_empty() && clash_letters.contains(&letter);
+                                && self.selected_hotkey_button.as_deref() == Some(file_id.as_str())
+                                && self.selected_hotkey_button_slot == Some(slot);
+                            let changed = self.button_changed(&file_id);
+                            let clash = letter != '\0' && clash_letters.contains(&letter);
                             let name_color = if changed { CHANGED } else { TEXT };
                             let key_text = if waiting {
                                 "...".to_string()
-                            } else if letter.is_empty() {
+                            } else if letter == '\0' {
                                 "none".to_string()
                             } else {
-                                letter.clone()
+                                letter.to_string()
                             };
                             let key_color = if waiting {
                                 HEADING
                             } else if clash {
                                 CLASH
-                            } else if letter.is_empty() {
+                            } else if letter == '\0' {
                                 QUIET
                             } else {
                                 TEXT
                             };
-                            let selected =
-                                self.selected_hotkey_button.as_deref() == Some(id.as_str());
-                            let label = format!("{id}  {key_text}");
-                            let response = ui.selectable_label(
-                                selected,
-                                RichText::new(label).color(name_color),
-                            );
-                            if response.clicked() {
-                                select_button = Some(id.clone());
-                            }
-                            if response.double_clicked() {
-                                double_button = Some(id.clone());
-                            }
-                            let _ = key_color;
+                            let selected = self.selected_hotkey_button.as_deref()
+                                == Some(file_id.as_str())
+                                && self.selected_hotkey_button_slot == Some(slot);
+
+                            ui.horizontal(|ui| {
+                                let cameo = self.ensure_hotkey_cameo(ctx, &button.button_image);
+                                let cameo_h = 22.0;
+                                let cameo_w = cameo_h * 61.0 / 48.0;
+                                if let Some(tex) = cameo {
+                                    ui.add(
+                                        egui::Image::new((tex.id(), egui::vec2(cameo_w, cameo_h)))
+                                            .fit_to_exact_size(egui::vec2(cameo_w, cameo_h)),
+                                    );
+                                } else {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(cameo_w, cameo_h),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        0.0,
+                                        egui::Color32::from_rgb(40, 44, 52),
+                                    );
+                                }
+                                let response = hotkey_binding_row(
+                                    ui,
+                                    selected,
+                                    &button.display_name,
+                                    name_color,
+                                    &key_text,
+                                    key_color,
+                                );
+                                if response.clicked() {
+                                    select_button = Some((file_id.clone(), slot));
+                                }
+                                if response.double_clicked() {
+                                    double_button = Some((file_id.clone(), slot));
+                                }
+                            });
                         }
                     });
                 ui.separator();
@@ -4231,17 +5165,32 @@ impl ModManagerApp {
         ui.add_space(4.0);
         ui.label(RichText::new(&self.hotkey_note).color(QUIET).size(12.0));
 
+        if let Some(i) = new_faction {
+            self.hotkey_faction = i;
+            self.hotkey_object = 0;
+            self.selected_hotkey_button = None;
+            self.selected_hotkey_button_slot = None;
+            self.refresh_hotkey_note();
+        }
+        if let Some(i) = new_object {
+            self.hotkey_object = i;
+            self.selected_hotkey_button = None;
+            self.selected_hotkey_button_slot = None;
+            self.refresh_hotkey_note();
+        }
         if let Some(id) = select_command {
             self.selected_hotkey_command = Some(id);
             self.selected_hotkey_button = None;
+            self.selected_hotkey_button_slot = None;
             self.hotkey_active = HotkeyActive::Commands;
             if self.hotkey_capture != HotkeyCapture::None {
                 self.hotkey_capture = HotkeyCapture::None;
             }
             self.refresh_hotkey_note();
         }
-        if let Some(id) = select_button {
+        if let Some((id, slot)) = select_button {
             self.selected_hotkey_button = Some(id);
+            self.selected_hotkey_button_slot = Some(slot);
             self.selected_hotkey_command = None;
             self.hotkey_active = HotkeyActive::Buttons;
             if self.hotkey_capture != HotkeyCapture::None {
@@ -4252,10 +5201,12 @@ impl ModManagerApp {
         if let Some(id) = double_command {
             self.selected_hotkey_command = Some(id);
             self.selected_hotkey_button = None;
+            self.selected_hotkey_button_slot = None;
             self.hotkey_active = HotkeyActive::Commands;
             self.start_hotkey_capture();
-        } else if let Some(id) = double_button {
+        } else if let Some((id, slot)) = double_button {
             self.selected_hotkey_button = Some(id);
+            self.selected_hotkey_button_slot = Some(slot);
             self.selected_hotkey_command = None;
             self.hotkey_active = HotkeyActive::Buttons;
             self.start_hotkey_capture();
@@ -4266,33 +5217,35 @@ impl ModManagerApp {
         if clear_key {
             match self.hotkey_active {
                 HotkeyActive::Commands => {
-                    self.apply_command_binding(HotkeyBinding::none(), false);
+                    self.try_apply_command_binding(HotkeyBinding::none(), false);
                 }
                 HotkeyActive::Buttons => {
-                    self.apply_button_letter(None, false);
+                    self.try_apply_button_letter(None, false);
                 }
             }
         }
         if game_key {
             match self.hotkey_active {
                 HotkeyActive::Commands => {
-                    self.apply_command_binding(HotkeyBinding::none(), true);
+                    self.try_apply_command_binding(HotkeyBinding::none(), true);
                 }
                 HotkeyActive::Buttons => {
-                    self.apply_button_letter(None, true);
+                    self.try_apply_button_letter(None, true);
                 }
             }
         }
     }
 }
 
-impl eframe::App for ModManagerApp {
+impl eframe::App for GameLauncherApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         Self::enforce_viewport_aspect(ctx);
         self.refresh_hero_texture(ctx);
         theme::apply_visuals(ctx, &self.launcher_theme);
         self.poll_hotkey_capture(ctx);
         self.poll_pending_install(ctx);
+        self.poll_pending_patch(ctx);
+        self.poll_running_game(ctx);
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -4334,8 +5287,62 @@ impl eframe::App for ModManagerApp {
 
         self.show_delete_confirm(ctx);
         self.show_about_dialog(ctx);
+        self.show_hotkey_conflict_dialog(ctx);
         self.show_catalog_dialog(ctx);
+        self.show_patch_progress_dialog(ctx);
     }
+}
+
+/// Full-width Hotkeys list row: label on the left, binding on the far right.
+fn hotkey_binding_row(
+    ui: &mut egui::Ui,
+    selected: bool,
+    label: &str,
+    label_color: egui::Color32,
+    key: &str,
+    key_color: egui::Color32,
+) -> egui::Response {
+    const GAP: f32 = 12.0;
+    const PAD_X: f32 = 4.0;
+    let row_h = ui.spacing().interact_size.y.max(18.0);
+    let full_w = ui.available_width().max(1.0);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(full_w, row_h), egui::Sense::click());
+
+    let visuals = ui.style().interact_selectable(&response, selected);
+    if selected || response.hovered() {
+        ui.painter()
+            .rect_filled(rect, visuals.corner_radius, visuals.bg_fill);
+    }
+
+    let font_id = egui::TextStyle::Body.resolve(ui.style());
+    let painter = ui.painter_at(rect);
+    let key_galley = painter.layout_no_wrap(key.to_owned(), font_id.clone(), key_color);
+    let key_w = key_galley.size().x;
+    let label_max_w = (rect.width() - PAD_X * 2.0 - key_w - GAP).max(0.0);
+
+    let mut label_job = egui::text::LayoutJob::simple(
+        label.to_owned(),
+        font_id,
+        label_color,
+        f32::INFINITY,
+    );
+    label_job.wrap = egui::text::TextWrapping::truncate_at_width(label_max_w);
+    let label_galley = painter.layout_job(label_job);
+    let label_y = rect.center().y - label_galley.size().y * 0.5;
+    painter.galley(
+        egui::pos2(rect.left() + PAD_X, label_y),
+        label_galley,
+        label_color,
+    );
+    let key_y = rect.center().y - key_galley.size().y * 0.5;
+    painter.galley(
+        egui::pos2(rect.right() - PAD_X - key_w, key_y),
+        key_galley,
+        key_color,
+    );
+
+    response
 }
 
 /// Accent-bordered download progress strip (catalog dialog).
@@ -4629,6 +5636,7 @@ fn bool_toggle(ui: &mut egui::Ui, ini: &mut OptionsIni, key: &str, label: &str) 
     }
     if response.changed() {
         ini.set_bool(key, value);
+        graphics_quality::mark_custom_if_quality_touched(ini, key);
     }
 }
 
@@ -4649,6 +5657,7 @@ fn inverted_bool_toggle(
     }
     if response.changed() {
         ini.set_bool(key, !value);
+        graphics_quality::mark_custom_if_quality_touched(ini, key);
     }
 }
 
@@ -4679,6 +5688,7 @@ fn int_slider(
     }
     if response.changed() {
         ini.set_i32(key, value);
+        graphics_quality::mark_custom_if_quality_touched(ini, key);
     }
 }
 
@@ -4710,6 +5720,7 @@ fn inverted_int_slider(
     if response.changed() {
         let clamped = value.clamp(lo, hi);
         ini.set_i32(key, hi - (clamped - lo));
+        graphics_quality::mark_custom_if_quality_touched(ini, key);
     }
 }
 
@@ -4732,6 +5743,7 @@ fn enum_combo(ui: &mut egui::Ui, ini: &mut OptionsIni, key: &str, label: &str, e
     }
     if index != before {
         ini.set_i32(key, index);
+        graphics_quality::mark_custom_if_quality_touched(ini, key);
     }
 }
 
@@ -4747,7 +5759,7 @@ fn string_field(ui: &mut egui::Ui, ini: &mut OptionsIni, key: &str, label: &str)
     }
 }
 
-fn string_enum_combo(
+fn detail_preset_combo(
     ui: &mut egui::Ui,
     ini: &mut OptionsIni,
     key: &str,
@@ -4780,7 +5792,41 @@ fn string_enum_combo(
         response.response.on_hover_text(tip);
     }
     if index != before {
-        ini.set_string(key, values[index].to_string());
+        let preset = values[index].to_string();
+        ini.set_string(key, preset);
+        if let Some(step) = graphics_quality::preset_step(values[index]) {
+            graphics_quality::apply_quality_step(ini, step, false);
+        }
+    }
+}
+
+fn graphics_quality_slider(ui: &mut egui::Ui, ini: &mut OptionsIni) {
+    let default = graphics_quality::ANCHOR_HIGH;
+    let mut step = ini
+        .get_i32("GraphicsQuality")
+        .unwrap_or(default)
+        .clamp(0, 10);
+    ui.label("Performance / Quality");
+    let avail = ui.available_width().min(ui.max_rect().width()).max(1.0);
+    const VALUE_RESERVE: f32 = 56.0;
+    ui.spacing_mut().slider_width = (avail - VALUE_RESERVE).max(24.0);
+    let mut response = ui.add(
+        egui::Slider::new(&mut step, 0..=10)
+            .integer()
+            .trailing_fill(true)
+            .handle_shape(egui::style::HandleShape::Circle),
+    );
+    if let Some(tip) = options_tooltips::for_control("GraphicsQuality") {
+        response = response.on_hover_text(tip);
+    }
+    if response.changed() {
+        ini.set_i32("GraphicsQuality", step);
+        graphics_quality::apply_quality_step(ini, step, false);
+        if let Some(preset) = graphics_quality::detail_preset_for_step(step) {
+            ini.set_string("StaticGameLOD", preset);
+        } else {
+            ini.set_string("StaticGameLOD", "Custom");
+        }
     }
 }
 
@@ -4796,13 +5842,6 @@ const SETTINGS_DEFAULTS: &[(&str, &str)] = &[
     ("HDTextures", "Yes"),
     ("FullDetailAtDistance", "Yes"),
     ("ClassicGraphics", "No"),
-    ("DynamicLOD", "Yes"),
-    ("UseShadowVolumes", "No"),
-    ("UseShadowDecals", "No"),
-    ("UseLightMap", "No"),
-    ("ShowTrees", "No"),
-    ("ShowSoftWaterEdge", "Yes"),
-    ("MaxParticleCount", "0"),
     ("MasterVolume", "100"),
     ("SFXVolume", "100"),
     ("VoiceVolume", "100"),

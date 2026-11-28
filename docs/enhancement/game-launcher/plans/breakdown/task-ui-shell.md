@@ -7,7 +7,7 @@ Parallel: no
 
 ## Objective
 
-Replace ModManager egui layout with Game Launcher pages matching locked plan + canvas IA.
+Replace Game Launcher egui layout with pages matching locked plan + canvas IA.
 
 ## Canvas / screenshot lock sources
 
@@ -35,9 +35,9 @@ Replace ModManager egui layout with Game Launcher pages matching locked plan + c
 
 ## Owned files
 
-- `Tools/ModManager/src/app.rs`
-- `Tools/ModManager/src/main.rs`
-- `Tools/ModManager/tauri.conf.json`
+- `Tools/GameLauncher/src/app.rs`
+- `Tools/GameLauncher/src/main.rs`
+- `Tools/GameLauncher/tauri.conf.json`
 - Touch other src only for wiring imports
 
 ## Ordered steps

@@ -439,6 +439,10 @@ public:
 	enum FormationID getFormationID(void) const {return m_formationID;}
 	void setFormationOffset(const Coord2D& offset) {m_formationOffset = offset;}
 	void getFormationOffset(Coord2D* offset) const {*offset = m_formationOffset;}
+	void setFormationFacing(Real facing) {m_formationFacing = facing;}
+	Real getFormationFacing(void) const {return m_formationFacing;}
+	void setFormationLayout(UnsignedByte layout) { m_formationLayout = layout; }
+	UnsignedByte getFormationLayout(void) const { return m_formationLayout; }
 		
 
 //THIS FUNCTION BELONGS AT THE OBJECT LEVEL BECAUSE THERE IS AT LEAST ONE SPECIAL UNIT
@@ -899,6 +903,8 @@ private:
 	// User formations.
 	FormationID										m_formationID;
 	Coord2D												m_formationOffset;
+	Real													m_formationFacing;
+	UnsignedByte									m_formationLayout;
 
 	AsciiString										m_commandSetStringOverride;///< To allow specific object to switch command sets
 	

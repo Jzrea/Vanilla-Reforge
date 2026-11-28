@@ -2488,6 +2488,26 @@ GUI:HotkeysOnFixedKey
 "A command bar key too: it fires with the button that has it."
 END
 
+GUI:HotkeysConflictTitle
+"Key conflict"
+END
+
+GUI:HotkeysConflictBody
+"%s is already assigned to %s."
+END
+
+GUI:HotkeysConflictBodyFixed
+"%s is a command-bar key (%s). The bar button may still use the same letter."
+END
+
+GUI:HotkeysKeepOld
+"Keep Old"
+END
+
+GUI:HotkeysUseNew
+"Use New"
+END
+
 GUI:HotkeysCategorySELECTION
 "Selection"
 END
@@ -2790,6 +2810,10 @@ END
 
 GUI:HotkeysCommandTOGGLE_MOVE
 "Move (next click)"
+END
+
+GUI:HotkeysCommandTOGGLE_UNIT_ORDER_GRID
+"Unit order grid"
 END
 
 GUI:HotkeysCommandHOLD_POSITION

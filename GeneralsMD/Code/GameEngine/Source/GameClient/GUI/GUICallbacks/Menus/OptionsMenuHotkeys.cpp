@@ -22,17 +22,24 @@
 // The options menu's Hotkeys page: what the launcher's Hotkeys page does, inside the game.  Every
 // command on the left with its chord, and on the right the command bar of one building or unit,
 // picked by general and object, with each button's letter.  A double click, Enter or Change waits for
-// the key; Esc lets go.  Nothing is written until Accept, which writes Hotkeys.ini in the user data
-// folder in the launcher's own format (Hotkeys_format in HotKey.cpp) and reads every key again, so a
-// key changed from Esc > Options in a match counts from the next press.  The bars are found the way
+// the key; Esc lets go.  The page edits the keyboard scheme of the layout the HudLayout combo shows
+// (hotkeySchemeForHudLayout), Classic in Hotkeys.ini, Red Alert in HotkeysRedAlert.ini
+// (HotkeyScheme_fileName); picking the other layout puts this scheme's edits aside and shows the other's.  Nothing is written until Accept, which writes
+// each scheme's file that changed, in the user data folder in the launcher's own format
+// (Hotkeys_format in HotKey.cpp), and reads every key again, so a key changed from Esc > Options in a
+// match counts from the next press.  The bars are found the way
 // the launcher finds them (hotkeys.js, loadHotbars): from each playable general's starting building
 // and unit through every build button, in the engine's own templates instead of the INI text.
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "zhio.h"
+
+#include <utility>
 
 #include "Common/FileSystem.h"
 #include "Common/file.h"
 #include "Common/GlobalData.h"
+#include "Common/OptionsCatalog.h"
 #include "Common/PlayerTemplate.h"
 #include "Common/Registry.h"
 #include "Common/ThingFactory.h"
@@ -45,7 +52,10 @@
 #include "GameClient/GameText.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/HotKey.h"
+#include "GameClient/HotkeyScheme.h"
 #include "GameClient/KeyDefs.h"
+#include "GameClient/GadgetPushButton.h"
+#include "GameClient/MessageBox.h"
 #include "GameClient/MetaEvent.h"
 #include "GameClient/UIStyle.h"
 
@@ -79,6 +89,7 @@ const Color &CHANGED_COLOR = UIStyle::GOLD;
 const Color CLASH_COLOR = GameMakeColor( 255, 104, 72, 255 );
 const Color &QUIET_COLOR = UIStyle::MUTED;
 const WideChar WAITING[] = u"...";	///< the key cell while a key is awaited; the note under the lists says what to press
+const WideChar CHORD_HINT[] = u"Hold Ctrl, Alt or Shift with a key.";
 
 GameWindow *s_parent = NULL;
 GameWindow *s_commandList = NULL;
@@ -89,13 +100,28 @@ GameWindow *s_note = NULL;
 GameWindow *s_change = NULL;
 GameWindow *s_clear = NULL;
 GameWindow *s_default = NULL;
+GameWindow *s_schemeCombo = NULL;	///< the catalog's HudLayout combo, on another page; the page follows its layout's scheme
 
+// the shown scheme's keys
 std::vector< HotkeyCommandRow > s_rows;
 HotkeysFile s_file;
-std::string s_fileText;		///< Hotkeys.ini as the page opened, to write only what changed
+std::string s_fileText;		///< the scheme's file as the page opened, to write only what changed
 std::map< std::string, HotkeyBinding > s_launcherCommands;
 std::map< std::string, std::string > s_launcherButtons;
 std::vector< BarFaction > s_factions;
+
+/// A scheme's keys while the other is shown; the shown one's slot holds nothing until it is put aside.
+struct SchemeKeys
+{
+	std::vector< HotkeyCommandRow > rows;
+	HotkeysFile file;
+	std::string fileText;
+	std::map< std::string, HotkeyBinding > launcherCommands;
+	std::map< std::string, std::string > launcherButtons;
+};
+SchemeKeys s_stash[ HOTKEY_SCHEME_COUNT ];
+Int s_scheme = HOTKEY_SCHEME_CLASSIC;			///< the scheme shown, HOTKEY_SCHEME_*
+Int s_openScheme = HOTKEY_SCHEME_CLASSIC;	///< the scheme in force when the page opened
 
 Int s_active = 0;					///< the list touched last: 0 the commands, 1 the bar
 Int s_commandRow = -1;		///< index into s_rows
@@ -103,6 +129,12 @@ const CommandButton *s_button = NULL;
 CaptureKind s_capture = CAPTURE_NONE;
 std::string s_holdCandidate;	///< a hold's capture: the modifier pressed alone so far, "-" once anything else was
 Bool s_filling = FALSE;
+HotkeyBinding s_pendingBinding;	///< a captured key awaiting conflict resolution
+Bool s_pendingBindingValid = FALSE;
+std::string s_pendingCommandId;		///< command id being bound when the conflict dialog is open
+std::string s_pendingButtonName;	///< bar button name being bound when the conflict dialog is open
+std::vector< std::string > s_pendingStealCommandIds;	///< unbind these on Use New
+std::vector< std::string > s_pendingStealButtonIds;		///< write NONE on these bar buttons on Use New
 
 UnicodeString wide( const std::string& text )
 {
@@ -123,15 +155,41 @@ std::string readText( const char *path )
 	return text;
 }
 
-AsciiString hotkeysPath( void )
+AsciiString hotkeysPath( Int scheme )
 {
 	AsciiString path = TheGlobalData->getPath_UserData();
-	path.concat( "Hotkeys.ini" );
+	path.concat( HotkeyScheme_fileName( scheme ) );
 	return path;
 }
 
-/// What a command answers to in a match with the keys on the page: the player's, else the launcher's
-/// part of the file, else the game's own.  The launcher's own defaults reach the game only from its part.
+/// The shown keys and scheme's stash change places.
+void swapShown( Int scheme )
+{
+	SchemeKeys& stash = s_stash[ scheme ];
+	s_rows.swap( stash.rows );
+	std::swap( s_file, stash.file );
+	s_fileText.swap( stash.fileText );
+	s_launcherCommands.swap( stash.launcherCommands );
+	s_launcherButtons.swap( stash.launcherButtons );
+}
+
+/// A scheme's rows and file into the shown keys: Classic's with Hotkeys.ini's launcher part, Red
+/// Alert's rows with its defaults in place of the game's own.
+void loadShown( Int scheme, const std::string& commandMapText )
+{
+	s_rows = Hotkeys_commandRows( commandMapText );
+	if( scheme != HOTKEY_SCHEME_CLASSIC )
+		HotkeyScheme_applyToRows( s_rows, scheme );
+	const AsciiString path = hotkeysPath( scheme );
+	s_fileText = TheFileSystem->doesFileExist( path.str() ) ? readText( path.str() ) : std::string();
+	s_file = Hotkeys_parse( s_fileText, s_rows );
+	s_launcherCommands.clear();
+	s_launcherButtons.clear();
+	Hotkeys_launcherKeys( s_file.launcherPart, &s_launcherCommands, &s_launcherButtons );
+}
+
+/// What a command answers to on the page (and in the launcher): the player's override, else the
+/// launcher's part of the file, else the row's own key (scheme / CommandMap / launcher defaults).
 HotkeyBinding bindingOf( const HotkeyCommandRow& row )
 {
 	std::map< std::string, HotkeyBinding >::const_iterator mine = s_file.commands.find( row.id );
@@ -140,7 +198,7 @@ HotkeyBinding bindingOf( const HotkeyCommandRow& row )
 	std::map< std::string, HotkeyBinding >::const_iterator launcher = s_launcherCommands.find( row.id );
 	if( launcher != s_launcherCommands.end() )
 		return launcher->second;
-	return row.launcherDefault ? HotkeyBinding() : row.binding;
+	return row.binding;
 }
 
 /// One letter as text, upper case; empty for 0.
@@ -222,7 +280,7 @@ UnicodeString buttonKeyText( const BarObject *object, Int slot, const std::map< 
 		types[ each ] = object->slots[ each ] ? object->slots[ each ]->getCommandType() : GUI_COMMAND_NONE;
 	HotKeyManager::commandBarUpgradeRanks( types, BAR_SLOTS, ranks );
 	const WideChar letter = HotKeyManager::buttonKeyIn( button->getName(),
-		TheGameText->fetchEnglishHotKey( button->getTextLabel() ), button->getCommandType(), keys, slot, ranks[ slot ] );
+		TheGameText->fetchEnglishHotKey( button->getTextLabel() ), button->getCommandType(), keys, slot, ranks[ slot ], s_scheme );
 	return letterText( letter );
 }
 
@@ -276,31 +334,19 @@ void findBars( void )
 			const CommandSet *set = thing ? TheControlBar->findCommandSet( thing->friend_getCommandSetString() ) : NULL;
 			if( set == NULL )
 				continue;
-			const CommandButton *slots[ MAX_COMMANDS_PER_SET ];
-			Int types[ MAX_COMMANDS_PER_SET ];
-			for( Int slot = 0; slot < MAX_COMMANDS_PER_SET; slot++ )
-			{
-				const CommandButton *button = set->getCommandButton( slot );
-				slots[ slot ] = ( button && !BitTest( button->getOptions(), SCRIPT_ONLY ) ) ? button : NULL;
-				types[ slot ] = slots[ slot ] ? slots[ slot ]->getCommandType() : GUI_COMMAND_NONE;
-			}
-			// the windows as the bar fills them (ControlBar::populateCommand), so a slot here is the
-			// slot a Name@slot key and the grid's letters mean: a set's button past the bar's
-			// windows moves into an empty one.  A mod's wide bar has all eighteen.
-			Bool windowed[ MAX_COMMANDS_PER_SET ];
-			Int shown[ MAX_COMMANDS_PER_SET ];
-			for( Int slot = 0; slot < MAX_COMMANDS_PER_SET; slot++ )
-				windowed[ slot ] = TheControlBar->hasCommandWindow( slot );
-			ControlBar_fitCommandSlots( types, windowed, MAX_COMMANDS_PER_SET, shown );
 			BarObject object;
 			object.building = thing->isKindOf( KINDOF_STRUCTURE );
 			Bool any = FALSE;
 			for( Int slot = 0; slot < BAR_SLOTS; slot++ )
 			{
-				object.slots[ slot ] = shown[ slot ] >= 0 ? slots[ shown[ slot ] ] : NULL;
+				// the windows as the bar fills them (ControlBar::populateCommand), so a slot here is the
+				// slot a Name@slot key and the grid's letters mean
+				const CommandButton *button = set->getCommandButton( slot );
+				if( !TheControlBar->hasCommandWindow( slot ) || ( button && BitTest( button->getOptions(), SCRIPT_ONLY ) ) )
+					button = NULL;
+				object.slots[ slot ] = button;
 				// a button with no picture is a blank cell on the bar that still holds its key and its
 				// place among the upgrades; it is not listed, and what only it builds is not reached
-				const CommandButton *button = object.slots[ slot ];
 				if( button == NULL || button->getButtonImage() == NULL )
 					continue;
 				any = TRUE;
@@ -364,17 +410,36 @@ std::vector< UnicodeString > sameChord( const HotkeyCommandRow& row )
 	if( binding.key.empty() && binding.modifiers == "NONE" )
 		return others;
 	for( size_t each = 0; each < s_rows.size(); each++ )
-		if( !s_rows[ each ].barOnly && s_rows[ each ].id != row.id && bindingOf( s_rows[ each ] ) == binding )
+		if( !s_rows[ each ].barOnly && s_rows[ each ].id != row.id && Hotkeys_canClash( row.id, s_rows[ each ].id )
+				&& bindingOf( s_rows[ each ] ) == binding )
 			others.push_back( commandName( s_rows[ each ] ) );
 	return others;
 }
 
-/// A bare letter one of the bar's fixed orders owns (stop on S excepted, being the same order).
+/// True only when the *open* bar shows a button whose fixed-order letter is this bare key.
+/// Combat drop's C is Chinook-only — not a wide-game reservation from HotkeyScheme_fixedLetters alone.
 Bool onFixedKey( const HotkeyCommandRow& row, const HotkeyBinding& binding )
 {
-	static const char FIXED[] = "ASGYVNCH";
-	return binding.modifiers == "NONE" && binding.key.size() == 5 && binding.key.compare( 0, 4, "KEY_" ) == 0
-		&& strchr( FIXED, binding.key[ 4 ] ) != NULL && !( row.id == "STOP" && binding.key == "KEY_S" );
+	if( binding.modifiers != "NONE" || binding.key.size() != 5 || binding.key.compare( 0, 4, "KEY_" ) != 0 )
+		return FALSE;
+	if( row.id == "STOP" && binding.key == "KEY_S" )
+		return FALSE;
+	const char letter = binding.key[ 4 ];
+	if( strchr( HotkeyScheme_fixedLetters( s_scheme ), letter ) == NULL )
+		return FALSE;
+	const BarObject *object = selectedObject();
+	if( object == NULL )
+		return FALSE;
+	for( Int slot = 0; slot < BAR_SLOTS; slot++ )
+	{
+		const CommandButton *button = object->slots[ slot ];
+		if( button == NULL )
+			continue;
+		const WideChar fixed = HotKeyManager::fixedKey( button->getName(), button->getCommandType(), s_scheme );
+		if( fixed != 0 && toupper( (unsigned char)fixed ) == toupper( (unsigned char)letter ) )
+			return TRUE;
+	}
+	return FALSE;
 }
 
 UnicodeString joined( const std::vector< UnicodeString >& names )
@@ -389,12 +454,128 @@ UnicodeString joined( const std::vector< UnicodeString >& names )
 	return out;
 }
 
+/// The commands holding the same chord as `binding`, by name.
+std::vector< UnicodeString > commandChordOwners( const std::string& exceptId, const HotkeyBinding& binding, Bool useCanClash )
+{
+	std::vector< UnicodeString > others;
+	if( binding.key.empty() && binding.modifiers == "NONE" )
+		return others;
+	for( size_t each = 0; each < s_rows.size(); each++ )
+	{
+		const HotkeyCommandRow& row = s_rows[ each ];
+		if( row.barOnly || row.id == exceptId )
+			continue;
+		if( useCanClash && !Hotkeys_canClash( exceptId, row.id ) )
+			continue;
+		if( bindingOf( row ) == binding )
+			others.push_back( commandName( row ) );
+	}
+	return others;
+}
+
+/// Bar buttons on the open bar already using this bare letter.  `playerAssignedOnly` skips fixed-order
+/// / label defaults (combat drop on C, stop on S, …): those are not listed as command bindings, so they
+/// must not block assigning the same bare letter to a CommandMap row.  Player/launcher button overrides
+/// still clash.  `buttonIds` receives HotKeyManager::fileButtonName entries for steal.
+void barLetterOwners( const BarObject *object, const HotkeyBinding& binding, const CommandButton *except,
+	Bool playerAssignedOnly, std::vector< UnicodeString > *owners, std::vector< std::string > *buttonIds )
+{
+	owners->clear();
+	if( buttonIds )
+		buttonIds->clear();
+	if( object == NULL || binding.modifiers != "NONE" || binding.key.size() != 5 || binding.key.compare( 0, 4, "KEY_" ) != 0 )
+		return;
+	const UnicodeString letter = letterText( (WideChar)binding.key[ 4 ] );
+	if( letter.isEmpty() )
+		return;
+	const std::map< std::string, WideChar > keys = buttonKeys();
+	for( Int slot = 0; slot < BAR_SLOTS; slot++ )
+	{
+		const CommandButton *button = object->slots[ slot ];
+		if( button == NULL || button == except )
+			continue;
+		if( buttonKeyText( object, slot, keys ) != letter )
+			continue;
+		if( playerAssignedOnly )
+		{
+			AsciiString lower = button->getName();
+			lower.toLower();
+			// buttonKeys stores lower-case names; absence means fixed/label/grid default, not a player bind
+			if( keys.find( lower.str() ) == keys.end() )
+				continue;
+		}
+		owners->push_back( buttonName( button ) );
+		if( buttonIds )
+			buttonIds->push_back( HotKeyManager::fileButtonName( button->getName() ) );
+	}
+}
+
+struct PendingConflict
+{
+	std::vector< UnicodeString > commandOwners;
+	std::vector< UnicodeString > barOwners;
+	std::vector< std::string > barButtonIds;	///< file names to write NONE on Use New
+	std::vector< std::string > commandIds;		///< command ids to unbind on Use New
+	Bool fixedKey;
+};
+
+Bool conflictPresent( const PendingConflict& conflict )
+{
+	return !conflict.commandOwners.empty() || !conflict.barOwners.empty();
+}
+
+UnicodeString conflictOwners( const PendingConflict& conflict )
+{
+	std::vector< UnicodeString > names = conflict.commandOwners;
+	for( size_t each = 0; each < conflict.barOwners.size(); each++ )
+		names.push_back( conflict.barOwners[ each ] );
+	return joined( names );
+}
+
+PendingConflict commandConflict( const HotkeyCommandRow& row, const HotkeyBinding& binding )
+{
+	PendingConflict conflict;
+	conflict.commandOwners = commandChordOwners( row.id, binding, TRUE );
+	conflict.commandIds.clear();
+	for( size_t each = 0; each < s_rows.size(); each++ )
+	{
+		const HotkeyCommandRow& other = s_rows[ each ];
+		if( other.barOnly || other.id == row.id || !Hotkeys_canClash( row.id, other.id ) )
+			continue;
+		if( bindingOf( other ) == binding )
+			conflict.commandIds.push_back( other.id );
+	}
+	// Fixed combat-drop C etc. are defaults, not listed bindings — do not block command assign.
+	barLetterOwners( selectedObject(), binding, NULL, TRUE, &conflict.barOwners, &conflict.barButtonIds );
+	conflict.fixedKey = onFixedKey( row, binding );
+	return conflict;
+}
+
+PendingConflict buttonConflict( const HotkeyBinding& binding )
+{
+	PendingConflict conflict;
+	conflict.commandOwners = commandChordOwners( std::string(), binding, FALSE );
+	conflict.commandIds.clear();
+	for( size_t each = 0; each < s_rows.size(); each++ )
+	{
+		const HotkeyCommandRow& other = s_rows[ each ];
+		if( other.barOnly )
+			continue;
+		if( bindingOf( other ) == binding )
+			conflict.commandIds.push_back( other.id );
+	}
+	// Button↔button still sees fixed letters on the open bar (same letter, two buttons).
+	barLetterOwners( selectedObject(), binding, s_button, FALSE, &conflict.barOwners, &conflict.barButtonIds );
+	conflict.fixedKey = FALSE;
+	return conflict;
+}
+
 void fillCommands( void )
 {
 	s_filling = TRUE;
 	const Int top = GadgetListBoxGetTopVisibleEntry( s_commandList );
 	GadgetListBoxReset( s_commandList );
-	static const char *const ORDER[] = { "SELECTION", "TEAM", "INFORMATION", "CONTROL", "INTERFACE", "SHORTCUTS", "GRID", "MISC" };
+	static const char *const ORDER[] = { "SELECTION", "TEAM", "INFORMATION", "CONTROL", "INTERFACE", "SHORTCUTS", "GRID", "OBSERVER", "MISC" };
 	Int selectedRow = -1;
 	for( size_t category = 0; category < sizeof( ORDER ) / sizeof( ORDER[ 0 ] ); category++ )
 	{
@@ -446,10 +627,10 @@ void fillButtons( void )
 	}
 	const std::map< std::string, WideChar > keys = buttonKeys();
 	const std::map< KeyText, std::vector< UnicodeString > > clashes = barClashes( object );
-	// a cameo is 61 by 48 on the bar; a third of that keeps a bar's rows, eighteen on a mod's wide one, to a short scroll
+	// a cameo is 61 by 48 on the bar; a third of that keeps a bar's rows to a short scroll
 	const Int height = 22;
 	Int selectedRow = -1;
-	// the bar's own order: two rows, seven or nine across, read down each column, 1 over 2
+	// the bar's own order: two rows, seven across, read down each column, 1 over 2
 	for( Int slot = 0; slot < BAR_SLOTS; slot++ )
 	{
 		const CommandButton *button = object->slots[ slot ];
@@ -457,7 +638,7 @@ void fillButtons( void )
 			continue;
 		const UnicodeString key = buttonKeyText( object, slot, keys );
 		const Bool waiting = s_capture == CAPTURE_BUTTON && button == s_button;
-		const Bool changed = s_file.buttons.count( HotKeyManager::fileButtonName( button->getName() ) ) != 0;
+		const Bool changed = s_file.buttons.count( button->getName().str() ) != 0;
 		const Int at = GadgetListBoxAddEntryImage( s_buttonList, button->getButtonImage(), -1, 0, height, height * 61 / 48 );
 		GadgetListBoxAddEntryText( s_buttonList, buttonName( button ), changed ? CHANGED_COLOR : TEXT_COLOR, at, 1 );
 		GadgetListBoxAddEntryText( s_buttonList,
@@ -509,7 +690,14 @@ void updateNote( void )
 		changed = s_file.commands.count( row.id ) != 0;
 		canChange = TRUE;
 		if( s_capture == CAPTURE_COMMAND )
+		{
 			note = TheGameText->fetch( row.hold ? "GUI:HotkeysPressHold" : "GUI:HotkeysPressKey" );
+			if( !row.hold )
+			{
+				note.concat( u" " );
+				note.concat( CHORD_HINT );
+			}
+		}
 		else
 		{
 			note.format( u"%s: %s.", commandName( row ).str(), chordOf( binding ).str() );
@@ -536,8 +724,8 @@ void updateNote( void )
 	}
 	else if( s_active == 1 && s_button )
 	{
-		const WideChar fixed = HotKeyManager::fixedKey( s_button->getName(), s_button->getCommandType() );
-		const std::string name = HotKeyManager::fileButtonName( s_button->getName() );
+		const WideChar fixed = HotKeyManager::fixedKey( s_button->getName(), s_button->getCommandType(), s_scheme );
+		const std::string name = s_button->getName().str();
 		changed = s_file.buttons.count( name ) != 0;
 		canChange = TRUE;
 		if( s_capture == CAPTURE_BUTTON )
@@ -568,7 +756,17 @@ void updateNote( void )
 			note.concat( line );
 		}
 	}
-	GadgetStaticTextSetText( s_note, note );
+	// which scheme's keys these are comes first, the combo that picks it being on another page
+	AsciiString schemeLabel;
+	schemeLabel.format( "GUI:HotkeyScheme%d", s_scheme );
+	UnicodeString shown;
+	shown.format( TheGameText->fetch( "GUI:HotkeysEditingScheme" ), TheGameText->fetch( schemeLabel ).str() );
+	if( !note.isEmpty() )
+	{
+		shown.concat( u" " );
+		shown.concat( note );
+	}
+	GadgetStaticTextSetText( s_note, shown );
 	s_change->winEnable( canChange );
 	s_clear->winEnable( canChange );
 	s_default->winEnable( changed );
@@ -579,6 +777,19 @@ void refresh( void )
 	fillCommands();
 	fillButtons();
 	updateNote();
+}
+
+/// The other scheme's keys on the page, this one's edits put aside until Accept or Back.
+void showScheme( Int scheme )
+{
+	swapShown( s_scheme );
+	s_scheme = scheme;
+	swapShown( s_scheme );
+	s_active = 0;
+	s_commandRow = -1;
+	s_button = NULL;
+	s_capture = CAPTURE_NONE;
+	refresh();
 }
 
 void startCapture( void )
@@ -610,13 +821,128 @@ void applySelected( const HotkeyBinding *binding, Bool backToGame )
 		setCommand( s_rows[ s_commandRow ].id, backToGame ? NULL : binding );
 	else if( s_active == 1 && s_button )
 	{
+		const std::string name = HotKeyManager::fileButtonName( s_button->getName() );
 		if( backToGame )
-			s_file.buttons.erase( HotKeyManager::fileButtonName( s_button->getName() ) );
+			s_file.buttons.erase( name );
 		else
-			s_file.buttons[ HotKeyManager::fileButtonName( s_button->getName() ) ] = binding->key.size() == 5 ? binding->key.substr( 4 ) : std::string();
+			s_file.buttons[ name ] = binding->key.size() == 5 ? binding->key.substr( 4 ) : std::string();
 	}
 	s_capture = CAPTURE_NONE;
 	refresh();
+}
+
+/// Free a bare letter on bar buttons: write Key = NONE (empty).  Erasing the override would restore
+/// fixed-order defaults (combat drop on C), so the steal would not stick.
+void unbindBarButtons( const std::vector< std::string >& buttonIds )
+{
+	for( size_t each = 0; each < buttonIds.size(); each++ )
+		s_file.buttons[ buttonIds[ each ] ] = std::string();
+}
+
+void stealPendingOwners( void )
+{
+	const HotkeyBinding none;
+	for( size_t each = 0; each < s_pendingStealCommandIds.size(); each++ )
+		setCommand( s_pendingStealCommandIds[ each ], &none );
+	unbindBarButtons( s_pendingStealButtonIds );
+}
+
+void dressConflictButtons( GameWindow *root )
+{
+	if( root == NULL )
+		return;
+	GameWindow *parent = TheWindowManager->winGetWindowFromId( root, TheNameKeyGenerator->nameToKey( AsciiString( "MessageBox.wnd:MessageBoxParent" ) ) );
+	if( parent == NULL )
+		return;
+	GameWindow *useNew = TheWindowManager->winGetWindowFromId( parent, TheNameKeyGenerator->nameToKey( AsciiString( "MessageBox.wnd:ButtonYes" ) ) );
+	GameWindow *keepOld = TheWindowManager->winGetWindowFromId( parent, TheNameKeyGenerator->nameToKey( AsciiString( "MessageBox.wnd:ButtonNo" ) ) );
+	if( useNew )
+		GadgetButtonSetText( useNew, UIStyle::capitals( TheGameText->fetch( "GUI:HotkeysUseNew" ) ) );
+	if( keepOld )
+		GadgetButtonSetText( keepOld, UIStyle::capitals( TheGameText->fetch( "GUI:HotkeysKeepOld" ) ) );
+}
+
+void hotkeysConflictUseNew( void )
+{
+	if( !s_pendingBindingValid )
+		return;
+	stealPendingOwners();
+	if( !s_pendingCommandId.empty() )
+		setCommand( s_pendingCommandId, &s_pendingBinding );
+	else if( !s_pendingButtonName.empty() )
+		s_file.buttons[ s_pendingButtonName ] = s_pendingBinding.key.size() == 5 ? s_pendingBinding.key.substr( 4 ) : std::string();
+	s_capture = CAPTURE_NONE;
+	s_pendingBindingValid = FALSE;
+	s_pendingCommandId.clear();
+	s_pendingButtonName.clear();
+	s_pendingStealCommandIds.clear();
+	s_pendingStealButtonIds.clear();
+	refresh();
+}
+
+void hotkeysConflictKeepOld( void )
+{
+	s_pendingBindingValid = FALSE;
+	s_pendingCommandId.clear();
+	s_pendingButtonName.clear();
+	s_pendingStealCommandIds.clear();
+	s_pendingStealButtonIds.clear();
+	refresh();
+}
+
+/// End capture, apply or ask about clashes before changing the selection.
+void proposeBinding( const HotkeyBinding *binding, Bool backToGame )
+{
+	s_capture = CAPTURE_NONE;
+	if( backToGame )
+	{
+		applySelected( NULL, TRUE );
+		return;
+	}
+	if( binding == NULL )
+		return;
+	PendingConflict conflict;
+	if( s_active == 0 && s_commandRow >= 0 )
+		conflict = commandConflict( s_rows[ s_commandRow ], *binding );
+	else if( s_active == 1 && s_button )
+		conflict = buttonConflict( *binding );
+	else
+	{
+		applySelected( binding, FALSE );
+		return;
+	}
+	if( !conflictPresent( conflict ) )
+	{
+		applySelected( binding, FALSE );
+		return;
+	}
+	s_pendingBinding = *binding;
+	s_pendingBindingValid = TRUE;
+	s_pendingCommandId.clear();
+	s_pendingButtonName.clear();
+	s_pendingStealCommandIds = conflict.commandIds;
+	s_pendingStealButtonIds = conflict.barButtonIds;
+	if( s_active == 0 && s_commandRow >= 0 )
+		s_pendingCommandId = s_rows[ s_commandRow ].id;
+	else if( s_active == 1 && s_button )
+		s_pendingButtonName = HotKeyManager::fileButtonName( s_button->getName() );
+	UnicodeString owners = conflictOwners( conflict );
+	if( owners.isEmpty() )
+		owners = TheGameText->fetch( "GUI:HotkeysNone" );
+	UnicodeString body;
+	if( conflict.fixedKey && conflictPresent( conflict ) )
+		body.format( TheGameText->fetch( "GUI:HotkeysConflictBodyFixed" ), chordOf( *binding ).str(), owners.str() );
+	else
+		body.format( TheGameText->fetch( "GUI:HotkeysConflictBody" ), chordOf( *binding ).str(), owners.str() );
+	GameWindow *box = MessageBoxYesNo( TheGameText->fetch( "GUI:HotkeysConflictTitle" ), body, hotkeysConflictUseNew, hotkeysConflictKeepOld,
+		MSG_BOX_YES );
+	dressConflictButtons( box );
+	if( box != NULL )
+	{
+		GameWindow *parent = TheWindowManager->winGetWindowFromId( box, TheNameKeyGenerator->nameToKey( AsciiString( "MessageBox.wnd:MessageBoxParent" ) ) );
+		if( parent != NULL )
+			TheWindowManager->winSetFocus( parent );
+	}
 }
 
 std::string keyName( UnsignedByte key )
@@ -647,15 +973,23 @@ void OptionsHotkeysInit( void )
 	s_change = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:ButtonHotkeyChange" ) );
 	s_clear = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:ButtonHotkeyClear" ) );
 	s_default = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:ButtonHotkeyDefault" ) );
+	s_schemeCombo = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:ComboBoxHudLayout" ) );
 
 	AsciiString commandMap;
 	commandMap.format( "Data\\%s\\CommandMap.ini", GetRegistryLanguage().str() );
-	s_rows = Hotkeys_commandRows( readText( commandMap.str() ) );
-	s_fileText = TheFileSystem->doesFileExist( hotkeysPath().str() ) ? readText( hotkeysPath().str() ) : std::string();
-	s_file = Hotkeys_parse( s_fileText, s_rows );
-	s_launcherCommands.clear();
-	s_launcherButtons.clear();
-	Hotkeys_launcherKeys( s_file.launcherPart, &s_launcherCommands, &s_launcherButtons );
+	const std::string commandMapText = readText( commandMap.str() );
+	for( Int scheme = 0; scheme < HOTKEY_SCHEME_COUNT; scheme++ )
+	{
+		loadShown( scheme, commandMapText );
+		swapShown( scheme );
+	}
+	// the scheme of the layout the combo shows, which fillCatalogWidgets has just put there
+	s_openScheme = TheGlobalData->m_hotkeyScheme;
+	Int layout = TheGlobalData->m_hudLayout;
+	if( s_schemeCombo )
+		GadgetComboBoxGetSelectedPos( s_schemeCombo, &layout );
+	s_scheme = hotkeySchemeForHudLayout( layout );
+	swapShown( s_scheme );
 	s_active = 0;
 	s_commandRow = -1;
 	s_button = NULL;
@@ -677,6 +1011,16 @@ Bool OptionsHotkeysSystem( UnsignedInt msg, GameWindow *control, WindowMsgData r
 {
 	if( s_commandList == NULL || s_filling )
 		return FALSE;
+	// the layout combo is the catalog's, so the menu goes on with it after the page follows
+	if( control != NULL && control == s_schemeCombo )
+	{
+		Int layout = -1;
+		if( msg == GCM_SELECTED )
+			GadgetComboBoxGetSelectedPos( s_schemeCombo, &layout );
+		if( layout >= 0 && layout < HUD_LAYOUT_COUNT && hotkeySchemeForHudLayout( layout ) != s_scheme )
+			showScheme( hotkeySchemeForHudLayout( layout ) );
+		return FALSE;
+	}
 	const Bool ours = control == s_commandList || control == s_buttonList || control == s_factionCombo
 		|| control == s_objectCombo || control == s_change || control == s_clear || control == s_default;
 	if( !ours )
@@ -742,6 +1086,12 @@ Bool OptionsHotkeysSystem( UnsignedInt msg, GameWindow *control, WindowMsgData r
 }
 
 //-------------------------------------------------------------------------------------------------
+Bool OptionsHotkeysIsCapturing( void )
+{
+	return s_capture != CAPTURE_NONE;
+}
+
+//-------------------------------------------------------------------------------------------------
 Bool OptionsHotkeysKey( UnsignedByte key, Int state )
 {
 	if( s_capture == CAPTURE_NONE )
@@ -774,7 +1124,7 @@ Bool OptionsHotkeysKey( UnsignedByte key, Int state )
 			else if( s_holdCandidate == alone )
 			{
 				const HotkeyBinding binding( "", alone );
-				applySelected( &binding, FALSE );
+				proposeBinding( &binding, FALSE );
 			}
 			return TRUE;
 		}
@@ -782,7 +1132,7 @@ Bool OptionsHotkeysKey( UnsignedByte key, Int state )
 		if( down && !name.empty() )
 		{
 			const HotkeyBinding binding( name, modifierName( ctrl, alt, shift ) );
-			applySelected( &binding, FALSE );
+			proposeBinding( &binding, FALSE );
 		}
 		else if( down )
 			s_holdCandidate = "-";
@@ -801,12 +1151,12 @@ Bool OptionsHotkeysKey( UnsignedByte key, Int state )
 		if( name.size() == 5 && isalnum( (unsigned char)name[ 4 ] ) )
 		{
 			const HotkeyBinding letter( name, "NONE" );
-			applySelected( &letter, FALSE );
+			proposeBinding( &letter, FALSE );
 		}
 		return TRUE;
 	}
 	const HotkeyBinding chord( name, modifierName( ctrl, alt, shift ) );
-	applySelected( &chord, FALSE );
+	proposeBinding( &chord, FALSE );
 	return TRUE;
 }
 
@@ -815,25 +1165,32 @@ void OptionsHotkeysSave( void )
 {
 	if( s_commandList == NULL )
 		return;
-	const std::string text = Hotkeys_format( s_file, s_rows );
-	// a page looked at and left alone writes nothing, so a file never written stays unwritten
-	if( text == Hotkeys_format( Hotkeys_parse( s_fileText, s_rows ), s_rows ) )
-	{
-		s_commandList = NULL;
-		return;
-	}
-	FILE *file = fopen( hotkeysPath().str(), "wb" );
-	if( file == NULL )
-	{
-		DEBUG_LOG(( "HOTKEYS: %s could not be written\n", hotkeysPath().str() ));
-		s_commandList = NULL;
-		return;
-	}
-	fwrite( text.data(), 1, text.size(), file );
-	fclose( file );
-	DEBUG_LOG(( "HOTKEYS: wrote %s from the options menu\n", hotkeysPath().str() ));
 	s_commandList = NULL;
-	HotKeyManager::reloadKeys();
+	// every scheme into the stash, the shown one included
+	swapShown( s_scheme );
+	Bool wrote = FALSE;
+	for( Int scheme = 0; scheme < HOTKEY_SCHEME_COUNT; scheme++ )
+	{
+		const SchemeKeys& keys = s_stash[ scheme ];
+		const std::string text = Hotkeys_format( keys.file, keys.rows );
+		// a page looked at and left alone writes nothing, so a file never written stays unwritten
+		if( text == Hotkeys_format( Hotkeys_parse( keys.fileText, keys.rows ), keys.rows ) )
+			continue;
+		const AsciiString path = hotkeysPath( scheme );
+		FILE *file = zh_fopen( path.str(), "wb" );
+		if( file == NULL )
+		{
+			DEBUG_LOG(( "HOTKEYS: %s could not be written\n", path.str() ));
+			continue;
+		}
+		fwrite( text.data(), 1, text.size(), file );
+		fclose( file );
+		DEBUG_LOG(( "HOTKEYS: wrote %s from the options menu\n", path.str() ));
+		wrote = TRUE;
+	}
+	// saveOptions has put the layout's scheme in force by now (set_m_hudLayout)
+	if( wrote || TheGlobalData->m_hotkeyScheme != s_openScheme )
+		HotKeyManager::reloadKeys();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -841,4 +1198,7 @@ void OptionsHotkeysClose( void )
 {
 	s_commandList = NULL;
 	s_capture = CAPTURE_NONE;
+	s_pendingBindingValid = FALSE;
+	s_pendingCommandId.clear();
+	s_pendingButtonName.clear();
 }

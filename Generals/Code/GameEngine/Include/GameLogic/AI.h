@@ -959,6 +959,8 @@ protected:
 	Bool friend_moveVehicleToPos( const Coord3D *pos, CommandSourceType cmdSource );
 	void friend_moveFormationToPos( const Coord3D *pos, CommandSourceType cmdSource );
 	Bool friend_computeGroundPath( const Coord3D *pos, CommandSourceType cmdSource );
+	/** If every AI member shares one Create Formation id, add the rest of that formation. */
+	void expandToFullUserFormation( void );
 
 private:
 	// AIGroups must be created through TheAI->createGroup()
@@ -979,5 +981,41 @@ private:
 	mutable VecObjectID	m_lastRequestedIDList;			///< this is used so we can return by reference, saving a copy
 };
 
+//-----------------------------------------------------------------------------
+/** Continuous formation escort while a leader moves, guards, or attacks (Create Formation). */
+enum FormationEscortKind
+{
+	FORMATION_ESCORT_ATTACK = 0,
+	FORMATION_ESCORT_MOVE,
+	FORMATION_ESCORT_GUARD,
+};
+
+//-----------------------------------------------------------------------------
+/** Object-free formation helpers; test harness may link these. */
+FormationID AI_sharedFormationID( const FormationID *ids, Int count );
+void AI_rotateFormationOffset( Coord2D *offset, Real deltaRadians );
+Real AI_averageFormationFacing( const Real *angles, Int count );
+void AI_formationEscortSlotPos( const Coord3D *leaderPos, const Coord2D *leaderOffset, const Coord2D *mateOffset,
+																Real formationFacing, Coord3D *goalOut );
+/** Mate destination when click anchors the primary's formation slot. */
+void AI_formationDestFromPrimary( const Coord3D *click, const Coord2D *primaryOffset, const Coord2D *mateOffset,
+																	Real formationFacing, Coord3D *mateDestOut );
+Real AI_formationEscortAheadSpeedFactor( const Coord3D *matePos, const Coord3D *slotPos, Real formationFacing,
+																					Real mateHeading );
+/** Generals has no stored formation-facing; API parity for shared helpers (no-op). */
+void AI_applyFormationFacingToID( FormationID id, const Player *owner, Real newFacing );
+/** Implied formation center: average of (world position − stored offset) over living members. */
+Bool AI_formationImpliedCenter( FormationID id, const Player *owner, Coord3D *centerOut );
+/** World slot for one member from implied center and stored offset. */
+void AI_formationWorldSlot( const Coord3D *center, const Coord2D *unitOffset, Coord3D *slotOut );
+/** True when a formation mate must pass another body to reach its station goal (object-free). */
+Bool AI_formationNeedsMatePass( const Coord3D *myPos, const Coord3D *myGoal, const Coord3D *otherPos,
+																const Coord3D *otherGoal );
+/** Flight-layer z for a formation goal at groundZ (preferred height or current z when airborne). */
+Real AI_formationAirborneDestZ( const Object *unit, Real groundZAtDest );
+/** Escort / slot z for airborne mates (leader altitude when leader is airborne). */
+Real AI_formationAirborneSlotZ( const Object *unit, const Object *leader, Real groundZAtSlot );
+/** Clamp airborne formation desired speed to the group's slowest healthy member. */
+void AI_refreshFormationMovePace( Object *obj, AIUpdateInterface *ai );
 
 #endif // _AI_H_

@@ -177,6 +177,7 @@ GameMessageDisposition HintSpyTranslator::translateGameMessage(const GameMessage
 		case GameMessage::MSG_DO_MOVETO:
 		case GameMessage::MSG_DO_ATTACKMOVETO:
 		case GameMessage::MSG_DO_FORCEMOVETO:
+		case GameMessage::MSG_DO_FORMATION_MOVE_FACING:
 		case GameMessage::MSG_ADD_WAYPOINT:
 		{
 			if( msg->getType() == GameMessage::MSG_DO_ATTACKMOVETO )

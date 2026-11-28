@@ -100,6 +100,7 @@
 
 #include "GameLogic/Armor.h"
 #include "GameLogic/AI.h"
+#include "GameLogic/AIModMap.h"
 #include "GameLogic/AIPathfind.h"		// the headless run summary reports the match's pathfinder totals
 #include "GameLogic/CaveSystem.h"
 #include "GameLogic/CrateSystem.h"
@@ -1542,6 +1543,13 @@ void GameEngine::init( int argc, char *argv[] )
 		// SideInfo and SkirmishBuildList for the fork's factions: a side named again is edited, a new one added
 		if (!skipGameplayReforged)
 			ini.load( AsciiString( "Data\\INI\\AIDataReforged.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
+		if (TheGlobalData->modReplacesRetail())
+		{
+			AIModMap::reset();
+			if (TheLocalFileSystem->doesFileExist( AsciiString( "Data\\INI\\AIModMap.ini" ).str() ))
+				ini.load( AsciiString( "Data\\INI\\AIModMap.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
+			AIModMap::bootstrap();
+		}
 		initSubsystem(TheGameLogic,"TheGameLogic", createGameLogic(), NULL);
 		initSubsystem(TheTeamFactory,"TheTeamFactory", MSGNEW("GameEngineSubsystem") TeamFactory(), NULL);
 		initFactionSubsystem(TheCrateSystem,"TheCrateSystem", MSGNEW("GameEngineSubsystem") CrateSystem(), &xferCRC, "Data\\INI\\Default\\Crate.ini", "Data\\INI\\Crate.ini");

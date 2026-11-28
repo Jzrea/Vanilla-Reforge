@@ -1674,6 +1674,10 @@ InGameUI::InGameUI()
 	m_isDragSelecting = false;
 	m_isFormationDragging = FALSE;
 	m_formationDragSpacing = FORMATION_DRAG_MIN_SPACING;
+	m_isFormationFacingDragging = FALSE;
+	m_isFacingDragPending = FALSE;
+	m_formationFacingDest.zero();
+	m_formationFacingAngle = 0.0f;
 	m_selectCount = 0;
 	m_frameSelectionChanged = 0;
   m_duringDoubleClickAttackMoveGuardHintTimer = 0;
@@ -1878,6 +1882,7 @@ InGameUI::InGameUI()
 //-------------------------------------------------------------------------------------------------
 InGameUI::~InGameUI()
 {
+	destroyFormationFacingGhosts();
 	delete TheControlBar;
 	TheControlBar = NULL;
 
@@ -3450,6 +3455,8 @@ void InGameUI::preDraw( void )
 	handleRadiusCursor();
 
 	// where the selection is headed, read fresh from the units themselves
+	if( m_isFormationFacingDragging )
+		syncFormationFacingGhosts();
 	updateOrderHints();
 
 	// the build grid under a structure waiting to be placed is not drawn here: it is terrain
@@ -4379,6 +4386,231 @@ void InGameUI::addFormationDragPoint( const ICoord2D& pt )
 	}
 
 	updateFormationHints();
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool InGameUI::selectionIsUserFormation( void ) const
+{
+	FormationID formationID = NO_FORMATION_ID;
+	Int aiCount = 0;
+
+	for( DrawableList::const_iterator it = m_selectedDrawables.begin();
+			 it != m_selectedDrawables.end(); ++it )
+	{
+		const Object *obj = ( *it )->getObject();
+		if( obj == NULL || !obj->isLocallyControlled() )
+			continue;
+
+		const AIUpdateInterface *ai = obj->getAIUpdateInterface();
+		if( ai == NULL )
+			continue;
+
+		const FormationID curID = obj->getFormationID();
+		if( aiCount == 0 )
+			formationID = curID;
+		else if( curID != formationID )
+			return FALSE;
+
+		++aiCount;
+	}
+
+	return aiCount >= 2 && formationID != NO_FORMATION_ID;
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::beginFormationFacingDrag( const Coord3D& destWorld, Real facingAngle )
+{
+	m_isFormationFacingDragging = TRUE;
+	m_formationFacingDest = destWorld;
+	m_formationFacingAngle = facingAngle;
+	syncFormationFacingGhosts();
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::updateFormationFacingDrag( const Coord3D& destWorld, Real facingAngle )
+{
+	m_formationFacingDest = destWorld;
+	m_formationFacingAngle = facingAngle;
+	syncFormationFacingGhosts();
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::clearFormationFacingDrag( void )
+{
+	destroyFormationFacingGhosts();
+	m_isFormationFacingDragging = FALSE;
+	m_isFacingDragPending = FALSE;
+	m_formationFacingDest.zero();
+	m_formationFacingAngle = 0.0f;
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::destroyFormationFacingGhosts( void )
+{
+	for( std::vector<Drawable *>::iterator it = m_formationFacingGhosts.begin();
+			 it != m_formationFacingGhosts.end(); ++it )
+	{
+		if( *it != NULL )
+			TheGameClient->destroyDrawable( *it );
+	}
+	m_formationFacingGhosts.clear();
+}
+
+//-------------------------------------------------------------------------------------------------
+extern void AI_rotateFormationOffset( Coord2D *offset, Real deltaRadians );
+extern Real AI_averageFormationFacing( const Real *angles, Int count );
+
+void InGameUI::syncFormationFacingGhosts( void )
+{
+	if( !m_isFormationFacingDragging )
+		return;
+
+	std::vector<Object *> movers;
+	FormationID sharedFormationID = NO_FORMATION_ID;
+	Bool haveFormationID = FALSE;
+	Bool formationConsistent = TRUE;
+
+	for( DrawableList::const_iterator it = m_selectedDrawables.begin();
+			 it != m_selectedDrawables.end(); ++it )
+	{
+		Object *obj = (*it)->getObject();
+		if( obj == NULL || !obj->isLocallyControlled() )
+			continue;
+
+		if( obj->getAIUpdateInterface() == NULL )
+			continue;
+
+		if( obj->isKindOf( KINDOF_IMMOBILE ) )
+			continue;
+
+		if( obj->isDisabledByType( DISABLED_HELD ) && !isForceAttackArmed() && !isForceLineHeld() && !isGuardArmed() )
+			continue;
+
+		const FormationID curID = obj->getFormationID();
+		if( !haveFormationID )
+		{
+			sharedFormationID = curID;
+			haveFormationID = TRUE;
+		}
+		else if( curID != sharedFormationID )
+			formationConsistent = FALSE;
+
+		movers.push_back( obj );
+	}
+
+	const size_t needed = movers.size();
+
+	while( m_formationFacingGhosts.size() > needed )
+	{
+		Drawable *ghost = m_formationFacingGhosts.back();
+		if( ghost != NULL )
+			TheGameClient->destroyDrawable( ghost );
+		m_formationFacingGhosts.pop_back();
+	}
+
+	while( m_formationFacingGhosts.size() < needed )
+		m_formationFacingGhosts.push_back( NULL );
+
+	const Real previewFacing = m_formationFacingAngle;
+	const Coord3D& dest = m_formationFacingDest;
+	const Bool useFormationOffsets = formationConsistent && sharedFormationID != NO_FORMATION_ID && needed >= 2;
+
+	Coord3D center;
+	center.zero();
+	Real unformedFacingBaseline = 0.0f;
+	if( needed > 1 && !useFormationOffsets )
+	{
+		std::vector<Real> facings;
+		facings.reserve( needed );
+		for( size_t i = 0; i < needed; ++i )
+		{
+			const Coord3D *objPos = movers[ i ]->getPosition();
+			center.x += objPos->x;
+			center.y += objPos->y;
+			center.z += objPos->z;
+			facings.push_back( movers[ i ]->getFormationFacing() );
+		}
+		center.x /= (Real)needed;
+		center.y /= (Real)needed;
+		center.z /= (Real)needed;
+		unformedFacingBaseline = AI_averageFormationFacing( facings.empty() ? NULL : &facings.front(),
+			(Int)facings.size() );
+	}
+	else if( needed > 1 && useFormationOffsets )
+	{
+		for( size_t i = 0; i < needed; ++i )
+		{
+			const Coord3D *objPos = movers[ i ]->getPosition();
+			center.x += objPos->x;
+			center.y += objPos->y;
+			center.z += objPos->z;
+		}
+		center.x /= (Real)needed;
+		center.y /= (Real)needed;
+		center.z /= (Real)needed;
+	}
+
+	for( size_t i = 0; i < needed; ++i )
+	{
+		Object *obj = movers[ i ];
+		const ThingTemplate *templ = obj->getTemplate();
+		Drawable *&ghost = m_formationFacingGhosts[ i ];
+
+		if( ghost != NULL && ghost->getTemplate() != templ )
+		{
+			TheGameClient->destroyDrawable( ghost );
+			ghost = NULL;
+		}
+
+		if( ghost == NULL )
+		{
+			ghost = TheThingFactory->newDrawable( templ, DRAWABLE_STATUS_NO_STATE_PARTICLES );
+			if( ghost == NULL )
+				continue;
+		}
+
+		Coord3D pos;
+		if( needed == 1 && sharedFormationID != NO_FORMATION_ID )
+		{
+			Coord2D offset;
+			obj->getFormationOffset( &offset );
+			const Real delta = normalizeAngle( previewFacing - obj->getFormationFacing() );
+			AI_rotateFormationOffset( &offset, delta );
+			pos.x = dest.x + offset.x;
+			pos.y = dest.y + offset.y;
+			pos.z = TheTerrainLogic->getGroundHeight( pos.x, pos.y );
+		}
+		else if( needed == 1 )
+		{
+			pos = dest;
+			pos.z = TheTerrainLogic->getGroundHeight( pos.x, pos.y );
+		}
+		else
+		{
+			Coord2D offset;
+			Real delta;
+			if( useFormationOffsets )
+			{
+				obj->getFormationOffset( &offset );
+				delta = normalizeAngle( previewFacing - obj->getFormationFacing() );
+			}
+			else
+			{
+				const Coord3D *objPos = obj->getPosition();
+				offset.x = objPos->x - center.x;
+				offset.y = objPos->y - center.y;
+				delta = normalizeAngle( previewFacing - unformedFacingBaseline );
+			}
+			AI_rotateFormationOffset( &offset, delta );
+			pos.x = dest.x + offset.x;
+			pos.y = dest.y + offset.y;
+			pos.z = TheTerrainLogic->getGroundHeight( pos.x, pos.y );
+		}
+
+		ghost->setPosition( &pos );
+		ghost->setOrientation( previewFacing );
+		dressPlacementPreview( ghost );
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -7286,6 +7518,37 @@ Bool InGameUI::wantsDragCircle( void ) const
 }
 
 //-------------------------------------------------------------------------------------------------
+Bool InGameUI::wantsFacingDrag( void ) const
+{
+	if( getGUICommand() != NULL || m_pendingPlaceType != NULL )
+		return FALSE;
+	if( wantsDragCircle() )
+		return FALSE;
+
+	for( DrawableList::const_iterator it = m_selectedDrawables.begin();
+			 it != m_selectedDrawables.end(); ++it )
+	{
+		const Object *obj = (*it)->getObject();
+		if( obj == NULL || !obj->isLocallyControlled() )
+			continue;
+		if( obj->getAIUpdateInterface() == NULL )
+			continue;
+		if( obj->isKindOf( KINDOF_IMMOBILE ) )
+			continue;
+		if( obj->isDisabledByType( DISABLED_HELD ) && !isForceAttackArmed() && !isForceLineHeld() && !isGuardArmed() )
+			continue;
+		return TRUE;
+	}
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool InGameUI::wantsFormationFacingDrag( void ) const
+{
+	return wantsFacingDrag();
+}
+
+//-------------------------------------------------------------------------------------------------
 /** An armed key's line (move, attack move, guard), the attack key's and Ctrl's circle and Ctrl+Shift's
 	* attack line are drawn with the left button in every mouse, the button their clicks are aimed with;
 	* the right one pans then, and its click puts the key down.  Shift's move line is a plain move and is
@@ -7866,6 +8129,44 @@ Bool InGameUI::gridPlacementOn( void ) const
 	const Bool flip = TheKeyboard && TheKeyboard->isCtrl();
 	return ( TheGlobalData->m_gridBuildPlacement != FALSE ) != flip;
 }
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI_snapOrderCoordToGrid( Coord3D *world, Bool gridOn )
+{
+	if( world == NULL || gridOn == FALSE )
+		return;
+
+	world->x = InGameUI::snapPlacementAxis( world->x, 0.0f );
+	world->y = InGameUI::snapPlacementAxis( world->y, 0.0f );
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::snapOrderToGrid( Coord3D *world ) const
+{
+	InGameUI_snapOrderCoordToGrid( world, unitOrderGridOn() );
+}  // end snapOrderToGrid
+
+//-------------------------------------------------------------------------------------------------
+Bool InGameUI::unitOrderGridOn( void ) const
+{
+	return TheGlobalData->m_gridUnitOrders != FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::toggleUnitOrderGrid( void )
+{
+	const OptionDef *def = findOptionDef( "GridUnitOrders" );
+	if( def == NULL )
+		return;
+
+	const Int value = TheGlobalData->m_gridUnitOrders ? 0 : 1;
+	def->set( value );
+
+	OptionPreferences pref;
+	pref[ AsciiString( def->iniKey ) ] = formatOptionValue( *def, value );
+	pref.write();
+
+}  // end toggleUnitOrderGrid
 
 //-------------------------------------------------------------------------------------------------
 /** Shift or alt held on the drag: a wall already tiles from any drag, so it is left to do that.

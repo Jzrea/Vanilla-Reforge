@@ -26,10 +26,10 @@ Wire Game Launcher config, Mods path derivation, scanner Maps support, and Cargo
 
 ## Owned files
 
-- `Tools/ModManager/Cargo.toml`
-- `Tools/ModManager/src/config.rs`
-- `Tools/ModManager/src/scanner.rs`
-- `Tools/ModManager/src/main.rs` / `app.rs` only as needed to compile against new config fields
+- `Tools/GameLauncher/Cargo.toml`
+- `Tools/GameLauncher/src/config.rs`
+- `Tools/GameLauncher/src/scanner.rs`
+- `Tools/GameLauncher/src/main.rs` / `app.rs` only as needed to compile against new config fields
 
 ## Ordered steps
 
@@ -42,7 +42,7 @@ Wire Game Launcher config, Mods path derivation, scanner Maps support, and Cargo
 
 ## Test plan (for Auto runner later)
 
-- `cargo test -p mod-manager` (or `cargo test` in Tools/ModManager) — scanner Maps + legacy layout.
+- `cargo test -p game-launcher` (or `cargo test` in Tools/GameLauncher) — scanner Maps + legacy layout.
 - Config migrate: add a small unit test if feasible without scripts from builder.
 
 ## Handoff

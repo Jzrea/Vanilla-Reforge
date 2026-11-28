@@ -61,6 +61,7 @@
 #include "Common/FileWriteQueue.h"
 #include "Common/SafeDisc/CdaPfn.h"
 #include "Common/StackDump.h"
+#include "Common/CrashReporting.h"
 #include "Common/MessageStream.h"
 #include "Common/PlayerList.h"
 #include "Common/Recorder.h"
@@ -1140,25 +1141,6 @@ static void pinToLargestL3( void )
 // process down with nothing in the log at all.  The unhandled-exception filter is
 // process-wide and is handed the same EXCEPTION_POINTERS, so it feeds the same dump.
 //
-// The dump only ever went to the log, and ReleaseCrashInfo.txt is the file the launcher sends, so a
-// worker thread's fault reached nobody unless the player saved the report by hand.  ReleaseCrash
-// writes that file and ends the process.  The dump's stack walk is guarded because it has already
-// faulted inside this filter on a player's machine; the registers are in g_LastErrorDump before it.
-static LONG WINAPI dumpUnhandledException( EXCEPTION_POINTERS *e_info )
-{
-	DEBUG_LOG(("Unhandled exception on thread %d\n", GetCurrentThreadId()));
-	__try
-	{
-		DumpExceptionInfo( e_info->ExceptionRecord->ExceptionCode, e_info );
-	}
-	__except( EXCEPTION_EXECUTE_HANDLER )
-	{
-		DEBUG_LOG(("The exception dump faulted part way through\n"));
-	}
-	ReleaseCrash( "Uncaught exception on a worker thread" );
-	return EXCEPTION_EXECUTE_HANDLER;
-}
-
 /// WWRELEASE_SAY's lines from the WWVegas libraries, into the game's own log.
 static void WWDebug_ToDebugLog( DebugType /*type*/, const char *message )
 {
@@ -1422,7 +1404,7 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 	try {
 
 		_set_se_translator( DumpExceptionInfo ); // Hook that allows stack trace.
-		SetUnhandledExceptionFilter( dumpUnhandledException ); // ...on every other thread too.
+		CrashReporting_Install(); // VEH, unhandled filter on every thread, abort hooks.
 		//
 		// there is something about checkin in and out the .dsp and .dsw files 
 		// that blows the working directory information away on each of the 

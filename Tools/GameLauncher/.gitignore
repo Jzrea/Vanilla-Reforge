@@ -1,1 +1,5 @@
 /target/
+
+# Staged Reforged install set (keep payload/README.md tracked).
+/payload/**
+!/payload/README.md

@@ -65,6 +65,7 @@
 #include "GameClient/GadgetPushButton.h"
 #include "GameClient/GadgetSlider.h"
 #include "GameClient/GameWindowGlobal.h"
+#include "GameClient/GUICallbacks.h"
 #include "GameClient/Keyboard.h"
 
 #ifdef _INTERNAL
@@ -713,6 +714,10 @@ WindowMsgHandledType GadgetListBoxInput( GameWindow *window, UnsignedInt msg,
 				// --------------------------------------------------------------------
 				default:
 					{
+						if( BitTest( mData2, KEY_STATE_CONTROL ) || BitTest( mData2, KEY_STATE_ALT )
+								|| BitTest( mData2, KEY_STATE_SHIFT ) || OptionsHotkeysIsCapturing() )
+							return MSG_IGNORED;
+
 						Bool foundIt = false;
 						if( BitTest( mData2, KEY_STATE_DOWN ) )
 						{

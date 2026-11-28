@@ -2033,7 +2033,9 @@ StateReturnType AIMoveToState::update()
 
 	}
 
-	return AIInternalMoveToState::update();
+	StateReturnType status = AIInternalMoveToState::update();
+	AI_refreshFormationMovePace( obj, ai );
+	return status;
 }
 
 //----------------------------------------------------------------------------------------------------------
@@ -2081,12 +2083,43 @@ StateReturnType AIMoveOutOfTheWayState::update()
 void AIMoveOutOfTheWayState::onExit( StateExitType status )
 {
 	AIInternalMoveToState::onExit(status);
-	AIUpdateInterface *ai = getMachineOwner()->getAI();
+	Object *obj = getMachineOwner();
+	AIUpdateInterface *ai = obj ? obj->getAI() : NULL;
 	if (ai) {
 		ai->destroyPath();
 		ai->setCanPathThroughUnits(false);
 		ai->clearMoveOutOfWay();
 	}
+
+	if( obj == NULL || ai == NULL )
+		return;
+	if( obj->isEffectivelyDead() || obj->isDisabledByType( DISABLED_HELD ) )
+		return;
+	if( obj->getFormationID() == NO_FORMATION_ID )
+		return;
+	if( ai->isFormationEscorting() )
+		return;
+	if( ai->isMoving() )
+		return;
+
+	Coord3D center;
+	if( !AI_formationImpliedCenter( obj->getFormationID(), obj->getControllingPlayer(), &center ) )
+		return;
+
+	Coord2D offset;
+	obj->getFormationOffset( &offset );
+	Coord3D slot;
+	AI_formationWorldSlot( &center, &offset, &slot );
+
+	const Coord3D *pos = obj->getPosition();
+	const Real dx = pos->x - slot.x;
+	const Real dy = pos->y - slot.y;
+	const Real returnThresh = PATHFIND_CELL_SIZE_F * 1.5f;
+	if( dx * dx + dy * dy < returnThresh * returnThresh )
+		return;
+
+	slot.z = TheTerrainLogic->getGroundHeight( slot.x, slot.y );
+	ai->aiMoveToPosition( &slot, CMD_FROM_AI );
 }
 
 //----------------------------------------------------------------------------------------------------------
@@ -3271,6 +3304,11 @@ StateReturnType AIFollowPathState::update()
 		return STATE_CONTINUE;
 	}
 
+	{
+		Object *paceObj = getMachineOwner();
+		AIUpdateInterface *paceAi = paceObj ? paceObj->getAI() : NULL;
+		AI_refreshFormationMovePace( paceObj, paceAi );
+	}
 	return status;
 }
 

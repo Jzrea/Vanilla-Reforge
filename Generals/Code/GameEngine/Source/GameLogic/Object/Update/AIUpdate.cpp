@@ -73,6 +73,8 @@
 
 #define SLEEPY_AI
 
+static const UnsignedInt FORMATION_ESCORT_RETARGET_FRAMES = 4;
+
 #ifdef _INTERNAL
 // for occasional debugging...
 //#pragma optimize("", off)
@@ -283,6 +285,10 @@ AIUpdateInterface::AIUpdateInterface( Thing *thing, const ModuleData* moduleData
 	m_retryPath = FALSE;
 	m_isInUpdate = FALSE;
 	m_fixLocoInPostProcess = FALSE;
+	m_formationEscortLeaderID = INVALID_ID;
+	m_formationEscortNextUpdate = 0;
+	m_formationEscortKind = FORMATION_ESCORT_ATTACK;
+	m_formationEscortGuardMode = GUARDMODE_NORMAL;
 
 	// ---------------------------------------------
 
@@ -1110,6 +1116,12 @@ UpdateSleepTime AIUpdateInterface::update( void )
 		subMachineSleep = UPDATE_SLEEP_NONE;
 	}
 
+	updateFormationEscort();
+
+	if( getObject()->getFormationID() != NO_FORMATION_ID && !isDoingGroundMovement()
+			&& ( isMoving() || isFormationEscorting() ) )
+		AI_refreshFormationMovePace( getObject(), this );
+
 	// do this objects movement
 	UpdateSleepTime tmp = doLocomotor();
 	if (tmp < subMachineSleep)
@@ -1271,7 +1283,26 @@ Real AIUpdateInterface::calculateMaxBlockedSpeed(Object *other) const
 	}
 	Real maxSpeed = awaySpeed / dotProduct;
 	if (other->getFormationID()!=NO_FORMATION_ID && getObject()->getFormationID()==other->getFormationID()) {
-		maxSpeed *= 0.55f; // don't let formations crowd each other.
+		Coord3D myGoal = *getStateMachine()->getGoalPosition();
+		const Coord3D *myPos = getObject()->getPosition();
+		ICoord2D myGoalCell = *getPathfindGoalCell();
+		if (myGoalCell.x<=0 || myGoalCell.y<=0) {
+			myGoal = *myPos;
+		}
+		AIUpdateInterface *otherAI = other->getAI();
+		if (otherAI) {
+			Coord3D otherGoal = *otherAI->getStateMachine()->getGoalPosition();
+			const Coord3D otherPos = *other->getPosition();
+			ICoord2D otherGoalCell = *otherAI->getPathfindGoalCell();
+			if (otherGoalCell.x<=0 || otherGoalCell.y<=0) {
+				otherGoal = otherPos;
+			}
+			if (!AI_formationNeedsMatePass(myPos, &myGoal, &otherPos, &otherGoal)) {
+				maxSpeed *= 0.55f; // don't let formations crowd each other.
+			}
+		} else {
+			maxSpeed *= 0.55f; // don't let formations crowd each other.
+		}
 	}
 	if (maxSpeed>m_curMaxBlockedSpeed) return m_curMaxBlockedSpeed;
 	return maxSpeed;
@@ -1309,6 +1340,24 @@ Bool AIUpdateInterface::blockedBy(Object *other)
 	if (getCurLocomotor() && getCurLocomotor()->isMovingBackwards()) {
 		return false; // don't collide.
 	}
+
+	if (obj->getFormationID()!=NO_FORMATION_ID && other->getFormationID()==obj->getFormationID()) {
+		Coord3D myGoal = goalPos;
+		ICoord2D myGoalCell = goalCell;
+		if (myGoalCell.x<=0 || myGoalCell.y<=0) {
+			myGoal = pos;
+		}
+		const Coord3D otherPosNow = *other->getPosition();
+		Coord3D otherGoal = *aiOther->getStateMachine()->getGoalPosition();
+		ICoord2D otherGoalCell = *aiOther->getPathfindGoalCell();
+		if (otherGoalCell.x<=0 || otherGoalCell.y<=0) {
+			otherGoal = otherPosNow;
+		}
+		if (AI_formationNeedsMatePass(&pos, &myGoal, &otherPosNow, &otherGoal)) {
+			return FALSE;
+		}
+	}
+
 	Bool otherMoving = ( aiOther->m_locomotorGoalType != NONE );
 	Coord3D otherPos = *other->getPosition();
 	Real dx = pos.x-otherPos.x;
@@ -2567,6 +2616,10 @@ void AIUpdateInterface::aiDoCommand(const AICommandParms* parms)
 	if (!isAllowedToRespondToAiCommands(parms))
 		return;
 
+	// Formation attack escort is owned by the attack order; peel-off / new player order cancels it.
+	if (parms->m_cmdSource == CMD_FROM_PLAYER)
+		clearFormationEscort();
+
 #ifdef ALLOW_SURRENDER
 	// surrendered items have very limited options, and only via AI cmds
 	if (isSurrendered())
@@ -2762,6 +2815,159 @@ void AIUpdateInterface::aiDoCommand(const AICommandParms* parms)
 /**
  * Move to given position(s)
  */
+//-------------------------------------------------------------------------------------------------
+void AIUpdateInterface::clearFormationEscort( void )
+{
+	m_formationEscortLeaderID = INVALID_ID;
+	m_formationEscortNextUpdate = 0;
+	m_formationEscortKind = FORMATION_ESCORT_ATTACK;
+	m_formationEscortGuardMode = GUARDMODE_NORMAL;
+}
+
+//-------------------------------------------------------------------------------------------------
+void AIUpdateInterface::startFormationEscort( ObjectID leaderID, FormationEscortKind kind, GuardMode guardMode )
+{
+	m_formationEscortLeaderID = leaderID;
+	m_formationEscortNextUpdate = 0;
+	m_formationEscortKind = kind;
+	m_formationEscortGuardMode = guardMode;
+}
+
+//-------------------------------------------------------------------------------------------------
+void AIUpdateInterface::updateFormationEscort( void )
+{
+	if( m_formationEscortLeaderID == INVALID_ID )
+		return;
+
+	const UnsignedInt now = TheGameLogic->getFrame();
+	if( now < m_formationEscortNextUpdate )
+		return;
+	m_formationEscortNextUpdate = now + FORMATION_ESCORT_RETARGET_FRAMES;
+
+	Object *self = getObject();
+	Object *leader = TheGameLogic->findObjectByID( m_formationEscortLeaderID );
+	if( leader == NULL || leader->isEffectivelyDead() )
+	{
+		clearFormationEscort();
+		return;
+	}
+
+	if( self->getFormationID() == NO_FORMATION_ID || leader->getFormationID() != self->getFormationID() )
+	{
+		clearFormationEscort();
+		return;
+	}
+
+	AIUpdateInterface *leaderAI = leader->getAIUpdateInterface();
+	if( leaderAI == NULL )
+	{
+		clearFormationEscort();
+		return;
+	}
+
+	const AIStateType leaderState = leaderAI->getAIStateType();
+	Object *victim = NULL;
+	if( m_formationEscortKind == FORMATION_ESCORT_ATTACK )
+	{
+		victim = leaderAI->getGoalObject();
+		if( victim == NULL || victim->isEffectivelyDead() )
+		{
+			clearFormationEscort();
+			return;
+		}
+		if( leaderState != AI_ATTACK_OBJECT && leaderState != AI_FORCE_ATTACK_OBJECT )
+		{
+			clearFormationEscort();
+			return;
+		}
+	}
+	else if( leaderState == AI_IDLE )
+	{
+		if( m_formationEscortKind == FORMATION_ESCORT_MOVE )
+		{
+			Coord3D pathGoal;
+			const Bool leaderStillGoing = TheAI->pathfinder()->goalPosition( leader, &pathGoal )
+				|| leaderAI->friend_getRequestedDestination() != NULL;
+			if( !leaderStillGoing )
+			{
+				clearFormationEscort();
+				return;
+			}
+		}
+		else
+		{
+			clearFormationEscort();
+			return;
+		}
+	}
+
+	Coord3D leaderAnchor = *leader->getPosition();
+	Coord3D pathGoal;
+	if( TheAI->pathfinder()->goalPosition( leader, &pathGoal ) )
+		leaderAnchor = pathGoal;
+	else if( leaderAI->friend_getRequestedDestination() != NULL )
+		leaderAnchor = *leaderAI->friend_getRequestedDestination();
+
+	if( m_formationEscortKind == FORMATION_ESCORT_GUARD )
+	{
+		const Coord3D *guardPos = leaderAI->getGoalPosition();
+		if( guardPos != NULL
+				&& ( leaderState == AI_GUARD || leaderState == AI_GUARD_RETALIATE
+						|| leaderState == AI_GUARD_TUNNEL_NETWORK ) )
+		{
+			leaderAnchor = *guardPos;
+		}
+	}
+
+	Coord2D leaderOffset;
+	Coord2D mateOffset;
+	leader->getFormationOffset( &leaderOffset );
+	self->getFormationOffset( &mateOffset );
+
+	const Real formationFacing = leader->getOrientation();
+
+	Coord3D slotGoal;
+	AI_formationEscortSlotPos( &leaderAnchor, &leaderOffset, &mateOffset, formationFacing, &slotGoal );
+	slotGoal.z = AI_formationAirborneSlotZ( self, leader,
+		TheTerrainLogic->getGroundHeight( slotGoal.x, slotGoal.y ) );
+
+	TheAI->pathfinder()->adjustDestination( self, getLocomotorSet(), &slotGoal, NULL );
+
+	const AIStateType selfState = getAIStateType();
+	const Bool attackingSameVictim = ( m_formationEscortKind == FORMATION_ESCORT_ATTACK
+		&& victim != NULL && getGoalObject() == victim
+		&& ( selfState == AI_ATTACK_OBJECT || selfState == AI_FORCE_ATTACK_OBJECT ) );
+
+	if( attackingSameVictim )
+	{
+		TheAI->pathfinder()->updateGoal( self, &slotGoal, getObject()->getLayer() );
+	}
+	else if( m_formationEscortKind == FORMATION_ESCORT_GUARD
+			&& ( leaderState == AI_GUARD || leaderState == AI_GUARD_RETALIATE
+					|| leaderState == AI_GUARD_TUNNEL_NETWORK ) )
+	{
+		const Real dx = self->getPosition()->x - slotGoal.x;
+		const Real dy = self->getPosition()->y - slotGoal.y;
+		const Real distSqr = dx * dx + dy * dy;
+		if( distSqr <= sqr( PATHFIND_CELL_SIZE_F * 2.0f ) )
+			privateGuardPosition( &slotGoal, m_formationEscortGuardMode, CMD_FROM_AI );
+		else
+			privateMoveToPosition( &slotGoal, CMD_FROM_AI );
+	}
+	else
+	{
+		privateMoveToPosition( &slotGoal, CMD_FROM_AI );
+	}
+
+	Real escortSpeed = leaderAI->getDesiredSpeed();
+	if( escortSpeed >= FAST_AS_POSSIBLE * 0.5f )
+		escortSpeed = leaderAI->getCurLocomotorSpeed();
+	const Real factor = AI_formationEscortAheadSpeedFactor( self->getPosition(), &slotGoal, formationFacing,
+																														getObject()->getOrientation() );
+	setDesiredSpeed( escortSpeed * factor );
+}
+
+//-------------------------------------------------------------------------------------------------
 void AIUpdateInterface::privateMoveToPosition( const Coord3D *pos, CommandSourceType cmdSource )
 {
 	if (getObject()->isMobile() == FALSE)
@@ -4740,7 +4946,7 @@ void AIUpdateInterface::crc( Xfer *x )
 void AIUpdateInterface::xfer( Xfer *xfer )
 {
   // version
-  const XferVersion currentVersion = 4;
+  const XferVersion currentVersion = 5;
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
  
@@ -4947,6 +5153,25 @@ void AIUpdateInterface::xfer( Xfer *xfer )
 	}
 
 	xfer->xferObjectID(&m_crateCreated);
+
+	if (version >= 5)
+	{
+		xfer->xferObjectID(&m_formationEscortLeaderID);
+		xfer->xferUnsignedInt(&m_formationEscortNextUpdate);
+		Int escortKind = (Int)m_formationEscortKind;
+		xfer->xferInt( &escortKind );
+		if (xfer->getXferMode() == XFER_LOAD)
+			m_formationEscortKind = (FormationEscortKind)escortKind;
+		xfer->xferUser( &m_formationEscortGuardMode, sizeof( m_formationEscortGuardMode ) );
+	}
+	else if (xfer->getXferMode() == XFER_LOAD)
+	{
+		m_formationEscortLeaderID = INVALID_ID;
+		m_formationEscortNextUpdate = 0;
+		m_formationEscortKind = FORMATION_ESCORT_ATTACK;
+		m_formationEscortGuardMode = GUARDMODE_NORMAL;
+	}
+
 	if (version < 3)
 	{
 		Int repulsorCountdown = 0;

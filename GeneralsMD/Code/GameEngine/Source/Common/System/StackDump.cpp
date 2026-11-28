@@ -33,6 +33,7 @@
 #pragma comment(linker, "/defaultlib:Dbghelp.lib")
 
 #include "Common/StackDump.h"
+#include "Common/CrashReporting.h"
 #include "Common/Debug.h"
 #include "Common/FileWriteQueue.h"
 
@@ -45,6 +46,20 @@ void UninitSymbolInfo(void);
 void MakeStackTrace(DWORD_PTR myeip,DWORD_PTR myesp,DWORD_PTR myebp, int skipFrames, void (*callback)(const char*));
 void GetFunctionDetails(void *pointer, char*name, size_t nameSize, char*filename, size_t filenameSize, unsigned int* linenumber, unsigned int* address);
 void WriteStackLine(void*address, void (*callback)(const char*));
+
+// No C++ object in here: __try may not share a function with one that needs unwinding.
+static BOOL stackDumpFromContextGuarded( DWORD_PTR rip, DWORD_PTR rsp, DWORD_PTR rbp )
+{
+	__try
+	{
+		StackDumpFromContext( rip, rsp, rbp, NULL );
+	}
+	__except( EXCEPTION_EXECUTE_HANDLER )
+	{
+		return FALSE;
+	}
+	return TRUE;
+}
 
 //*****************************************************************************
 //	Mis-named globals :-)
@@ -491,11 +506,18 @@ static void writeCrashRecord( EXCEPTION_POINTERS *e_info )
 	}
 }
 
+void WriteCrashRecordFromException( EXCEPTION_POINTERS *e_info )
+{
+	writeCrashRecord( e_info );
+}
+
 //*****************************************************************************
 //*****************************************************************************
 void DumpExceptionInfo( unsigned int u, EXCEPTION_POINTERS* e_info )
 {
 	writeCrashRecord( e_info );
+	if( e_info->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW )
+		CrashReporting_SetLastFaultStackOverflow( TRUE );
 	FileWriteQueue::flushAll();		// the last second of queued lines, before the dump and its stack walk, which can fault
    DEBUG_LOG(( "\n********** EXCEPTION DUMP ****************\n" ));
 	/*
@@ -678,11 +700,21 @@ void DumpExceptionInfo( unsigned int u, EXCEPTION_POINTERS* e_info )
 	** already in the log by this point, so a fault in here costs the stack and nothing else.
 	*/
 	DOUBLE_DEBUG (("\nStack Dump:\n"));
+	if( e_info->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW )
+	{
+		DOUBLE_DEBUG(( "Stack walk skipped (EXCEPTION_STACK_OVERFLOW)\n" ));
+	}
+	else
+	{
 #if defined(_M_ARM64)
-	StackDumpFromContext(context->Pc, context->Sp, context->Fp, NULL);
+		if( !stackDumpFromContextGuarded( context->Pc, context->Sp, context->Fp ) )
 #else
-	StackDumpFromContext(context->Rip, context->Rsp, context->Rbp, NULL);
+		if( !stackDumpFromContextGuarded( context->Rip, context->Rsp, context->Rbp ) )
 #endif
+		{
+			DOUBLE_DEBUG(( "Stack walk faulted inside dbghelp\n" ));
+		}
+	}
 
   DEBUG_LOG(( "********** END EXCEPTION DUMP ****************\n\n" ));
 }																									 

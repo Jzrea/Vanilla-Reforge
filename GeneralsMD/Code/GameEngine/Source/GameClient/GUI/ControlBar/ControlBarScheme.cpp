@@ -1256,7 +1256,12 @@ void ControlBarSchemeManager::init( void )
 	// Read from INI all the ControlBarSchemes
 	ini.load( AsciiString( "Data\\INI\\Default\\ControlBarScheme.ini" ), INI_LOAD_OVERWRITE, NULL );
 	ini.load( AsciiString( "Data\\INI\\ControlBarScheme.ini" ), INI_LOAD_OVERWRITE, NULL );
+	// the fork's edits to EA's schemes, each block naming only what it changes
 	ini.load( AsciiString( "Data\\INI\\ControlBarSchemeReforged.ini" ), INI_LOAD_MULTIFILE, NULL );
+	// ControlBar Pro's schemes, the bar every side wears: each replaces EA's of the same name whole,
+	// so nothing above reaches it (a Debug build asserts once a scheme, newControlBarScheme).  A
+	// scheme of a name it does not have stays EA's, so the ones read here are marked and
+	// findSchemeForFaction picks among them only.
 	m_loadingControlBarPro = TRUE;
 	ini.load( AsciiString( "Data\\INI\\ControlBarProReforged.ini" ), INI_LOAD_OVERWRITE, NULL );
 	m_loadingControlBarPro = FALSE;
@@ -1385,18 +1390,6 @@ ControlBarScheme *ControlBarSchemeManager::findSchemeForSide( const AsciiString&
 }
 
 //-----------------------------------------------------------------------------
-/** The owner's call: a mod's faction gets our American power tray, whatever .wnd the mod names.  Its
-	* buttons, cameos and portrait are still the mod's.  That is a faction with a mod index, or any
-	* faction under patches with no full -mod.  The observer is none. */
-//-----------------------------------------------------------------------------
-Bool ControlBarIsModFaction( const PlayerTemplate *pt )
-{
-	if( pt == NULL || pt->getSide().isEmpty() || pt->getSide().compareNoCase( "Observer" ) == 0 )
-		return FALSE;
-	return pt->getModIndex() >= 0 || ( !TheGlobalData->m_mods.empty() && !TheGlobalData->m_modFactions );
-}
-
-//-----------------------------------------------------------------------------
 /** How each family of side pictures is named.  SSObserver and SSScore take the template's name less a
 	* leading "Faction" and a trailing "General" (SSScoreAmericaLaser), FactionPicker the whole name
 	* (FactionPickerFactionAmericaLaserGeneral); the country's own picture is the retail name where
@@ -1470,20 +1463,22 @@ const Image *ControlBarSideEmblem( const PlayerTemplate *pt )
 }
 
 //-----------------------------------------------------------------------------
-/** The bar follows Control Bar Pro's country pick (and that side's country fallback). */
+/** The bar follows the country, and is always ControlBar Pro's.  A side with a ControlBar Pro scheme of
+	* its own (Boss and Observer among them) wears it; any other wears its country's by name, the way
+	* ControlBarPlateForSide reads a side, so a ChinaTankGeneral without one gets China's.  A side of no
+	* country we know (the civilians) wears America's.  The squished bar does not come here. */
 //-----------------------------------------------------------------------------
 ControlBarScheme *ControlBarSchemeManager::findSchemeForFaction( const AsciiString& side ) const
 {
-	const Bool proOnly = TRUE;
-	ControlBarScheme *scheme = findSchemeForSide( side, proOnly );
+	ControlBarScheme *scheme = findSchemeForSide( side, TRUE );
 	if( scheme != NULL )
 		return scheme;
 
 	if( side.startsWithNoCase( "China" ) )
-		return findSchemeForSide( AsciiString( "China" ), proOnly );
+		return findSchemeForSide( AsciiString( "China" ), TRUE );
 	if( side.startsWithNoCase( "GLA" ) )
-		return findSchemeForSide( AsciiString( "GLA" ), proOnly );
-	return findSchemeForSide( AsciiString( "America" ), proOnly );
+		return findSchemeForSide( AsciiString( "GLA" ), TRUE );
+	return findSchemeForSide( AsciiString( "America" ), TRUE );
 }
 
 Bool ControlBarSchemeManager::isCurrentSchemePainted( void ) const

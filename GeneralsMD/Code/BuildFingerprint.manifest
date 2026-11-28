@@ -814,6 +814,7 @@ Data/Cursors/ReforgedWaypoint.ani
 Data/French/Generals.str
 Data/German/Generals.str
 Data/INI/AIDataReforged.ini
+Data/INI/AIModMap.ini
 Data/INI/ApocalypseReforged.ini
 Data/INI/BalanceReforged.ini
 Data/INI/CampaignReforged.ini
@@ -1583,6 +1584,7 @@ GameEngine/Include/GameLogic/AIDock.h
 GameEngine/Include/GameLogic/AIGuard.h
 GameEngine/Include/GameLogic/AIGuardRetaliate.h
 GameEngine/Include/GameLogic/AIInfluenceMap.h
+GameEngine/Include/GameLogic/AIModMap.h
 GameEngine/Include/GameLogic/AIPathfind.h
 GameEngine/Include/GameLogic/AIPlayer.h
 GameEngine/Include/GameLogic/AISkirmishPlayer.h
@@ -2267,6 +2269,7 @@ GameEngine/Source/GameLogic/AI/AIGroup.cpp
 GameEngine/Source/GameLogic/AI/AIGuard.cpp
 GameEngine/Source/GameLogic/AI/AIGuardRetaliate.cpp
 GameEngine/Source/GameLogic/AI/AIInfluenceMap.cpp
+GameEngine/Source/GameLogic/AI/AIModMap.cpp
 GameEngine/Source/GameLogic/AI/AIPathfind.cpp
 GameEngine/Source/GameLogic/AI/AIPlayer.cpp
 GameEngine/Source/GameLogic/AI/AISkirmishPlayer.cpp

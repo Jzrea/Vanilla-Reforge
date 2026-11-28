@@ -1066,6 +1066,8 @@ std::vector< HotkeyCommandRow > Hotkeys_commandRows( const std::string& commandM
 	static const char *const ORDERS[] = { "TOGGLE_ATTACKMOVE", "TOGGLE_FORCEATTACK", "TOGGLE_GUARD", "TOGGLE_MOVE", "HOLD_POSITION" };
 	for( size_t each = 0; each < sizeof( ORDERS ) / sizeof( ORDERS[ 0 ] ); each++ )
 		unbound.push_back( commandRow( ORDERS[ each ], "CONTROL" ) );
+	unbound.push_back( commandRow( "TOGGLE_UNIT_ORDER_GRID", "CONTROL" ) );
+	unbound.push_back( commandRow( "CYCLE_AIRBORNE_FORMATION", "CONTROL" ) );
 	char name[ 32 ];
 	for( Int slot = 1; slot <= 8; slot++ )
 	{
@@ -1093,9 +1095,11 @@ std::vector< HotkeyCommandRow > Hotkeys_commandRows( const std::string& commandM
 	// for the sidebar's fourth tab; the game puts all of these on (MetaMap::keepArrowsForCamera), so a
 	// file naming them names no change.
 	static const char *const DEFAULTS[][ 3 ] = { { "SELECT_NEXT_IDLE_WORKER", "KEY_I", "NONE" },
-		{ "SIGNAL_ATTACK", "KEY_Z", "ALT" }, { "SIGNAL_DEFEND", "KEY_X", "ALT" }, { "SIGNAL_ATTENTION", "KEY_C", "ALT" },
+		{ "SIGNAL_ATTACK", "KEY_Z", "ALT" }, { "TOGGLE_UNIT_ORDER_GRID", "KEY_Z", "SHIFT" },
+		{ "SIGNAL_DEFEND", "KEY_X", "ALT" }, { "SIGNAL_ATTENTION", "KEY_C", "ALT" },
 		{ "TOGGLE_COMMAND_TAB_BUILDINGS", "KEY_Q", "CTRL" }, { "TOGGLE_COMMAND_TAB_GROUND", "KEY_W", "CTRL" },
-		{ "TOGGLE_COMMAND_TAB_AIRCRAFT", "KEY_E", "CTRL" }, { "TOGGLE_COMMAND_TAB_DEFENSE", "KEY_R", "CTRL" } };
+		{ "TOGGLE_COMMAND_TAB_AIRCRAFT", "KEY_E", "CTRL" }, { "TOGGLE_COMMAND_TAB_DEFENSE", "KEY_R", "CTRL" },
+		{ "CYCLE_AIRBORNE_FORMATION", "KEY_F", "SHIFT_CTRL" } };
 	for( size_t each = 0; each < unbound.size(); each++ )
 		for( size_t row = 0; row < sizeof( DEFAULTS ) / sizeof( DEFAULTS[ 0 ] ); row++ )
 			if( unbound[ each ].id == DEFAULTS[ row ][ 0 ] )

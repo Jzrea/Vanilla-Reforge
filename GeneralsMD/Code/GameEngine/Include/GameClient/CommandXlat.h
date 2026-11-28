@@ -73,8 +73,26 @@ private:
 	Bool m_formationDragRight;				///< latched with it: the right button draws this line, so its release finishes it
 	ICoord2D m_formationDragAnchor;
 
+	Bool m_formationFacingDragArmed;	///< latched press: timed facing drag on the order button, not a spread line
+	Bool m_formationFacingDragRight;	///< which button finishes the facing drag
+	ICoord2D m_facingDragAnchor;
+
+	// Timed move gesture on the order-drag button: early drag pans; hold 0.25s then facing drag.
+	Bool m_moveGestureArmed;
+	Bool m_moveGestureRight;
+	ICoord2D m_moveGestureAnchor;
+	UnsignedInt m_moveGestureDownTime;	///< Clock_Milliseconds() at press (1 ms wall)
+	Bool m_moveGesturePanLatched;
+	Bool m_moveGestureFacingReady;
+
 	void armFormationDrag( const ICoord2D& press, Bool rightButton );
+	void armMoveGesture( const ICoord2D& press, Bool rightButton );
+	void clearMoveGesture( void );
+	void updateMoveGesture( const ICoord2D& here );
+	void handleMoveGestureRelease( const ICoord2D& lift );
+	void updateFormationFacingDragPosition( const ICoord2D& here );
 	void finishFormationDrag( const ICoord2D& lift );
+	void finishFormationFacingDrag( const ICoord2D& lift );
 
 	GameMessage::Type createMoveToLocationMessage( Drawable *draw, const Coord3D *dest, CommandEvaluateType commandType );
 	GameMessage::Type createAttackMessage( Drawable *draw, Drawable *other, CommandEvaluateType commandType );
@@ -149,6 +167,28 @@ extern Bool Command_stopMeansCancelConstruction( Int selectionCount, Bool locall
 /** Does this left-button press, made with a line order armed, start a formation line?  setting is TheGlobalData->m_formationDrag. */
 extern Bool Command_formationDragArmed( Bool setting, Bool haveMovableSelection,
 																				Bool guiCommandPending );
+
+/** User formation: facing drag; otherwise the formation line spread when formation drag is on. */
+extern Bool Command_prefersFormationFacingDrag( Bool selectionIsUserFormation );
+
+/** LookAtXlat: suppress right pan while the order-drag button draws a move line. */
+extern Bool Command_suppressRightPanForFacing( Bool orderDragButton, Bool wantsDragLine );
+
+/** armFormationDrag facing branch: wants facing, movable selection, no GUI command waiting. */
+extern Bool Command_formationFacingDragArmed( Bool wantsFacing, Bool haveMovable, Bool guiPending );
+
+/** Timed move gesture: 0.25s hold on the order-drag button before facing arms (wall ms at press). */
+extern const UnsignedInt MOVE_FACING_HOLD_MS;
+
+enum MoveGestureMode
+{
+	MOVE_GESTURE_NONE = 0,
+	MOVE_GESTURE_PAN,
+	MOVE_GESTURE_FACING
+};
+
+extern MoveGestureMode Command_moveGestureMode( Bool armed, Bool panLatched, Bool pastTolerance,
+																								UnsignedInt elapsedMs, UnsignedInt holdMs );
 
 /** Which signal a SIGNAL_* meta key drops; SIGNAL_KIND_COUNT for every other message. */
 extern SignalKind Command_signalKindForMeta( GameMessage::Type meta );

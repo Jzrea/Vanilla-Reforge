@@ -4,7 +4,7 @@ Status: **in progress**
 
 ## Objective
 
-Rebrand and redesign `Tools/ModManager` into a Game Launcher (pure Rust egui, Tauri host unchanged folder).
+Rebrand and redesign into the Game Launcher at `Tools/GameLauncher` (pure Rust egui, Tauri host).
 
 ## Locked plan
 
@@ -38,7 +38,7 @@ Canonical lock: Cursor plan `game_launcher_ui_e169d997` (user vault plans) — a
 | Config migrates windowed | `windowed: true` → `window_mode: windowed` | Bad JSON → defaults | Selections preserved when possible | Unit or load round-trip |
 | Import places addon under selected mod | Files under `Mods/<Mod>/Addons/...` | No mod selected → error status | Other mods untouched | Unit test with tempdir |
 | Splash resolve | Mod BMP preferred else game BMP | Missing → no panic | Game BMP bak created once on first overwrite | Unit test resolve/backup helpers |
-| cargo check | Exits 0 | Compile errors | n/a | `cargo check` in Tools/ModManager |
+| cargo check | Exits 0 | Compile errors | n/a | `cargo check` in Tools/GameLauncher |
 | Scanner existing RoTR layout test | Still passes | Regress | n/a | `cargo test` scanner |
 
 ## Tasks

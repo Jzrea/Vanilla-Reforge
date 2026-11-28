@@ -4700,13 +4700,136 @@ def paint_guard_shields():
     return sheet_img
 
 
+# ---------------------------------------------------------------------------------------------- the formation mark
+
+# The chevron over a Create Formation member's head (W3DInGameUI::drawFormationMarkers).  Same sheet size,
+# heights and silver palette as the guard shield; a V pointing down so it reads apart from the heater.
+FORMATION_HEIGHTS = GUARD_HEIGHTS
+FORMATION_SHEET = GUARD_SHEET
+
+
+def formation_geometry(h):
+    """Sprite width, rim and inset at height h — same box math as drawFormationMarkers / the guard."""
+    return guard_geometry(h)
+
+
+def formation_mark(h):
+    """A downward chevron: shadow, dark edge, lit left / shaded right, matching the shield's colours."""
+    width, rim, inset = formation_geometry(h)
+    k = int(np.ceil(rim + width / 2))
+    w, hh = 2 * k + 1, h + inset
+    premul = np.zeros((hh, w, 4), np.float64)
+
+    def fill(x, y, n, colour, alpha):
+        if alpha <= 0 or y < 0 or y >= hh or n <= 0:
+            return
+        x0 = max(0, x)
+        x1 = min(w, x + n)
+        if x1 <= x0:
+            return
+        a = alpha / 255.0
+        rgb = np.array([(colour >> 16) & 255, (colour >> 8) & 255, colour & 255], np.float64) / 255.0
+        cell = premul[y, x0:x1]
+        cell[:, :3] = rgb * a + cell[:, :3] * (1 - a)
+        cell[:, 3] = a + cell[:, 3] * (1 - a)
+
+    def span(left, right, y, colour):
+        if right <= left or y < 0 or y >= hh:
+            return
+        alpha = colour >> 24
+        first, last = int(np.floor(left)), int(np.floor(right))
+        if first == last:
+            fill(first, y, 1, colour, int(alpha * (right - left)))
+            return
+        fill(first, y, 1, colour, int(alpha * (first + 1 - left)))
+        if last > first + 1:
+            fill(first + 1, y, last - first - 1, colour, alpha)
+        if right > last:
+            fill(last, y, 1, colour, int(alpha * (right - last)))
+
+    def stroke(centre, top, wd, ht, thickness, colour):
+        """Two arms of a V meeting at the bottom centre; thickness in texels along each arm."""
+        for row in range(ht):
+            t = (row + 0.5) / ht
+            half = wd * 0.5 * t
+            y = top + row
+            # left arm
+            span(centre - half - thickness * 0.5, centre - half + thickness * 0.5, y, colour)
+            # right arm
+            span(centre + half - thickness * 0.5, centre + half + thickness * 0.5, y, colour)
+
+    centre = k + 0.5
+    body_w = width - 2.0 * rim
+    body_h = max(1, h - 3 * inset)
+    thick = max(1.5, rim * 1.4)
+    stroke(centre + rim, inset, width, h, thick + rim, GUARD_SHADOW)
+    stroke(centre, 0, width, h, thick, GUARD_EDGE)
+    stroke(centre, inset, body_w, body_h, max(1.0, thick - rim), GUARD_LIT)  # left half tint via second pass
+    # re-shade the right arm only: draw over the right half with the shaded colour
+    for row in range(body_h):
+        t = (row + 0.5) / body_h
+        half = body_w * 0.5 * t
+        y = inset + row
+        span(centre + half - thick * 0.5, centre + half + thick * 0.5, y, GUARD_SHADED)
+    a = premul[..., 3:]
+    rgb = np.where(a > 0, premul[..., :3] / np.maximum(a, 1e-9), 0)
+    return Image.fromarray((np.concatenate([rgb, a], axis=2) * 255).round().astype(np.uint8), "RGBA")
+
+
+def formation_boxes():
+    """FormationMark<h> -> its box on the sheet, shelf-packed left to right, 4 texels apart."""
+    boxes, x, y, row = {}, 4, 4, 0
+    for h in FORMATION_HEIGHTS:
+        width, rim, inset = formation_geometry(h)
+        w, hh = 2 * int(np.ceil(rim + width / 2)) + 1, h + inset
+        if x + w + 4 > FORMATION_SHEET[0]:
+            x, y, row = 4, y + row + 4, 0
+        boxes["FormationMark%d" % h] = (x, y, x + w, y + hh)
+        x, row = x + w + 4, max(row, hh)
+    assert y + row + 4 <= FORMATION_SHEET[1], "the formation marks overflow their sheet"
+    return boxes
+
+
+def write_formation_ini(path):
+    """MappedImages HandCreated INI for FormationMark6..40 on ReforgedFormationMark.tga."""
+    tw, th = FORMATION_SHEET
+    lines = [
+        "; The chevron over a Create Formation member's head (Tools/hud_command_bar.py formation_mark,",
+        "; W3DInGameUI::drawFormationMarkers): FormationMark<h> for every whole height h from 6 to 40,",
+        "; each drawn texel for pixel. Uncompressed, so the edges stay sharp like the guard shield.",
+        "",
+    ]
+    for name, (x0, y0, x1, y1) in formation_boxes().items():
+        lines += [
+            "MappedImage %s" % name,
+            "  Texture = ReforgedFormationMark.tga",
+            "  TextureWidth = %d" % tw,
+            "  TextureHeight = %d" % th,
+            "  Coords = Left:%d Top:%d Right:%d Bottom:%d" % (x0, y0, x1, y1),
+            "  Status = NONE",
+            "End",
+            "",
+        ]
+    with open(path, "w", newline="\n") as f:
+        f.write("\n".join(lines))
+
+
+def paint_formation_marks():
+    sheet_img = Image.new("RGBA", FORMATION_SHEET, (0, 0, 0, 0))
+    for name, box in formation_boxes().items():
+        put(sheet_img, formation_mark(int(name[len("FormationMark"):])), box)
+    assert read_mapped(None, name="ReforgedFormationMark") == formation_boxes(), \
+        "ReforgedFormationMark.ini is not the generator's layout"
+    return sheet_img
+
+
 # The observer's console (V1 "Ledger") is drawn in the Direct Strike theme on the common sheet since 2026-11-24:
 # hud_direct_strike.py's observer().
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--side", default="all", choices=["all", "Observer", "Guard"] + sorted(SIDES))
+    ap.add_argument("--side", default="all", choices=["all", "Observer", "Guard", "Formation"] + sorted(SIDES))
     ap.add_argument("--out", required=True, help="where the PNGs go")
     ap.add_argument("--dds", help="Data/Art/Textures, to write the DXT5 textures too")
     ap.add_argument("--emblem", default=EMBLEM_SVG)
@@ -4715,7 +4838,7 @@ def main():
     ap.add_argument("--talents-only", action="store_true", help="write only each side's ReforgedHud<Side>Talents")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
-    for side in (list(SIDES) + ["Observer", "Guard"] if args.side == "all" else [args.side]):
+    for side in (list(SIDES) + ["Observer", "Guard", "Formation"] if args.side == "all" else [args.side]):
         made = {}
         if side == "Guard":                         # uncompressed: DXT5 would smear its covered edges
             shields = paint_guard_shields()
@@ -4723,6 +4846,14 @@ def main():
             if args.dds:
                 shields.save(os.path.join(args.dds, "ReforgedGuardShield.tga"))
             print("wrote ReforgedGuardShield")
+        elif side == "Formation":                   # uncompressed like the guard shield
+            ini_dir = os.path.join(HERE, "..", "Data", "INI", "MappedImages", "HandCreated")
+            write_formation_ini(os.path.join(ini_dir, "ReforgedFormationMark.ini"))
+            marks = paint_formation_marks()
+            marks.save(os.path.join(args.out, "ReforgedFormationMark.png"))
+            if args.dds:
+                marks.save(os.path.join(args.dds, "ReforgedFormationMark.tga"))
+            print("wrote ReforgedFormationMark")
         elif side == "Observer":
             bar, panel, spec = paint_obs_radar_box(), paint_obs_player_panel(), paint_obs_spec()
             check_obs(bar, panel, spec)

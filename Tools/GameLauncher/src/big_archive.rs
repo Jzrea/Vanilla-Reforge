@@ -8,19 +8,30 @@ use std::path::Path;
 pub fn read_member(archive: &Path, member: &str) -> Option<Vec<u8>> {
     let mut file = File::open(archive).ok()?;
     let want = normalize_path(member);
-    for (path, offset, size) in read_index(&mut file).ok()? {
+    for (path, offset, size) in read_index_public(&mut file).ok()? {
         if normalize_path(&path) == want {
-            file.seek(SeekFrom::Start(offset as u64)).ok()?;
-            let mut buf = vec![0u8; size as usize];
-            file.read_exact(&mut buf).ok()?;
-            return Some(buf);
+            return read_at(archive, offset, size);
         }
     }
     None
 }
 
+/// Read bytes at an index entry.
+pub fn read_at(archive: &Path, offset: u32, size: u32) -> Option<Vec<u8>> {
+    let mut file = File::open(archive).ok()?;
+    file.seek(SeekFrom::Start(offset as u64)).ok()?;
+    let mut buf = vec![0u8; size as usize];
+    file.read_exact(&mut buf).ok()?;
+    Some(buf)
+}
+
 fn normalize_path(path: &str) -> String {
     path.replace('\\', "/").to_ascii_lowercase()
+}
+
+/// Public index reader for [`crate::game_files`].
+pub fn read_index_public(file: &mut File) -> Result<Vec<(String, u32, u32)>, ()> {
+    read_index(file)
 }
 
 fn read_index(file: &mut File) -> Result<Vec<(String, u32, u32)>, ()> {

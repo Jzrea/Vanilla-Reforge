@@ -276,6 +276,8 @@ Object::Object( const ThingTemplate *tt, const ObjectStatusMaskType &objectStatu
 	//Added By Sadullah Nader
 	//Initializations inserted
 	m_formationOffset.x = m_formationOffset.y = 0.0f;
+	m_formationFacing = 0.0f;
+	m_formationLayout = 0;
 	m_iPos.zero();
 	//
 	for (i = 0; i < MAX_PLAYER_COUNT; ++i)
@@ -4999,6 +5001,8 @@ void Object::xfer( Xfer *xfer )
 	xfer->xferUser(&m_formationID, sizeof(m_formationID));
 	if (m_formationID!=NO_FORMATION_ID) {
 		xfer->xferCoord2D(&m_formationOffset);
+		xfer->xferReal(&m_formationFacing);
+		xfer->xferUnsignedByte( &m_formationLayout );
 	}
 
 	// module count

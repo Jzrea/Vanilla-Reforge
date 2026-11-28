@@ -1,8 +1,10 @@
-// Mirrored from:
-// - GeneralsMD/Code/GameEngine/Source/Common/OptionsCatalog.cpp
-// - GeneralsMD/Code/Tools/optionsmenu_layout.py (GROUP_LAYOUT)
-//
-// Only catalog rows with a non-empty widgetName are listed here.
+//! Mirrored from:
+//! - GeneralsMD/Code/GameEngine/Source/Common/OptionsCatalog.cpp
+//! - GeneralsMD/Code/Tools/optionsmenu_layout.py (GROUP_LAYOUT)
+//!
+//! Only catalog rows with a non-empty widgetName are listed here.
+//! Kept as the Options.ini key/layout reference; UI currently binds keys directly.
+#![allow(dead_code)]
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OptionKind {

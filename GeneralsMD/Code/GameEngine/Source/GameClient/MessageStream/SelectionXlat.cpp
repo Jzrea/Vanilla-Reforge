@@ -106,6 +106,15 @@ static Bool isHumanSeat( const Player *p )
 }
 
 //-----------------------------------------------------------------------------
+Bool Selection_leftDragIsOrderOwned( Bool orderDragButton, Bool wantsLine, Bool wantsFacing,
+																		 Bool facingPending, Bool facingDragging, Bool haveSelection )
+{
+	if( !orderDragButton || !haveSelection )
+		return FALSE;
+	return wantsLine || wantsFacing || facingPending || facingDragging;
+}
+
+//-----------------------------------------------------------------------------
 static Bool currentlyLookingForSelection( )
 {
 	// This needs to check if we are currently targetting for special weapons fire.
@@ -460,7 +469,15 @@ GameMessageDisposition SelectionTranslator::translateGameMessage(const GameMessa
 
 			// a left drag that draws an order line over in CommandXlat grows no selection box under it.
 			// A drag with no line wanted, or Shift's move line where the right button draws it, is the box
-			const Bool leftDragIsOrder = m_leftDragIsLine && TheInGameUI->getSelectCount() > 0;
+			const Bool leftDragIsOrder = Selection_leftDragIsOrderOwned(
+					TheInGameUI->isOrderDragButton( FALSE ),
+					TheInGameUI->wantsDragLine(),
+					TheInGameUI->wantsFacingDrag(),
+					TheInGameUI->isFacingDragPending(),
+					TheInGameUI->isFormationFacingDragging(),
+					TheInGameUI->getSelectCount() > 0 )
+					&& ( m_leftDragIsLine || TheInGameUI->isFacingDragPending()
+							 || TheInGameUI->isFormationFacingDragging() );
 			if (m_leftMouseButtonIsDown && !leftDragIsOrder)
 			{
 				ICoord2D delta;
@@ -1132,7 +1149,13 @@ GameMessageDisposition SelectionTranslator::translateGameMessage(const GameMessa
 			// latched here, the same moment CommandXlat latches the line, so letting go of shift
 			// mid-drag cannot grow a box under a line that is already being drawn.  Shift's move line
 			// belongs to the button that moves; where that is the right one, the left drag is the box
-			m_leftDragIsLine = TheInGameUI->isOrderDragButton( FALSE ) && TheInGameUI->wantsDragLine();
+			m_leftDragIsLine = Selection_leftDragIsOrderOwned(
+					TheInGameUI->isOrderDragButton( FALSE ),
+					TheInGameUI->wantsDragLine(),
+					TheInGameUI->wantsFacingDrag(),
+					TheInGameUI->isFacingDragPending(),
+					TheInGameUI->isFormationFacingDragging(),
+					TheInGameUI->getSelectCount() > 0 );
 
 			// with the attack key armed or the Force Attack hold down the left button draws a circle
 			// in every mouse instead of a selection box, and everything hostile inside it becomes a
@@ -1181,7 +1204,11 @@ GameMessageDisposition SelectionTranslator::translateGameMessage(const GameMessa
 			// a left drag that drew an attack move, guard or attack line is turned into its order by
 			// CommandXlat, which sees this release next.  The click behind the release would select
 			// whatever sat under it and drop the group the line was drawn for
-			if( m_leftDragIsLine && TheInGameUI->isFormationDragging() )
+			if( TheInGameUI->isOrderDragButton( FALSE )
+					&& ( m_leftDragIsLine || TheInGameUI->isFacingDragPending()
+							 || TheInGameUI->isFormationFacingDragging() )
+					&& ( TheInGameUI->isFormationDragging() || TheInGameUI->isFormationFacingDragging()
+							 || TheInGameUI->isFacingDragPending() ) )
 			{
 				m_dragOrderJustIssued = TRUE;
 				break;

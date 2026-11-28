@@ -216,7 +216,7 @@ own date-and-time name.
 | A `mod.json` names the mod and its version, and the names go into every replay | 3.0.0 |
 | Reforged's balance, fixes, AI and menus load after the mod and win where both touch the same thing | 3.0.0 |
 | Mod armies stand beside Zero Hour's in Classic skirmish and LAN rooms; the Online button stays off while any mod is loaded | `main` |
-| `Tools/ModManager`: the Game Launcher (Tauri 2, pure Rust egui, Cargo only) — Home splash, launch controls, Options.ini Game Settings, Mod Selector beside `generals.exe`/`Mods/` | `main` |
+| `Tools/GameLauncher`: the Game Launcher (Tauri 2, pure Rust egui, Cargo only; window title Generals 64bit) — Home splash, launch controls, Options.ini Game Settings, Mod Selector beside `generals.exe`/`Mods/` | `main` |
 
 The **Mods** key on the main menu still opens Direct Strike and Apocalypse only. Content mods are a
 command-line load, not a separate lobby mode.
@@ -320,7 +320,7 @@ generals.exe -rk7 -mod "...\GLM\Rise of the Reds\1.87 Public Build 2.0\" -modpat
 generals.exe -rk7 -mod "...\GLM\Some Mod\1.0\" -modfactions
 ```
 
-The standalone **Game Launcher** (still in [`Tools/ModManager`](Tools/ModManager)) is a **Tauri 2**
+The standalone **Game Launcher** ([`Tools/GameLauncher`](Tools/GameLauncher); window title **Generals 64bit**) is a **Tauri 2**
 shell around a **pure Rust egui** interface: no Svelte, React, or other JS UI, and no pnpm or npm
 step. **Home** shows a hero from `Install_Final.bmp`, a window-mode cycle toggle (**Full Screen** /
 Windowed / Borderless), **Launch**, and **Quick start**. The bottom bar opens **Game Settings**
@@ -553,7 +553,7 @@ block rather than an edit to `Object`.
 | `GeneralsMD/Code/Tools/` | the vendor scripts, packaging and the build fingerprint |
 | `GeneralsMD/Run/` | where the exe lands, where your `*.big` go, and the only place the game starts |
 | `Generals/` | the base game's tree as EA released it; nothing here builds it |
-| `Tools/` | side tools in Python, PathLab for movement ideas and the balance harness, and ModManager (Game Launcher: Tauri 2, Rust egui, `Mods/` beside `generals.exe`) |
+| `Tools/` | side tools in Python, PathLab for movement ideas and the balance harness, and GameLauncher (Game Launcher: Tauri 2, Rust egui, `Mods/` beside `generals.exe`) |
 
 A network join no longer compares the exe's bytes. It hashes a CRC-32 over the sources listed in
 `GeneralsMD/Code/BuildFingerprint.manifest`, so two builds of the same source agree whatever compiled

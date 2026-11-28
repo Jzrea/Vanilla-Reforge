@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Game Launcher",
+  "productName": "Generals 64bit",
   "version": "0.1.0",
-  "identifier": "com.cncgeneralszhreforged.modmanager",
+  "identifier": "com.cncgeneralszhreforged.gamelauncher",
   "build": {
     "beforeDevCommand": "",
     "beforeBuildCommand": "",
@@ -12,7 +12,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Game Launcher",
+        "title": "Generals 64bit",
         "width": 300,
         "height": 180,
         "center": true,

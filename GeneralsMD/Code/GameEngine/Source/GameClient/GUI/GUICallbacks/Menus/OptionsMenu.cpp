@@ -297,6 +297,7 @@ static NameKeyType		optionsTabID[ OPTIONS_PAGE_COUNT ] =
 void OptionsHotkeysInit( void );
 Bool OptionsHotkeysSystem( UnsignedInt msg, GameWindow *control, WindowMsgData row );
 Bool OptionsHotkeysKey( UnsignedByte key, Int state );
+Bool OptionsHotkeysIsCapturing( void );
 void OptionsHotkeysSave( void );
 void OptionsHotkeysClose( void );
 

@@ -104,6 +104,29 @@ impl OptionsIni {
         self.set_string(key, value.to_string());
     }
 
+    #[cfg(test)]
+    pub fn has_key(&self, key: &str) -> bool {
+        self.indices.contains_key(&key.to_ascii_lowercase())
+    }
+
+    pub fn keys_lowercase(&self) -> impl Iterator<Item = &String> {
+        self.indices.keys()
+    }
+
+    pub fn remove_key(&mut self, key: &str) {
+        let lower = key.to_ascii_lowercase();
+        let Some(&index) = self.indices.get(&lower) else {
+            return;
+        };
+        self.lines.remove(index);
+        self.indices.clear();
+        for (i, line) in self.lines.iter().enumerate() {
+            if let IniLine::Pair { key, .. } = line {
+                self.indices.insert(key.to_ascii_lowercase(), i);
+            }
+        }
+    }
+
     fn push_parsed_line(&mut self, line: String) {
         let trimmed = line.trim();
         if trimmed.is_empty()

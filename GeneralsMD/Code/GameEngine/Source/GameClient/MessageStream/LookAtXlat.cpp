@@ -58,6 +58,7 @@
 #include "GameLogic/GameLogic.h"
 
 #include "Common/GlobalData.h"			// for camera pitch angle only
+#include "GameClient/CommandXlat.h"
 
 LookAtTranslator *TheLookAtTranslator = NULL;
 
@@ -180,6 +181,30 @@ void LookAtTranslator::setScrolling(Int x)
 		TheTacticalView->forceCameraConstraintRecalc();
 	if(TheStatsCollector)
 		TheStatsCollector->startScrollTime();
+}
+
+//-----------------------------------------------------------------------------
+void LookAtTranslator::beginOrderButtonPan( const ICoord2D& anchor )
+{
+	if( !TheInGameUI->getInputEnabled() )
+		return;
+
+	m_anchor = anchor;
+	if( !TheInGameUI->isSelecting() && !m_isScrolling )
+		setScrolling( SCROLL_RMB );
+}
+
+//-----------------------------------------------------------------------------
+void LookAtTranslator::disarmRightPanArm( void )
+{
+	m_rightPanArmed = false;
+}
+
+//-----------------------------------------------------------------------------
+void LookAtTranslator::endOrderButtonPan( void )
+{
+	if( isRightDragPanning() )
+		stopScrolling();
 }
 
 //-----------------------------------------------------------------------------
@@ -459,10 +484,16 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 			m_lastMouseMoveFrame = TheGameLogic->getFrame();
 			m_anchor = msg->getArgument( 0 )->pixel;
 
-			// where the right button gives the move order it also draws Shift's move line (CommandXlat),
-			// and a drag that draws it does not pan as well.  An armed key's lines and the circle are
-			// the left button's in every mouse, so with one armed this press pans
-			if( TheInGameUI->isOrderDragButton( TRUE ) && TheInGameUI->wantsDragLine() )
+			// Shift move-line on the order button is owned by CommandXlat; Classic press-pan must not
+			// start here.  Timed formation facing defers press-pan too; early drag pans via beginOrderButtonPan.
+			if( Command_suppressRightPanForFacing( TheInGameUI->isOrderDragButton( TRUE ),
+					TheInGameUI->wantsDragLine() ) )
+			{
+				m_rightPanArmed = false;
+				break;
+			}
+
+			if( TheInGameUI->isOrderDragButton( TRUE ) && TheInGameUI->wantsFacingDrag() )
 			{
 				m_rightPanArmed = false;
 				break;
@@ -563,6 +594,8 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 
 			// a right press that has travelled past the drag tolerance is a pan, not an order
 			if (m_rightPanArmed
+					&& !TheInGameUI->isFormationFacingDragging()
+					&& !TheInGameUI->isFacingDragPending()
 					&& ((UnsignedInt)abs(m_currentPos.x - m_anchor.x) > TheMouse->m_dragTolerance
 							|| (UnsignedInt)abs(m_currentPos.y - m_anchor.y) > TheMouse->m_dragTolerance))
 			{

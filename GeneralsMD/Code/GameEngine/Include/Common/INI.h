@@ -307,6 +307,7 @@ public:
 	static void parseMouseDefinition( INI* ini );
 	static void parseMouseCursorDefinition( INI* ini );
 	static void parseAIDataDefinition( INI *ini );
+	static void parseAIModMapDefinition( INI *ini );
 	static void parseSpecialPowerDefinition( INI *ini );
 	static void parseInGameUIDefinition( INI *ini );
 	static void parseControlBarSchemeDefinition( INI *ini );

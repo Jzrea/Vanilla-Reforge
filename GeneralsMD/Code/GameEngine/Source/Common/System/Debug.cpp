@@ -58,6 +58,7 @@
 #include "Common/CriticalSection.h"
 #endif
 #include "Common/CrashHandler.h"
+#include "Common/CrashReporting.h"
 #include "Common/Debug.h"
 #include "Common/EarlyCommandLine.h"
 #include "Common/MessageBoxFlags.h"
@@ -956,11 +957,37 @@ double SimpleProfiler::getAverageTime()
 	// past everything the game did and logged two ntdll frames instead.
 	static const int RELEASECRASH_STACK_SKIP = 1;
 
+	// No C++ object in here: __try may not share a function with one that needs unwinding.
+	static BOOL releaseCrashStackWalkGuarded( void (*logOutput)(const char*), void **stacktrace, unsigned int count, unsigned int skip )
+	{
+		__try
+		{
+			::FillStackAddresses( stacktrace, count, skip );
+			::StackDumpFromAddresses( stacktrace, count, logOutput );
+		}
+		__except( EXCEPTION_EXECUTE_HANDLER )
+		{
+			return FALSE;
+		}
+		return TRUE;
+	}
+
 	static void releaseCrashStackOutput(void)
 	{
+#if defined(_WIN32)
+		if( CrashReporting_LastFaultWasStackOverflow() )
+		{
+			releaseCrashLogOutput( "(stack walk skipped: last fault was EXCEPTION_STACK_OVERFLOW)\n" );
+			return;
+		}
+		void* stacktrace[RELEASECRASH_STACK_SIZE];
+		if( !releaseCrashStackWalkGuarded( releaseCrashLogOutput, stacktrace, RELEASECRASH_STACK_SIZE, RELEASECRASH_STACK_SKIP ) )
+			releaseCrashLogOutput( "Stack walk faulted inside dbghelp\n" );
+#else
 		void* stacktrace[RELEASECRASH_STACK_SIZE];
 		::FillStackAddresses(stacktrace, RELEASECRASH_STACK_SIZE, RELEASECRASH_STACK_SKIP);
 		::StackDumpFromAddresses(stacktrace, RELEASECRASH_STACK_SIZE, releaseCrashLogOutput);
+#endif
 	}
 
 	/// The reason and the registers go into the log before the crash file is even opened.

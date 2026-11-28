@@ -33,6 +33,7 @@
 #include "Common/ActionManager.h"
 #include "Common/AudioHandleSpecialValues.h"
 #include "Common/CRCDebug.h"
+#include "Common/GameCommon.h"
 #include "Common/GameAudio.h"
 #include "Common/GlobalData.h"
 #include "Common/Money.h"
@@ -56,7 +57,9 @@
 #include "GameLogic/AIGuardRetaliate.h"
 #include "GameLogic/AITNGuard.h"
 #include "GameLogic/AIStateMachine.h"
+#include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
+#include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/PolygonTrigger.h"
@@ -73,6 +76,41 @@
 #include "GameLogic/Module/SpawnBehavior.h"
 #include "GameLogic/Module/StealthUpdate.h"
 #include "GameLogic/Module/TransportContain.h"
+
+static StateReturnType aiUpdateFormationArriveFacing( Object *obj, AIUpdateInterface *ai )
+{
+	if (!ai->hasPendingFormationFacing())
+		return STATE_SUCCESS;
+
+	const Real REL_THRESH = 0.035f;	// about 2 degrees. (getRelativeAngle2D is current only accurate to about 1.25 degrees)
+	Real pending = ai->getPendingFormationFacing();
+	Real relAngle = normalizeAngle( pending - obj->getOrientation() );
+
+	if (fabs( relAngle ) < REL_THRESH)
+	{
+		ai->clearPendingFormationFacing();
+		obj->setOrientation( pending );
+		return STATE_SUCCESS;
+	}
+
+	const Locomotor *loco = ai->getCurLocomotor();
+	Bool canTurnInPlace = loco ? loco->getMinSpeed() == 0.0f : false;
+	if (canTurnInPlace)
+	{
+		ai->setLocomotorGoalOrientation( pending );
+	}
+	else
+	{
+		const Coord3D *unitPos = obj->getPosition();
+		Coord3D facePos;
+		const Real faceDist = 4.0f * PATHFIND_CELL_SIZE_F;
+		facePos.x = unitPos->x + Cos( pending ) * faceDist;
+		facePos.y = unitPos->y + Sin( pending ) * faceDist;
+		facePos.z = unitPos->z;
+		ai->setLocomotorGoalPositionExplicit( facePos );
+	}
+	return STATE_CONTINUE;
+}
 
 #ifdef _INTERNAL
 // for occasional debugging...
@@ -1473,6 +1511,24 @@ StateReturnType AIIdleState::update()
 
 	doInitIdleState();
 
+	Object *idleObj = getMachineOwner();
+	AIUpdateInterface *idleAi = idleObj->getAI();
+	if( idleObj->getFormationID() != NO_FORMATION_ID
+			&& !idleAi->hasPendingFormationFacing()
+			&& !idleAi->isFormationEscorting()
+			&& idleAi->isIdle() )
+	{
+		const Real stored = idleObj->getFormationFacing();
+		const Real rel = normalizeAngle( stored - idleObj->getOrientation() );
+		if( fabs( rel ) > 0.035f )
+		{
+			idleAi->setPendingFormationFacing( stored );
+			StateReturnType faceRet = aiUpdateFormationArriveFacing( idleObj, idleAi );
+			if( faceRet == STATE_CONTINUE )
+				return STATE_CONTINUE;
+		}
+	}
+
 	UnsignedInt timeToSleep = IDLE_COUNTDOWN_DELAY + m_initialSleepOffset;
 	UnsignedInt oldSleepOffset = m_initialSleepOffset;
 	m_initialSleepOffset = 0;
@@ -2250,7 +2306,11 @@ StateReturnType AIMoveToState::update()
 
 	}
 
-	return AIInternalMoveToState::update();
+	StateReturnType status = AIInternalMoveToState::update();
+	AI_refreshFormationMovePace( obj, ai );
+	if (status == STATE_SUCCESS && ai->hasPendingFormationFacing())
+		return aiUpdateFormationArriveFacing( obj, ai );
+	return status;
 }
 
 //----------------------------------------------------------------------------------------------------------
@@ -2301,12 +2361,44 @@ StateReturnType AIMoveOutOfTheWayState::update()
 void AIMoveOutOfTheWayState::onExit( StateExitType status )
 {
 	AIInternalMoveToState::onExit(status);
-	AIUpdateInterface *ai = getMachineOwner()->getAI();
+	Object *obj = getMachineOwner();
+	AIUpdateInterface *ai = obj ? obj->getAI() : NULL;
 	if (ai) {
 		ai->destroyPath();
 		ai->setCanPathThroughUnits(false);
 		ai->clearMoveOutOfWay();
 	}
+
+	if( obj == NULL || ai == NULL )
+		return;
+	if( obj->isEffectivelyDead() || obj->isDisabledByType( DISABLED_HELD ) )
+		return;
+	if( obj->getFormationID() == NO_FORMATION_ID )
+		return;
+	if( ai->isFormationEscorting() )
+		return;
+	if( ai->isMoving() )
+		return;
+
+	Coord3D center;
+	if( !AI_formationImpliedCenter( obj->getFormationID(), obj->getControllingPlayer(), &center ) )
+		return;
+
+	Coord2D offset;
+	obj->getFormationOffset( &offset );
+	Coord3D slot;
+	AI_formationWorldSlot( &center, &offset, &slot );
+
+	const Coord3D *pos = obj->getPosition();
+	const Real dx = pos->x - slot.x;
+	const Real dy = pos->y - slot.y;
+	const Real returnThresh = PATHFIND_CELL_SIZE_F * 1.5f;
+	if( dx * dx + dy * dy < returnThresh * returnThresh )
+		return;
+
+	slot.z = TheTerrainLogic->getGroundHeight( slot.x, slot.y );
+	ai->aiMoveToPosition( &slot, CMD_FROM_AI );
+	ai->setPendingFormationFacing( obj->getFormationFacing() );
 }
 
 //----------------------------------------------------------------------------------------------------------
@@ -3498,14 +3590,20 @@ void AIFollowPathState::onExit( StateExitType status )
 //----------------------------------------------------------------------------------------------------------
 StateReturnType AIFollowPathState::update()
 {
+	Object *obj = getMachineOwner();
+	AIUpdateInterface *ai = obj->getAI();
+
+	if (ai && ai->friend_getGoalPathPosition( m_index ) == NULL && ai->hasPendingFormationFacing())
+	{
+		return aiUpdateFormationArriveFacing( obj, ai );
+	}
+
 	getMachine()->setGoalPosition(&m_goalPosition);
 	// do movement
 	StateReturnType status = AIInternalMoveToState::update();
 	// if move to has finished, move to next point on path
 	if (status == STATE_SUCCESS || status == STATE_FAILURE)
 	{
-		Object *obj = getMachineOwner();
-		AIUpdateInterface *ai = obj->getAI();
 		if (status == STATE_FAILURE && m_retryCount>0) { 
 			// If we failed, & haven't reached retry limit, try again.  jba.
 			m_retryCount--;
@@ -3536,6 +3634,8 @@ StateReturnType AIFollowPathState::update()
 		if (pos == NULL)
 		{
 			// reached the end of the path
+			if (ai->hasPendingFormationFacing())
+				return aiUpdateFormationArriveFacing( obj, ai );
 			return STATE_SUCCESS;
 		}
 
@@ -3578,6 +3678,7 @@ StateReturnType AIFollowPathState::update()
 		return STATE_CONTINUE;
 	}
 
+	AI_refreshFormationMovePace( obj, ai );
 	return status;
 }
 
