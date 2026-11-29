@@ -320,6 +320,18 @@ fn command_rows(command_map_text: &str) -> Vec<CommandRow> {
     for id in ORDERS {
         unbound.push(command_row(id, "CONTROL", "", "NONE"));
     }
+    const RA3_ORDERS: &[&str] = &[
+        "WAYPOINT_PLANNING",
+        "STANCE_AGGRESSIVE",
+        "STANCE_GUARD",
+        "STANCE_HOLD_GROUND",
+        "STANCE_HOLD_FIRE",
+        "TOGGLE_CRUSH_MOVE",
+        "TOGGLE_REVERSE_MOVE",
+    ];
+    for id in RA3_ORDERS {
+        unbound.push(command_row(id, "CONTROL", "", "NONE"));
+    }
     unbound.push(command_row("TOGGLE_UNIT_ORDER_GRID", "CONTROL", "", "NONE"));
     unbound.push(command_row("CYCLE_AIRBORNE_FORMATION", "CONTROL", "", "NONE"));
     for slot in 1..=8 {
@@ -371,6 +383,13 @@ fn command_rows(command_map_text: &str) -> Vec<CommandRow> {
         ("TOGGLE_COMMAND_TAB_AIRCRAFT", "KEY_E", "CTRL"),
         ("TOGGLE_COMMAND_TAB_DEFENSE", "KEY_R", "CTRL"),
         ("CYCLE_AIRBORNE_FORMATION", "KEY_F", "SHIFT_CTRL"),
+        ("WAYPOINT_PLANNING", "KEY_Z", "CTRL"),
+        ("STANCE_AGGRESSIVE", "KEY_A", "ALT"),
+        ("STANCE_GUARD", "KEY_G", "ALT"),
+        ("STANCE_HOLD_GROUND", "KEY_D", "ALT"),
+        ("STANCE_HOLD_FIRE", "KEY_F", "ALT"),
+        ("TOGGLE_CRUSH_MOVE", "KEY_C", "NONE"),
+        ("TOGGLE_REVERSE_MOVE", "KEY_D", "NONE"),
     ];
     for row in &mut unbound {
         for (id, key, mods) in DEFAULTS {
@@ -495,6 +514,13 @@ fn known_command_name(id: &str) -> Option<&'static str> {
         "TOGGLE_UNIT_ORDER_GRID" => "Unit order grid",
         "CYCLE_AIRBORNE_FORMATION" => "Cycle airborne formation",
         "HOLD_POSITION" => "Hold position",
+        "WAYPOINT_PLANNING" => "Waypoint Planning & Patrol",
+        "STANCE_AGGRESSIVE" => "Aggressive Stance",
+        "STANCE_GUARD" => "Guard Stance",
+        "STANCE_HOLD_GROUND" => "Hold Ground Stance",
+        "STANCE_HOLD_FIRE" => "Hold Fire",
+        "TOGGLE_CRUSH_MOVE" => "Crush Move",
+        "TOGGLE_REVERSE_MOVE" => "Reverse Move",
         "BEGIN_WAYPOINTS" => "Waypoints (hold)",
         "BEGIN_PREFER_SELECTION" => "Add to selection (hold)",
         "BEGIN_FORCEATTACK" => "Force attack (hold)",
@@ -691,6 +717,37 @@ mod tests {
         assert!(!buildings.launcher_default);
         let select_all = rows.iter().find(|r| r.id == "SELECT_ALL").unwrap();
         assert_eq!(select_all.binding.key, "KEY_P");
+    }
+
+    #[test]
+    fn ra3_orders_seven_registry_rows() {
+        let rows = command_rows("");
+        const RA3: &[&str] = &[
+            "WAYPOINT_PLANNING",
+            "STANCE_AGGRESSIVE",
+            "STANCE_GUARD",
+            "STANCE_HOLD_GROUND",
+            "STANCE_HOLD_FIRE",
+            "TOGGLE_CRUSH_MOVE",
+            "TOGGLE_REVERSE_MOVE",
+        ];
+        for id in RA3 {
+            let row = rows.iter().find(|r| r.id == *id).expect(id);
+            assert_eq!(row.category, "CONTROL");
+            assert!(row.launcher_default);
+        }
+        let guard_stance = rows.iter().find(|r| r.id == "STANCE_GUARD").unwrap();
+        assert_eq!(guard_stance.binding.key, "KEY_G");
+        assert_eq!(guard_stance.binding.modifiers, "ALT");
+        let guard_order = rows.iter().find(|r| r.id == "TOGGLE_GUARD").unwrap();
+        assert_ne!(guard_stance.binding, guard_order.binding);
+        let hold_ground = rows.iter().find(|r| r.id == "STANCE_HOLD_GROUND").unwrap();
+        let reverse_arm = rows.iter().find(|r| r.id == "TOGGLE_REVERSE_MOVE").unwrap();
+        assert_eq!(hold_ground.binding.key, "KEY_D");
+        assert_eq!(hold_ground.binding.modifiers, "ALT");
+        assert_eq!(reverse_arm.binding.key, "KEY_D");
+        assert_eq!(reverse_arm.binding.modifiers, "NONE");
+        assert_ne!(hold_ground.binding, reverse_arm.binding);
     }
 
     #[test]
