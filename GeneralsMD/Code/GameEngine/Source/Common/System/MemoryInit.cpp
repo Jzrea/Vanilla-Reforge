@@ -464,6 +464,7 @@ static PoolSizeRec sizes[] =
 	{ "AIHuntState", 600, 32 },
 	{ "AIAttackAreaState", 600, 32 },
 	{ "AIFaceState", 1200, 32 },
+	{ "LineupState", 600, 32 },
 	{ "ApproachState", 600, 32 },
 	{ "DeliveringState", 600, 32 },
 	{ "ConsiderNewApproachState", 600, 32 },
