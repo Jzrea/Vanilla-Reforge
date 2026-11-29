@@ -67,6 +67,49 @@ enum AIStateType : Int;
 enum HordeActionType : Int;
 enum ObjectID : Int;
 
+/// Persistent combat policy from MSG_SET_STANCE; values are on the wire (fork).
+enum CombatStance : Int
+{
+	COMBAT_STANCE_GUARD = 0,
+	COMBAT_STANCE_AGGRESSIVE = 1,
+	COMBAT_STANCE_HOLD_GROUND = 2,
+	COMBAT_STANCE_HOLD_FIRE = 3,
+};
+
+inline Bool combatStanceAllowsAutonomousAcquire( CombatStance stance )
+{
+	return stance != COMBAT_STANCE_HOLD_FIRE;
+}
+
+inline Bool combatStanceIdleAcquireUsesVisionRange( CombatStance stance )
+{
+	return stance == COMBAT_STANCE_AGGRESSIVE || stance == COMBAT_STANCE_GUARD;
+}
+
+inline Bool combatStanceIdleAcquireRequiresInWeaponRange( CombatStance stance )
+{
+	return stance == COMBAT_STANCE_HOLD_GROUND;
+}
+
+inline Bool combatStanceAllowsAutonomousApproach( CombatStance stance )
+{
+	return stance == COMBAT_STANCE_AGGRESSIVE || stance == COMBAT_STANCE_GUARD;
+}
+
+inline Bool combatStanceAllowsUnlimitedAutonomousPursue( CombatStance stance )
+{
+	return stance == COMBAT_STANCE_AGGRESSIVE;
+}
+
+inline Bool combatStanceWantsGuardAnchorReturn( CombatStance stance )
+{
+	return stance == COMBAT_STANCE_GUARD;
+}
+
+/** Capability gates for Crush / Reverse Move orders (fork). */
+Bool AI_hasCrushMoveCapability( const Object *obj );
+Bool AI_hasReverseMoveCapability( const Object *obj );
+
 
 //-------------------------------------------------------------------------------------------------
 const Real FAST_AS_POSSIBLE = 999999.0f;
@@ -272,6 +315,8 @@ protected:
 	virtual void privateAttackTeam( const Team *team, Int maxShotsToFire, CommandSourceType cmdSource );							///< attack the given team
 	virtual void privateAttackPosition( const Coord3D *pos, Int maxShotsToFire, CommandSourceType cmdSource );						///< attack given spot
 	virtual void privateAttackMoveToPosition( const Coord3D *pos, Int maxShotsToFire, CommandSourceType cmdSource );			///< attack move to the given location
+	virtual void privateCrushMoveToPosition( const Coord3D *pos, CommandSourceType cmdSource );		///< crush-through move (fork)
+	virtual void privateReverseMoveToPosition( const Coord3D *pos, CommandSourceType cmdSource );	///< forced reverse move (fork)
 	virtual void privateAttackFollowWaypointPath( const Waypoint *way, Int maxShotsToFire, Bool asTeam, CommandSourceType cmdSource );			///< attack move along the following waypoint path, potentially as a team
 	virtual void privateHunt( CommandSourceType cmdSource );														///< begin "seek and destroy"
 	virtual void privateRepair( Object *obj, CommandSourceType cmdSource );						///< repair the given object
@@ -299,7 +344,8 @@ protected:
 	virtual void privateFaceObject( Object *target, CommandSourceType cmdSource );
 	virtual void privateFacePosition( const Coord3D *pos, CommandSourceType cmdSource );
 	virtual void privateRappelInto( Object *target, const Coord3D& pos, CommandSourceType cmdSource );
-	virtual void privateCombatDrop( Object *target, const Coord3D& pos, CommandSourceType cmdSource );
+	virtual void privateCombatDrop( Object *target, const Coord3D& pos, CommandSourceType cmdSource,
+			Real heading = 0.0f, Bool parachuteDrop = FALSE );
 	virtual void privateCommandButton( const CommandButton *commandButton, CommandSourceType cmdSource );
 	virtual void privateCommandButtonPosition( const CommandButton *commandButton, const Coord3D *pos, CommandSourceType cmdSource );
 	virtual void privateCommandButtonObject( const CommandButton *commandButton, Object *obj, CommandSourceType cmdSource );
@@ -379,10 +425,24 @@ public:
 	// the radius a player's guard order gave this unit; 0 leaves it on its own vision-based range
 	Real getGuardRadius() const { return m_guardRadius; }
 	void setGuardRadius( Real radius ) { m_guardRadius = radius; }
+	CombatStance getCombatStance() const { return m_combatStance; }
+	Bool isCrushMoveOrderActive( void ) const { return m_crushMoveOrderActive; }
+	Bool isForceReverseMoveOrder( void ) const { return m_forceReverseMoveOrder; }
+	void clearMovementOrderModifiers( void );
+	void setCombatStance( CombatStance stance );
+	Bool mayStanceAuthorizeFire( CommandSourceType cmdSource, Bool forceAttack ) const;
+	const Coord3D *getGuardStanceAnchor() const;
+	Bool hasGuardStanceAnchor() const { return m_guardStanceAnchorValid; }
+	Real getGuardStanceLeashRange() const;
+	Real getGuardStanceReturnThreshold() const;
+	Bool isBeyondGuardStanceLeash( const Coord3D *pos ) const;
+	void establishGuardStanceAnchorAt( const Coord3D &pos );
+	void clearGuardStanceAnchor();
+	void touchGuardStanceAnchorAfterPlayerOrder();
 	// A player's unit on the aggressive stance takes what it sees, not only what it can already
-	// shoot, and goes after it the way a computer player's unit does.  Defensive is EA's rule
-	Bool hasAggressiveStance() const { return m_aggressiveStance; }
-	void setAggressiveStance( Bool aggressive ) { m_aggressiveStance = aggressive; }
+	// shoot, and goes after it the way a computer player's unit does.  Guard is the default policy
+	Bool hasAggressiveStance() const { return m_combatStance == COMBAT_STANCE_AGGRESSIVE; }
+	void setAggressiveStance( Bool aggressive ) { setCombatStance( aggressive ? COMBAT_STANCE_AGGRESSIVE : COMBAT_STANCE_GUARD ); }
 
 	virtual Object* construct( const ThingTemplate *what, 
 														 const Coord3D *pos, Real angle, 
@@ -917,7 +977,12 @@ private:
 
 	GuardMode							m_guardMode;
 	Real									m_guardRadius;				///< set by a player's guard order; 0 for the vision-based range
-	Bool									m_aggressiveStance;		///< set by MSG_SET_STANCE; FALSE is the defensive stance, EA's
+	CombatStance						m_combatStance;				///< set by MSG_SET_STANCE (fork)
+	Bool									m_aggressiveStance;		///< legacy mirror of aggressive stance for older save fields
+	Bool									m_crushMoveOrderActive;	///< order-scoped crush-through policy (fork)
+	Bool									m_forceReverseMoveOrder;///< order-scoped forced reverse locomotion (fork)
+	Coord3D								m_guardStanceAnchor;	///< idle guard-policy anchor (not Guard-order location)
+	Bool									m_guardStanceAnchorValid;
 	GuardTargetType				m_guardTargetType[2];
 	Coord3D								m_locationToGuard;
 	ObjectID							m_objectToGuard;

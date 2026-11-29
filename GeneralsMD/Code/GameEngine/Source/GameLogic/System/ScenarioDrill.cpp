@@ -52,6 +52,7 @@
 #include "GameLogic/Module/SpecialPowerModule.h"
 #include "GameLogic/Module/UpgradeModule.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/ScenarioDrill.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameClient/ControlBar.h"	// COMMAND_FIRED_BY_SCRIPT, the flag every script-fired power carries
@@ -602,7 +603,9 @@ ScenarioParseResult ScenarioDrill_parseLine( const char *line, ScenarioAction *a
 
 		case SCENARIO_ACTION_STANCE:
 			action->name = tokens[ SCENARIO_STANCE_NAME_TOKEN ];
-			if (action->name != "aggressive" && action->name != "defensive")
+			if (action->name != "aggressive" && action->name != "defensive"
+					&& action->name != "guard" && action->name != "hold_ground"
+					&& action->name != "hold_fire")
 				return SCENARIO_PARSE_BAD_ACTION;
 			break;
 
@@ -1956,7 +1959,14 @@ static Bool executeStance( const ScenarioAction &action, Player *player, AIGroup
 {
 	GameMessage *msg = newInstance( GameMessage )( GameMessage::MSG_SET_STANCE );
 	msg->friend_setPlayerIndex( player->getPlayerIndex() );
-	msg->appendIntegerArgument( action.name == "aggressive" ? 1 : 0 );
+	Int stanceArg = COMBAT_STANCE_GUARD;
+	if (action.name == "aggressive")
+		stanceArg = COMBAT_STANCE_AGGRESSIVE;
+	else if (action.name == "hold_ground")
+		stanceArg = COMBAT_STANCE_HOLD_GROUND;
+	else if (action.name == "hold_fire")
+		stanceArg = COMBAT_STANCE_HOLD_FIRE;
+	msg->appendIntegerArgument( stanceArg );
 	TheGameLogic->logicMessageDispatcher( msg, group );
 	msg->deleteInstance();
 
@@ -2676,6 +2686,7 @@ static Bool executeAirlift( const ScenarioAction &action, Player *player, const 
 	msg->friend_setPlayerIndex( player->getPlayerIndex() );
 	msg->appendIntegerArgument( power->getID() );
 	msg->appendLocationArgument( point );
+	msg->appendRealArgument( INVALID_ANGLE );
 	msg->appendObjectIDArgument( building->getID() );
 	Bool shaped = TRUE;
 	const char *at = action.name.str();

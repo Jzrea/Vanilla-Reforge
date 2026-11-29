@@ -1673,6 +1673,11 @@ void Object::fireCurrentWeapon(Object *target)
 	if (target == NULL)
 		return;
 
+	AIUpdateInterface *ai = getAI();
+	if ( ai != NULL && ai->getLastCommandSource() == CMD_FROM_AI
+			&& !ai->mayStanceAuthorizeFire( CMD_FROM_AI, FALSE ) )
+		return;
+
 	Weapon* weapon = m_weaponSet.getCurWeapon();
 	if (weapon && (weapon->getStatus() == READY_TO_FIRE))
 	{

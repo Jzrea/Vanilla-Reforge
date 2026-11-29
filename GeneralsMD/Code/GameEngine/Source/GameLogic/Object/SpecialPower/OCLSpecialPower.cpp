@@ -518,7 +518,7 @@ static Coord3D pickAirliftDrop( const Coord3D &around, const ThingTemplate *tmpl
 }
 
 // ------------------------------------------------------------------------------------------------
-Bool OCLSpecialPower::doAirliftOrder( const Coord3D *loc, const AirliftOrder &order )
+Bool OCLSpecialPower::doAirliftOrder( const Coord3D *loc, const AirliftOrder &order, Real angle )
 {
 	const OCLSpecialPowerModuleData *d = getOCLSpecialPowerModuleData();
 	Object *me = getObject();
@@ -552,22 +552,33 @@ Bool OCLSpecialPower::doAirliftOrder( const Coord3D *loc, const AirliftOrder &or
 	player->getMoney()->withdraw( (UnsignedInt)cost );
 
 	// the base call starts the countdown, the sounds and the radar event
-	SpecialPowerModule::doSpecialPowerAtLocation( &spot, INVALID_ANGLE, 0 );
+	SpecialPowerModule::doSpecialPowerAtLocation( &spot, angle, 0 );
 
 	DEBUG_LOG(( "AIRLIFT: frame %u player %d sends %d planes to (%.0f,%.0f) for player %d, cost %d (fee %d), money %u -> %u\n",
 							TheGameLogic->getFrame(), player->getPlayerIndex(), planes, spot.x, spot.y, recipient->getPlayerIndex(),
 							cost, planes * d->m_airliftFeePerPlane, before, player->getMoney()->countMoney() ));
 
-	// in a line abreast, square to the line from the edge to the spot: 0, then one each side, then two
+	// in a line abreast, square to the run: edge→spot by default, or the player heading when set
 	const ObjectCreationList *ocl = findOCL();
 	const Coord3D edge = TheTerrainLogic->findClosestEdgePoint( me->getPosition() );
-	Real dx = spot.x - edge.x, dy = spot.y - edge.y;
-	Real length = sqrt( dx * dx + dy * dy );
-	if( length < 1.0f )
+	Real dx, dy, length;
+	if( angle != INVALID_ANGLE )
 	{
-		dx = 1.0f;
-		dy = 0.0f;
+		dx = Cos( angle );
+		dy = Sin( angle );
 		length = 1.0f;
+	}
+	else
+	{
+		dx = spot.x - edge.x;
+		dy = spot.y - edge.y;
+		length = sqrt( dx * dx + dy * dy );
+		if( length < 1.0f )
+		{
+			dx = 1.0f;
+			dy = 0.0f;
+			length = 1.0f;
+		}
 	}
 	const Real acrossX = -dy / length, acrossY = dx / length;
 	const ThingTemplate *infantryChute = TheThingFactory->findTemplate( d->m_airliftInfantryChute );
@@ -620,7 +631,7 @@ Bool OCLSpecialPower::doAirliftOrder( const Coord3D *loc, const AirliftOrder &or
 	for( Int i = 0; i < planes; ++i )
 	{
 		Coord3D start = starts[ i ], target = targets[ i ];
-		Object *plane = ObjectCreationList::create( ocl, me, &start, &target, INVALID_ANGLE );
+		Object *plane = ObjectCreationList::create( ocl, me, &start, &target, angle );
 		ContainModuleInterface *hold = plane ? plane->getContain() : NULL;
 		if( hold == NULL )
 		{

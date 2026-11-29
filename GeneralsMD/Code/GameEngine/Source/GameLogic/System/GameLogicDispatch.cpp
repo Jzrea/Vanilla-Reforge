@@ -71,10 +71,13 @@
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/AIGuard.h"
+#include "GameLogic/ChinookParachuteDrop.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/DozerAIUpdate.h"
 #include "GameLogic/Module/SupplyTruckAIUpdate.h"
 #include "GameLogic/TerrainLogic.h"
+#include "GameLogic/OrderQueue.h"
+#include "GameLogic/RoutePlotLogic.h"
 
 //-------------------------------------------------------------------------------------------------
 /** Which builder takes a structure job: the free one nearest the site, or failing that the
@@ -1070,26 +1073,67 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 		}
 
 		//---------------------------------------------------------------------------------------------
-		// The stance key (fork): every selected unit of the sender's takes the stance.  The number came
-		// over the network, so only 0 and 1 mean anything
+		// Combat stance (fork): every selected unit of the sender's takes the policy.  Legacy 0/1 maps
+		// to Guard/Aggressive; 2 and 3 are Hold Ground and Hold Fire (policy hooks land later).
 		case GameMessage::MSG_SET_STANCE:
 		{
 			if( currentlySelectedGroup == NULL || msg->getArgumentCount() < 1
 					|| msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_INTEGER )
 				break;
-			const Int stance = msg->getArgument( 0 )->integer;
-			if( stance != 0 && stance != 1 )
+			const Int stanceInt = msg->getArgument( 0 )->integer;
+			if( stanceInt < COMBAT_STANCE_GUARD || stanceInt > COMBAT_STANCE_HOLD_FIRE )
 				break;
 
+			const CombatStance stance = (CombatStance)stanceInt;
 			const VecObjectID& ids = currentlySelectedGroup->getAllIDs();
 			for( VecObjectID::const_iterator it = ids.begin(); it != ids.end(); ++it )
 			{
 				Object *obj = TheGameLogic->findObjectByID( *it );
 				if( obj && obj->getControllingPlayer() == thisPlayer && obj->getAIUpdateInterface() )
-					obj->getAIUpdateInterface()->setAggressiveStance( stance == 1 );
+					obj->getAIUpdateInterface()->setCombatStance( stance );
 			}
-			DEBUG_LOG(( "STANCE: frame %d player %d %s, %d selected\n", TheGameLogic->getFrame(),
-									msg->getPlayerIndex(), stance == 1 ? "aggressive" : "defensive", (Int)ids.size() ));
+			DEBUG_LOG(( "STANCE: frame %d player %d policy %d, %d selected\n", TheGameLogic->getFrame(),
+									msg->getPlayerIndex(), stanceInt, (Int)ids.size() ));
+			break;
+		}
+
+		//---------------------------------------------------------------------------------------------
+		case GameMessage::MSG_DO_CRUSH_MOVE:
+		{
+			if( msg->getArgumentCount() < 1 || msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_LOCATION )
+				break;
+			const Coord3D dest = msg->getArgument( 0 )->location;
+			if( currentlySelectedGroup )
+			{
+				currentlySelectedGroup->releaseWeaponLockForGroup( LOCKED_TEMPORARILY );
+				currentlySelectedGroup->groupCrushMoveToPosition( &dest, CMD_FROM_PLAYER );
+			}
+			break;
+		}
+
+		case GameMessage::MSG_DO_REVERSE_MOVE:
+		{
+			if( msg->getArgumentCount() < 1 || msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_LOCATION )
+				break;
+			const Coord3D dest = msg->getArgument( 0 )->location;
+			if( currentlySelectedGroup )
+			{
+				currentlySelectedGroup->releaseWeaponLockForGroup( LOCKED_TEMPORARILY );
+				currentlySelectedGroup->groupReverseMoveToPosition( &dest, CMD_FROM_PLAYER );
+			}
+			break;
+		}
+
+		case GameMessage::MSG_DO_COMMIT_ROUTE:
+		{
+			std::vector<ObjectID> members;
+			std::vector<QueuedOrder> nodes;
+			Int loopStart = -1;
+			if( !routePlotTryBuildCommit( msg, thisPlayer, &members, &nodes, &loopStart ) )
+				break;
+
+			std::sort( members.begin(), members.end() );
+			thisPlayer->getOrderQueue()->commitRoute( members, nodes, loopStart, thisPlayer );
 			break;
 		}
 
@@ -1138,9 +1182,26 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 		case GameMessage::MSG_COMBATDROP_AT_LOCATION:
 		{
 			Coord3D targetLoc = msg->getArgument( 0 )->location;
+			Real parachuteHeading = 0.0f;
+			Bool parachuteDrop = FALSE;
+
+			if( msg->getArgumentCount() >= 3
+					&& msg->getArgumentDataType( 1 ) == ARGUMENTDATATYPE_REAL
+					&& msg->getArgumentDataType( 2 ) == ARGUMENTDATATYPE_BOOLEAN )
+			{
+				parachuteHeading = msg->getArgument( 1 )->real;
+				parachuteDrop = msg->getArgument( 2 )->boolean;
+			}
+
+			if( parachuteDrop )
+			{
+				if( currentlySelectedGroup == NULL
+						|| !ChinookParachuteDrop_validateGroupRunBounds( currentlySelectedGroup, targetLoc, parachuteHeading ) )
+					break;
+			}
 
 			if( currentlySelectedGroup )
-				currentlySelectedGroup->groupCombatDrop( NULL, targetLoc, CMD_FROM_PLAYER );
+				currentlySelectedGroup->groupCombatDrop( NULL, targetLoc, CMD_FROM_PLAYER, parachuteHeading, parachuteDrop );
 
 /*
 			if( sourceObject )
@@ -2480,16 +2541,24 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 		// (OCLSpecialPower::doAirliftOrder).
 		case GameMessage::MSG_DO_AIRLIFT_ORDER:
 		{
+			// (Int power ID, location, Real angle, objectID source, then Int template ID, Int count pairs)
+			// Older writers without the angle still parse: (power, location, objectID, pairs...)
 			const Int argCount = msg->getArgumentCount();
-			if( thisPlayer == NULL || argCount < 5 || ( argCount - 3 ) % 2 != 0 || argCount > 3 + 2 * 32
+			const Bool hasAngle = argCount >= 6
+				&& msg->getArgumentDataType( 2 ) == ARGUMENTDATATYPE_REAL
+				&& msg->getArgumentDataType( 3 ) == ARGUMENTDATATYPE_OBJECTID;
+			const Int pairStart = hasAngle ? 4 : 3;
+			const Int header = hasAngle ? 4 : 3;
+			if( thisPlayer == NULL || argCount < header + 2 || ( argCount - header ) % 2 != 0 || argCount > header + 2 * 32
 					|| msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_INTEGER
 					|| msg->getArgumentDataType( 1 ) != ARGUMENTDATATYPE_LOCATION
-					|| msg->getArgumentDataType( 2 ) != ARGUMENTDATATYPE_OBJECTID )
+					|| ( !hasAngle && msg->getArgumentDataType( 2 ) != ARGUMENTDATATYPE_OBJECTID ) )
 				break;
 
 			const SpecialPowerTemplate *power = TheSpecialPowerStore->findSpecialPowerTemplateByID( msg->getArgument( 0 )->integer );
 			const Coord3D target = msg->getArgument( 1 )->location;
-			Object *source = TheGameLogic->findObjectByID( msg->getArgument( 2 )->objectID );
+			const Real angle = hasAngle ? msg->getArgument( 2 )->real : INVALID_ANGLE;
+			Object *source = TheGameLogic->findObjectByID( msg->getArgument( hasAngle ? 3 : 2 )->objectID );
 			if( power == NULL || source == NULL || source->isEffectivelyDead() || source->getControllingPlayer() != thisPlayer )
 				break;
 			if( power->getRequiredScience() != SCIENCE_INVALID && !thisPlayer->hasScience( power->getRequiredScience() ) )
@@ -2505,7 +2574,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 			// one line a unit type, in the panel's order; a type named twice adds up
 			OCLSpecialPower::AirliftOrder order;
 			Bool shaped = TRUE;
-			for( Int a = 3; a + 1 < argCount && shaped; a += 2 )
+			for( Int a = pairStart; a + 1 < argCount && shaped; a += 2 )
 			{
 				shaped = msg->getArgumentDataType( a ) == ARGUMENTDATATYPE_INTEGER && msg->getArgumentDataType( a + 1 ) == ARGUMENTDATATYPE_INTEGER;
 				const ThingTemplate *thing = shaped ? TheThingFactory->findByTemplateID( msg->getArgument( a )->integer ) : NULL;
@@ -2527,7 +2596,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 				}
 			}
 			if( shaped )
-				airlift->doAirliftOrder( &target, order );
+				airlift->doAirliftOrder( &target, order, angle );
 			break;
 
 		}  // end GameMessage::MSG_DO_AIRLIFT_ORDER

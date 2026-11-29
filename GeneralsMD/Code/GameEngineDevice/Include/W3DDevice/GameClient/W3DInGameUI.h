@@ -89,6 +89,8 @@ protected:
 	virtual void drawAttackHints( View *view );		///< draw attack hint visual feedback
 	virtual void drawPlaceAngle( View *view ); 		///< draw place building angle if needed
 	virtual void drawFormationFacingAngle( View *view );	///< dest marker and facing arrow while an arrive-facing drag is active
+	virtual void drawCombatDropParachuteFacingAngle( View *view );	///< Alt Combat Drop parachute heading preview
+	virtual void drawFlightPathAimAngle( View *view );	///< aircraft support power heading preview
 	virtual void drawBuildGrid( Bool shadeByShroud );						///< the pathfinder's build grid under a pending structure
 	virtual void drawLanePlotGrids( Bool shadeByShroud );				///< the slot grid of every Direct Strike build plot
 	virtual void drawAttackCircleFill( Bool shadeByShroud );		///< the wash on the ground inside an attack circle

@@ -1729,6 +1729,9 @@ SOURCE=.\Source\GameLogic\Object\Object.cpp
 SOURCE=.\Source\GameLogic\Object\ObjectCreationList.cpp
 # End Source File
 # Begin Source File
+SOURCE=.\Source\GameLogic\AircraftDeliveryRoute.cpp
+# End Source File
+# Begin Source File
 
 SOURCE=.\Source\GameLogic\Object\ObjectTypes.cpp
 # End Source File
@@ -4329,6 +4332,9 @@ SOURCE=.\Include\GameLogic\Object.h
 # Begin Source File
 
 SOURCE=.\Include\GameLogic\ObjectCreationList.h
+# End Source File
+# Begin Source File
+SOURCE=.\Include\GameLogic\AircraftDeliveryRoute.h
 # End Source File
 # Begin Source File
 

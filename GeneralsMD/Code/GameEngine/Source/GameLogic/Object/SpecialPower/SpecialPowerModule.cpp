@@ -121,6 +121,7 @@ SpecialPowerModule::SpecialPowerModule( Thing *thing, const ModuleData *moduleDa
 	m_pausedCount = 0;
 	m_pausedOnFrame = 0;
 	m_pausedPercent = 0.0f;
+	m_pendingDeliveryAngle = INVALID_ANGLE;
 
 	// we won't be able to use the power for X number of frames now
 
@@ -797,6 +798,8 @@ void SpecialPowerModule::doSpecialPowerAtLocation( const Coord3D *loc, Real angl
 	if (isRefused()) {
 		return;
 	}
+
+	m_pendingDeliveryAngle = angle;
 
 	//This tells the update module that we want to do our special power. The update modules
 	//will then start processing each frame.

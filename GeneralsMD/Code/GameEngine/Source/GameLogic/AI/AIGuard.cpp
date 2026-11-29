@@ -238,7 +238,8 @@ public:
 		if (!other->isKindOf(KINDOF_AIRCRAFT) || !other->isAirborneTarget())
 			return TRUE;
 		const AIUpdateInterface *ai = m_owner->getAI();
-		if (m_owner->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN && (ai == NULL || !ai->hasAggressiveStance()))
+		if (m_owner->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN
+				&& (ai == NULL || !combatStanceIdleAcquireUsesVisionRange( ai->getCombatStance() )))
 			return TRUE;
 		const Int antiMask = WeaponSet::getVictimAntiMask(other);
 		for (Int slot = 0; slot < WEAPONSLOT_COUNT; ++slot)

@@ -255,6 +255,14 @@ static const LookupListRec GameMessageMetaTypeNames[] =
 	{ "BEGIN_PREFER_SELECTION",										GameMessage::MSG_META_BEGIN_PREFER_SELECTION },
 	{ "END_PREFER_SELECTION",											GameMessage::MSG_META_END_PREFER_SELECTION },
 
+	{ "WAYPOINT_PLANNING",												GameMessage::MSG_META_WAYPOINT_PLANNING },
+	{ "STANCE_AGGRESSIVE",												GameMessage::MSG_META_STANCE_AGGRESSIVE },
+	{ "STANCE_GUARD",															GameMessage::MSG_META_STANCE_GUARD },
+	{ "STANCE_HOLD_GROUND",												GameMessage::MSG_META_STANCE_HOLD_GROUND },
+	{ "STANCE_HOLD_FIRE",													GameMessage::MSG_META_STANCE_HOLD_FIRE },
+	{ "TOGGLE_CRUSH_MOVE",												GameMessage::MSG_META_TOGGLE_CRUSH_MOVE },
+	{ "TOGGLE_REVERSE_MOVE",											GameMessage::MSG_META_TOGGLE_REVERSE_MOVE },
+
 	{ "TAKE_SCREENSHOT",													GameMessage::MSG_META_TAKE_SCREENSHOT },
 	{ "ALL_CHEER",																GameMessage::MSG_META_ALL_CHEER },
 

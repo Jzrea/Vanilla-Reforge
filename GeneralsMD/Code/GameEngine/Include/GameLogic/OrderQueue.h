@@ -106,6 +106,11 @@ struct OrderChain
 	UnsignedInt							m_settledFrames;		///< how many frames in a row nobody has been working on m_active
 	Bool										m_waitingForRearm;	///< the order stands, but its aircraft have gone home for ammo
 	Bool										m_armedThisStep;		///< an aircraft of the chain has been seen with ammo since m_active went out
+	std::vector<QueuedOrder>	m_routeTemplate;		///< committed plot route; empty when not a patrol chain
+	Int											m_routeLoopStart;			///< -1 open route; else index into m_routeTemplate where the loop repeats
+	UnsignedInt							m_routePatrolIndex;		///< index of m_active leg in m_routeTemplate (client progress only on logic)
+	UnsignedInt							m_routeConsecutiveFailures;
+	Bool										m_routePatrolStarted;	///< first full pass done; refills come from m_routeLoopStart
 };
 
 typedef std::list<OrderChain> OrderChainList;
@@ -140,10 +145,16 @@ public:
 	/// A placement made with shift: site goes up when builder's list gets to it
 	void queueConstruction( const Object *site, Object *builder, Player *owner );
 
+	/** Authoritative accept of a plotted route (open or patrol loop); replaces prior orders on members. */
+	void commitRoute( const std::vector<ObjectID>& members, const std::vector<QueuedOrder>& nodes, Int loopStart, Player *owner );
+
 	void update( Player *owner );		///< once a logic frame: hand out the next order to every chain that is done
 
 	const OrderChainList& getChains( void ) const { return m_chains; }
 	const OrderChain *findChain( ObjectID id ) const;
+
+	/** Adopt a chain without dispatching its active order (save/xfer tests and restore helpers). */
+	void adoptChain( const OrderChain& chain ) { m_chains.push_back( chain ); }
 
 	void xfer( Xfer *xfer );
 

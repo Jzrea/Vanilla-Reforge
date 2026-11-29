@@ -3685,6 +3685,163 @@ void AIGroup::groupLaneMarch( Real dx, Int maxShotsToFire, CommandSourceType cmd
 }
 
 /**
+ * Crush-through move to a location (fork): eligible members only.
+ */
+void AIGroup::groupCrushMoveToPosition( const Coord3D *pos, CommandSourceType cmdSource )
+{
+	if( m_dirty )
+		recompute();
+
+	Coord3D goalPos = *pos;
+	for( std::list<Object *>::iterator i = m_memberList.begin(); i != m_memberList.end(); ++i )
+	{
+		Object *member = *i;
+		if( member == NULL || member->isDisabledByType( DISABLED_HELD ) )
+			continue;
+		if( member->isKindOf( KINDOF_IMMOBILE ) )
+			continue;
+		if( !AI_hasCrushMoveCapability( member ) )
+			continue;
+		if( followsNexusInGroup( member, this ) )
+			continue;
+
+		AIUpdateInterface *ai = member->getAIUpdateInterface();
+		if( ai == NULL )
+			continue;
+
+		TheAI->pathfinder()->removeGoal( member );
+		ai->aiCrushMoveToPosition( &goalPos, cmdSource );
+	}
+	orderNexusFollowers( m_memberList, this );
+}
+
+static void issueLivingFormationMembersReverseAtPrimaryClick( FormationID sharedId, Player *owner,
+	const Coord3D *click, Object *primary, CommandSourceType cmdSource )
+{
+	for( Object *obj = TheGameLogic->getFirstObject(); obj != NULL; obj = obj->getNextObject() )
+	{
+		if( obj->getFormationID() != sharedId )
+			continue;
+		if( obj->getControllingPlayer() != owner )
+			continue;
+		if( obj->isEffectivelyDead() || obj->isDisabledByType( DISABLED_HELD ) || obj->isKindOf( KINDOF_IMMOBILE ) )
+			continue;
+		if( !AI_hasReverseMoveCapability( obj ) )
+			continue;
+		AIUpdateInterface *ai = obj->getAIUpdateInterface();
+		if( ai == NULL )
+			continue;
+
+		TheAI->pathfinder()->removeGoal( obj );
+
+		Coord3D dest = *click;
+		if( obj != primary )
+			formationDestAtPrimaryClick( click, primary, obj, &dest );
+		TheAI->pathfinder()->adjustDestination( obj, ai->getLocomotorSet(), &dest, NULL );
+		ai->aiReverseMoveToPosition( &dest, cmdSource );
+	}
+}
+
+static void issueFullFormationMembersReverseAtClick( FormationID sharedId, Player *owner, const Coord3D *click,
+	CommandSourceType cmdSource )
+{
+	maybeApplyFormationTravelFacingAtClick( sharedId, owner, click );
+
+	for( Object *obj = TheGameLogic->getFirstObject(); obj != NULL; obj = obj->getNextObject() )
+	{
+		if( obj->getFormationID() != sharedId )
+			continue;
+		if( obj->getControllingPlayer() != owner )
+			continue;
+		if( obj->isEffectivelyDead() || obj->isDisabledByType( DISABLED_HELD ) || obj->isKindOf( KINDOF_IMMOBILE ) )
+			continue;
+		if( !AI_hasReverseMoveCapability( obj ) )
+			continue;
+		AIUpdateInterface *ai = obj->getAIUpdateInterface();
+		if( ai == NULL )
+			continue;
+
+		Coord2D offset;
+		obj->getFormationOffset( &offset );
+		Coord3D dest = *click;
+		dest.x += offset.x;
+		dest.y += offset.y;
+		dest.z = AI_formationAirborneDestZ( obj, TheTerrainLogic->getGroundHeight( dest.x, dest.y ) );
+		TheAI->pathfinder()->adjustDestination( obj, ai->getLocomotorSet(), &dest, NULL );
+		ai->aiReverseMoveToPosition( &dest, cmdSource );
+	}
+}
+
+static Bool issuePartialFormationPlayerReverseOrder( AIGroup *group, std::list<Object *> &members,
+	const Coord3D *click, CommandSourceType cmdSource )
+{
+	PlayerFormationContext ctx;
+	if( !buildPlayerFormationContext( members, &ctx ) || ctx.isFullFormation )
+		return FALSE;
+
+	Object *primary = pickFormationPrimaryNearClick( members, ctx.sharedId, click );
+	if( primary == NULL )
+		return FALSE;
+
+	crowdClearLanes( members );
+	if( !group->getPreserveFormationFacingForMove() )
+		maybeApplyFormationTravelFacingAtClick( ctx.sharedId, ctx.owner, click );
+	issueLivingFormationMembersReverseAtPrimaryClick( ctx.sharedId, ctx.owner, click, primary, cmdSource );
+	orderNexusFollowers( members, group );
+	return TRUE;
+}
+
+/**
+ * Forced reverse move to a location (fork): reverse-capable members only.
+ */
+void AIGroup::groupReverseMoveToPosition( const Coord3D *pos, CommandSourceType cmdSource )
+{
+	if( m_dirty )
+		recompute();
+
+	Coord3D goalPos = *pos;
+	if( cmdSource == CMD_FROM_PLAYER )
+	{
+		PlayerFormationContext pfCtx;
+		if( buildPlayerFormationContext( m_memberList, &pfCtx ) )
+		{
+			if( !pfCtx.isFullFormation )
+			{
+				if( issuePartialFormationPlayerReverseOrder( this, m_memberList, pos, cmdSource ) )
+					return;
+			}
+			else
+			{
+				issueFullFormationMembersReverseAtClick( pfCtx.sharedId, pfCtx.owner, pos, cmdSource );
+				orderNexusFollowers( m_memberList, this );
+				return;
+			}
+		}
+	}
+
+	for( std::list<Object *>::iterator i = m_memberList.begin(); i != m_memberList.end(); ++i )
+	{
+		Object *member = *i;
+		if( member == NULL || member->isDisabledByType( DISABLED_HELD ) )
+			continue;
+		if( member->isKindOf( KINDOF_IMMOBILE ) )
+			continue;
+		if( !AI_hasReverseMoveCapability( member ) )
+			continue;
+		if( followsNexusInGroup( member, this ) )
+			continue;
+
+		AIUpdateInterface *ai = member->getAIUpdateInterface();
+		if( ai == NULL )
+			continue;
+
+		TheAI->pathfinder()->removeGoal( member );
+		ai->aiReverseMoveToPosition( &goalPos, cmdSource );
+	}
+	orderNexusFollowers( m_memberList, this );
+}
+
+/**
  * Attack move to a location
  */
 void AIGroup::groupAttackMoveToPosition( const Coord3D *pos, Int maxShotsToFire, CommandSourceType cmdSource )
@@ -7836,7 +7993,8 @@ void AIGroup::groupReturnToPrison( Object *prison, enum CommandSourceType cmdSou
 /**
 	* Combat drop
 	*/
-void AIGroup::groupCombatDrop( Object *target, const Coord3D &pos, CommandSourceType cmdSource )
+void AIGroup::groupCombatDrop( Object *target, const Coord3D &pos, CommandSourceType cmdSource,
+		Real heading, Bool parachuteDrop )
 {
 	std::list<Object *>::iterator i;
 	Object *obj;
@@ -7850,7 +8008,7 @@ void AIGroup::groupCombatDrop( Object *target, const Coord3D &pos, CommandSource
 		// do action
 		AIUpdateInterface *ai = obj->getAIUpdateInterface();
 		if( ai )
-			ai->aiCombatDrop( target, pos, cmdSource );
+			ai->aiCombatDrop( target, pos, cmdSource, heading, parachuteDrop );
 
 	}  // end for, i
 

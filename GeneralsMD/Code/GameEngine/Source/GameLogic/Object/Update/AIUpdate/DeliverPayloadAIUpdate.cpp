@@ -120,6 +120,8 @@ DeliverPayloadAIUpdate::DeliverPayloadAIUpdate( Thing *thing, const ModuleData* 
 	m_deliverPayloadStateMachine = NULL;
 	m_targetPos.zero();
 	m_moveToPos.zero();
+	m_lineupPos.zero();
+	m_needsLineup = FALSE;
 	m_visibleItemsDelivered = 0;
 	m_deliveryDecal.clear();
 	m_previousDistanceSqr = 0;
@@ -260,7 +262,8 @@ UpdateSleepTime DeliverPayloadAIUpdate::update( void )
 void DeliverPayloadAIUpdate::deliverPayload(
 	const Coord3D *moveToPos,
 	const Coord3D *targetPos, 
-	const DeliverPayloadData *data
+	const DeliverPayloadData *data,
+	const Coord3D *lineupPos
 )
 {
 
@@ -274,6 +277,11 @@ void DeliverPayloadAIUpdate::deliverPayload(
 
 	m_moveToPos = *moveToPos;
 	m_targetPos = *targetPos;
+	m_needsLineup = ( lineupPos != NULL );
+	if( m_needsLineup )
+		m_lineupPos = *lineupPos;
+	else
+		m_lineupPos = *moveToPos;
 	m_data			= *data;
 	
 	m_deliveryDecal.clear();
@@ -404,6 +412,18 @@ Bool DeliverPayloadAIUpdate::isCloseEnoughToTarget()
 }
 
 //-------------------------------------------------------------------------------------------------
+Bool DeliverPayloadAIUpdate::isCloseEnoughToLineup()
+{
+	// Arrive near the approach waypoint before starting the delivery leg; use the same
+	// release window so we are already on heading when delivery would open.
+	Real allowed = getAllowedDistanceToTarget() + getPreOpenDistance();
+	if( allowed < 50.0f )
+		allowed = 50.0f;
+	const Real currentDistanceSqr = ThePartitionManager->getDistanceSquared( getObject(), getLineupPos(), FROM_CENTER_2D );
+	return currentDistanceSqr < sqr( allowed );
+}
+
+//-------------------------------------------------------------------------------------------------
 Bool DeliverPayloadAIUpdate::isOffMap() const
 {
 	Region3D mapRegion;
@@ -432,12 +452,13 @@ void DeliverPayloadAIUpdate::crc( Xfer *xfer )
 	* 6: the drop delay in msec and the exit pitch rate in degrees a second, as the INI wrote them; 5 had
 	*    them in frames at the one game speed there was, turned back at the speed the save loads at
 	* 7: the airlift's payload recipient
+	* 8: lineup waypoint for player-chosen flight heading
 */
 // ------------------------------------------------------------------------------------------------
 void DeliverPayloadAIUpdate::xfer( Xfer *xfer )
 {
   // version
-  const XferVersion currentVersion = 7;
+  const XferVersion currentVersion = 8;
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
  
@@ -446,6 +467,16 @@ void DeliverPayloadAIUpdate::xfer( Xfer *xfer )
 
 	xfer->xferCoord3D(&m_targetPos);
 	xfer->xferCoord3D(&m_moveToPos);
+	if( version >= 8 )
+	{
+		xfer->xferCoord3D( &m_lineupPos );
+		xfer->xferBool( &m_needsLineup );
+	}
+	else if( xfer->getXferMode() == XFER_LOAD )
+	{
+		m_lineupPos = m_moveToPos;
+		m_needsLineup = FALSE;
+	}
 	xfer->xferInt(&m_visibleItemsDelivered);
 	xfer->xferUser(&m_diveState, sizeof(m_diveState));
 
@@ -549,6 +580,8 @@ DeliverPayloadStateMachine::DeliverPayloadStateMachine( Object *owner ) : StateM
 	};
 
 	// order matters: first state is the default state.
+	// LINEUP is first so a headed run lines up before delivery; with no lineup it succeeds immediately.
+	defineState( LINEUP,									newInstance(LineupState)( this ), APPROACH, APPROACH );
 	defineState( APPROACH,								newInstance(ApproachState)( this ), DELIVERING, CONSIDER_NEW_APPROACH );
 	defineState( DELIVERING,							newInstance(DeliveringState)( this ), HEAD_OFF_MAP, CONSIDER_NEW_APPROACH );
 	defineState( CONSIDER_NEW_APPROACH,		newInstance(ConsiderNewApproachState)( this ), APPROACH, HEAD_OFF_MAP, considerConditions );
@@ -607,6 +640,46 @@ void DeliverPayloadStateMachine::loadPostProcess( void )
 //-------------------------------------------------------------------------------------------------
 
 //-------------------------------------------------------------------------------------------------
+StateReturnType LineupState::onEnter()
+{
+	Object *owner = getMachineOwner();
+	DeliverPayloadAIUpdate *ai = (DeliverPayloadAIUpdate*)owner->getAIUpdateInterface();
+	if( !ai )
+		return STATE_FAILURE;
+	if( ai->isAiInDeadState() )
+		return STATE_FAILURE;
+	if( !ai->needsLineup() )
+		return STATE_SUCCESS;
+
+	if( ai->getCurLocomotor() )
+		ai->getCurLocomotor()->setAllowInvalidPosition( true );
+	ai->aiMoveToPosition( ai->getLineupPos(), CMD_FROM_AI );
+	return STATE_CONTINUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+StateReturnType LineupState::update()
+{
+	Object *owner = getMachineOwner();
+	DeliverPayloadAIUpdate *ai = (DeliverPayloadAIUpdate*)owner->getAIUpdateInterface();
+	if( !ai )
+		return STATE_FAILURE;
+	if( ai->isAiInDeadState() )
+		return STATE_FAILURE;
+	if( !ai->needsLineup() || ai->isCloseEnoughToLineup() )
+		return STATE_SUCCESS;
+
+	if( ai->getAIStateType() != AI_MOVE_TO )
+	{
+		if( ai->getAIStateType() == AI_IDLE )
+			ai->aiMoveToPosition( ai->getLineupPos(), CMD_FROM_AI );
+		else
+			ai->aiMoveToPosition( ai->getLineupPos(), CMD_FROM_AI );
+	}
+	return STATE_CONTINUE;
+}
+
+//-------------------------------------------------------------------------------------------------
 StateReturnType ApproachState::onEnter() // Give the move command
 {
 	Object *owner = getMachineOwner();
@@ -619,6 +692,9 @@ StateReturnType ApproachState::onEnter() // Give the move command
 	{
 		return STATE_FAILURE;
 	}
+	// delivery leg may still need off-map allowance after a headed lineup
+	if( ai->getCurLocomotor() )
+		ai->getCurLocomotor()->setAllowInvalidPosition( true );
  	ai->aiMoveToPosition( ai->getMoveToPos(), CMD_FROM_AI );
 
 	return STATE_CONTINUE;

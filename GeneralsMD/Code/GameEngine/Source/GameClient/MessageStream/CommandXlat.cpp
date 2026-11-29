@@ -92,6 +92,8 @@
 #include "GameLogic/Module/OCLSpecialPower.h"
 #include "GameLogic/Module/SpawnBehavior.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
+#include "GameLogic/AircraftDeliveryRoute.h"
+#include "GameLogic/ObjectCreationList.h"
 
 
 #include "Common/ThingFactory.h"
@@ -163,6 +165,15 @@ Bool Command_formationDragArmed( Bool setting, Bool haveMovableSelection, Bool g
 Bool Command_prefersFormationFacingDrag( Bool selectionIsUserFormation )
 {
 	return selectionIsUserFormation;
+}
+
+//-------------------------------------------------------------------------------------------------
+static Bool Command_isCombatDropParachuteTargeting( void )
+{
+	const CommandButton *command = TheInGameUI->getGUICommand();
+	return TheInGameUI->isPendingCombatDropParachute()
+				 && command != NULL
+				 && command->getCommandType() == GUI_COMMAND_COMBATDROP;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -628,6 +639,8 @@ void pickAndPlayUnitVoiceResponse( const DrawableList *list, GameMessage::Type m
 				break;
 
 			case GameMessage::MSG_DO_MOVETO:
+			case GameMessage::MSG_DO_CRUSH_MOVE:
+			case GameMessage::MSG_DO_REVERSE_MOVE:
 			case GameMessage::MSG_DO_ATTACKMOVETO:
 			case GameMessage::MSG_GET_REPAIRED:
 			case GameMessage::MSG_GET_HEALED:
@@ -1131,6 +1144,24 @@ GameMessage::Type CommandTranslator::issueMoveToLocationCommand( const Coord3D *
 		{
 			msgType = GameMessage::MSG_DO_FORCEMOVETO;
 		}
+		else if( TheInGameUI->isCrushMoveArmed() )
+		{
+			msgType = GameMessage::MSG_DO_CRUSH_MOVE;
+			if( obj )
+			{
+				orderPos = *obj->getPosition();
+				usePos = &orderPos;
+			}
+		}
+		else if( TheInGameUI->isReverseMoveArmed() )
+		{
+			msgType = GameMessage::MSG_DO_REVERSE_MOVE;
+			if( obj )
+			{
+				orderPos = *obj->getPosition();
+				usePos = &orderPos;
+			}
+		}
 		else if( forceAttackHere )
 		{
 			msgType = GameMessage::MSG_DO_ATTACK_OBJECT;
@@ -1170,7 +1201,8 @@ GameMessage::Type CommandTranslator::issueMoveToLocationCommand( const Coord3D *
 	{
 		PickAndPlayInfo info;
 		info.m_drawTarget = drawableInWay;
-		pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), GameMessage::MSG_DO_MOVETO, &info );
+		if( msgType != GameMessage::MSG_INVALID )
+			pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), msgType, &info );
 	}  // end if
 	
 	if(TheStatsCollector)
@@ -1303,7 +1335,7 @@ GameMessage::Type CommandTranslator::issueAttackCommand( Drawable *target,
 }
 
 //-------------------------------------------------------------------------------------------------
-GameMessage::Type CommandTranslator::issueSpecialPowerCommand( const CommandButton *command, CommandEvaluateType commandType, Drawable *target, const Coord3D *pos, Object* ignoreSelObj )
+GameMessage::Type CommandTranslator::issueSpecialPowerCommand( const CommandButton *command, CommandEvaluateType commandType, Drawable *target, const Coord3D *pos, Object* ignoreSelObj, Real angle )
 {
 	GameMessage::Type msgType = GameMessage::MSG_INVALID;
 
@@ -1350,7 +1382,7 @@ GameMessage::Type CommandTranslator::issueSpecialPowerCommand( const CommandButt
 			msg = TheMessageStream->appendMessage( msgType );
 			msg->appendIntegerArgument( command->getSpecialPowerTemplate()->getID() );
 			msg->appendLocationArgument( *pos );
-			msg->appendRealArgument( INVALID_ANGLE ); //We don't use the angle (unless we're using a construction special in PlaceEventTranslator).
+			msg->appendRealArgument( angle ); // INVALID_ANGLE keeps legacy edge→target; drag-aim supplies a heading
 			//Object in way.... some specials care, others don't
 			ObjectID targetID = (target && target->getObject()) ? target->getObject()->getID() : INVALID_ID;
 			msg->appendObjectIDArgument( targetID );
@@ -1417,11 +1449,29 @@ GameMessage::Type CommandTranslator::issueSpecialPowerCommand( const CommandButt
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
-GameMessage::Type CommandTranslator::issueCombatDropCommand( const CommandButton *command, CommandEvaluateType commandType, Drawable *target, const Coord3D *pos )
+GameMessage::Type CommandTranslator::issueCombatDropCommand( const CommandButton *command, CommandEvaluateType commandType, Drawable *target, const Coord3D *pos,
+	Real parachuteHeading, Bool parachuteDrop )
 {
 	if( !command )
 	{
 		return GameMessage::MSG_INVALID;
+	}
+
+	if( parachuteDrop )
+	{
+		if( pos == NULL || !BitTest( command->getOptions(), NEED_TARGET_POS ) )
+			return GameMessage::MSG_INVALID;
+
+		GameMessage::Type msgType = GameMessage::MSG_COMBATDROP_AT_LOCATION;
+		if( commandType == DO_COMMAND )
+		{
+			GameMessage *msg = TheMessageStream->appendMessage( msgType );
+			msg->appendLocationArgument( *pos );
+			msg->appendRealArgument( parachuteHeading );
+			msg->appendBooleanArgument( TRUE );
+			pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), GameMessage::MSG_COMBATDROP_AT_LOCATION );
+		}
+		return msgType;
 	}
 
 	if( target != NULL && BitTest( command->getOptions(), COMMAND_OPTION_NEED_OBJECT_TARGET ) )
@@ -1657,7 +1707,9 @@ CommandTranslator::CommandTranslator() :
 	m_moveGestureRight(FALSE),
 	m_moveGestureDownTime(0),
 	m_moveGesturePanLatched(FALSE),
-	m_moveGestureFacingReady(FALSE)
+	m_moveGestureFacingReady(FALSE),
+	m_combatDropParachuteFacingDragArmed(FALSE),
+	m_flightPathAimArmed(FALSE)
 {
 	m_mouseRightDragAnchor.x = 0;
 	m_mouseRightDragAnchor.y = 0;
@@ -1669,6 +1721,10 @@ CommandTranslator::CommandTranslator() :
 	m_facingDragAnchor.y = 0;
 	m_moveGestureAnchor.x = 0;
 	m_moveGestureAnchor.y = 0;
+	m_combatDropParachuteFacingDragAnchor.x = 0;
+	m_combatDropParachuteFacingDragAnchor.y = 0;
+	m_flightPathAimAnchor.x = 0;
+	m_flightPathAimAnchor.y = 0;
 }
 
 //====================================================================================
@@ -1948,6 +2004,247 @@ void CommandTranslator::finishFormationFacingDrag( const ICoord2D& lift )
 }
 
 //-------------------------------------------------------------------------------------------------
+void CommandTranslator::updateCombatDropParachuteFacingDragPosition( const ICoord2D& here )
+{
+	if( !m_combatDropParachuteFacingDragArmed )
+		return;
+	if( !Command_isCombatDropParachuteTargeting() )
+	{
+		m_combatDropParachuteFacingDragArmed = FALSE;
+		return;
+	}
+
+	Coord3D dest;
+	if( !TheTacticalView->screenToTerrain( &m_combatDropParachuteFacingDragAnchor, &dest ) )
+		return;
+	TheInGameUI->snapOrderToGrid( &dest );
+
+	const Bool pastTolerance = TheInGameUI->isCombatDropParachuteFacingDragging()
+			|| (UnsignedInt)abs( here.x - m_combatDropParachuteFacingDragAnchor.x ) > TheMouse->m_dragTolerance
+				 || (UnsignedInt)abs( here.y - m_combatDropParachuteFacingDragAnchor.y ) > TheMouse->m_dragTolerance;
+	if( !pastTolerance )
+		return;
+
+	const Real angle = TheInGameUI->computePlacementAngle( &m_combatDropParachuteFacingDragAnchor, &here );
+
+	if( TheInGameUI->isCombatDropParachuteFacingDragging() )
+		TheInGameUI->updateCombatDropParachuteFacingDrag( dest, angle );
+	else
+		TheInGameUI->beginCombatDropParachuteFacingDrag( dest, angle );
+}
+
+//-------------------------------------------------------------------------------------------------
+void CommandTranslator::finishCombatDropParachuteFacingDrag( const ICoord2D& lift )
+{
+	(void)lift;
+
+	if( !m_combatDropParachuteFacingDragArmed )
+		return;
+
+	const CommandButton *command = TheInGameUI->getGUICommand();
+	Coord3D dest;
+	if( TheInGameUI->isCombatDropParachuteFacingDragging() )
+	{
+		dest = TheInGameUI->getCombatDropParachuteFacingDest();
+	}
+	else if( !TheTacticalView->screenToTerrain( &m_combatDropParachuteFacingDragAnchor, &dest ) )
+	{
+		cancelCombatDropParachuteTargeting();
+		return;
+	}
+	else
+	{
+		TheInGameUI->snapOrderToGrid( &dest );
+	}
+	const Real angle = TheInGameUI->isCombatDropParachuteFacingDragging()
+			? TheInGameUI->getCombatDropParachuteFacingAngle()
+			: TheInGameUI->computePlacementAngle( &m_combatDropParachuteFacingDragAnchor, &lift );
+
+	TheInGameUI->clearCombatDropParachuteFacingDrag();
+	m_combatDropParachuteFacingDragArmed = FALSE;
+
+	if( command )
+		issueCombatDropCommand( command, DO_COMMAND, NULL, &dest, angle, TRUE );
+
+	TheInGameUI->setGUICommand( NULL );
+}
+
+//-------------------------------------------------------------------------------------------------
+void CommandTranslator::cancelCombatDropParachuteTargeting( void )
+{
+	TheInGameUI->clearCombatDropParachuteFacingDrag();
+	m_combatDropParachuteFacingDragArmed = FALSE;
+	TheInGameUI->setGUICommand( NULL );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** How far from the anchor the cursor must travel before the drag aims a heading (same as
+	* PlaceEventTranslator's structure rotation threshold). */
+static const Int FLIGHT_PATH_DRAG_THRESHOLD_DIST = 5;
+
+//-------------------------------------------------------------------------------------------------
+static Bool flightPathAimFeasible( const Coord3D &anchor, Real angle, Object *caster, const CommandButton *command )
+{
+	if( caster == NULL || command == NULL || command->getSpecialPowerTemplate() == NULL )
+		return TRUE;
+
+	Region3D bounds;
+	TheTerrainLogic->getExtentIncludingBorder( &bounds );
+
+	const SpecialPowerTemplate *power = command->getSpecialPowerTemplate();
+	Coord3D origin = TheTerrainLogic->findClosestEdgePoint( caster->getPosition() );
+	OCLSpecialPower *sp = NULL;
+	static const NameKeyType key_OCL = NAMEKEY( "OCLSpecialPower" );
+	for( BehaviorModule **m = caster->getBehaviorModules(); *m; ++m )
+	{
+		if( (*m)->getModuleNameKey() != key_OCL )
+			continue;
+		OCLSpecialPower *cand = (OCLSpecialPower *)( *m );
+		if( cand->getSpecialPowerTemplate() == power )
+		{
+			sp = cand;
+			break;
+		}
+	}
+	if( sp != NULL )
+	{
+		switch( sp->getCreateLoc() )
+		{
+			case CREATE_AT_EDGE_NEAR_TARGET:
+				origin = TheTerrainLogic->findClosestEdgePoint( &anchor );
+				break;
+			case CREATE_AT_EDGE_FARTHEST_FROM_TARGET:
+				origin = TheTerrainLogic->findFarthestEdgePoint( &anchor );
+				break;
+			default:
+				break;
+		}
+	}
+
+	DeliveryPreview preview;
+	Real distToTarget = 0.0f, preOpen = 0.0f, minTurn = 0.0f;
+	if( sp != NULL && sp->findOCL() && sp->findOCL()->getDeliveryPreview( &preview ) )
+	{
+		distToTarget = preview.distToTarget;
+		preOpen = preview.preOpenDistance;
+		minTurn = AircraftDeliveryRoute_minTurnRadiusForTransport( TheThingFactory->findTemplate( preview.transportName ) );
+	}
+
+	AircraftDeliveryRouteParams params;
+	params.origin = origin;
+	params.target = anchor;
+	params.heading = angle;
+	params.minTurnRadius = minTurn;
+	params.distToTarget = distToTarget;
+	params.preOpenDistance = preOpen;
+	params.formationSpacing = 0.0f;
+	params.formationSize = 1;
+	params.formationIndex = 0;
+	params.convergenceFactor = 0.0f;
+	params.applyErrorScatter = FALSE;
+	params.errorRadius = 0.0f;
+	params.flightBounds = &bounds;
+
+	AircraftDeliveryRouteResult result;
+	AircraftDeliveryRoute_compute( params, &result );
+	return result.feasible;
+}
+
+//-------------------------------------------------------------------------------------------------
+void CommandTranslator::updateFlightPathAimPosition( const ICoord2D& here )
+{
+	if( !m_flightPathAimArmed )
+		return;
+
+	const CommandButton *command = TheInGameUI->getGUICommand();
+	if( !TheInGameUI->wantsFlightPathAim( command ) )
+	{
+		m_flightPathAimArmed = FALSE;
+		return;
+	}
+
+	Coord3D dest;
+	if( !TheTacticalView->screenToTerrain( &m_flightPathAimAnchor, &dest ) )
+		return;
+
+	ICoord2D mouse = TheMouse->getMouseStatus()->pos;
+	const Int dx = mouse.x - m_flightPathAimAnchor.x;
+	const Int dy = mouse.y - m_flightPathAimAnchor.y;
+	const Bool pastThreshold = TheInGameUI->isFlightPathAimDragging()
+		|| ( dx * dx + dy * dy ) >= FLIGHT_PATH_DRAG_THRESHOLD_DIST * FLIGHT_PATH_DRAG_THRESHOLD_DIST;
+	if( !pastThreshold )
+		return;
+
+	Real angle = TheInGameUI->computePlacementAngle( &m_flightPathAimAnchor, &here );
+
+	Object *caster = NULL;
+	if( command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT )
+		caster = ThePlayerList->getLocalPlayer()->findMostReadyShortcutSpecialPowerOfType( command->getSpecialPowerTemplate()->getSpecialPowerType() );
+	else
+	{
+		Drawable *draw = TheInGameUI->getFirstSelectedDrawable();
+		caster = draw ? draw->getObject() : NULL;
+	}
+	const Bool feasible = flightPathAimFeasible( dest, angle, caster, command );
+
+	if( TheInGameUI->isFlightPathAimDragging() )
+		TheInGameUI->updateFlightPathAimDrag( dest, angle, feasible );
+	else
+		TheInGameUI->beginFlightPathAimDrag( dest, angle, feasible );
+}
+
+//-------------------------------------------------------------------------------------------------
+void CommandTranslator::finishFlightPathAim( const ICoord2D& lift )
+{
+	if( !m_flightPathAimArmed )
+		return;
+
+	const CommandButton *command = TheInGameUI->getGUICommand();
+	Coord3D dest;
+	if( TheInGameUI->isFlightPathAimDragging() )
+		dest = TheInGameUI->getFlightPathAimDest();
+	else if( !TheTacticalView->screenToTerrain( &m_flightPathAimAnchor, &dest ) )
+	{
+		cancelFlightPathAim();
+		return;
+	}
+
+	const Bool dragged = TheInGameUI->isFlightPathAimDragging();
+	Real angle = INVALID_ANGLE;
+	if( dragged )
+	{
+		if( !TheInGameUI->isFlightPathAimFeasible() )
+		{
+			// infeasible heading: no order, power stays available
+			TheInGameUI->clearFlightPathAimDrag();
+			m_flightPathAimArmed = FALSE;
+			return;
+		}
+		angle = TheInGameUI->getFlightPathAimAngle();
+	}
+
+	TheInGameUI->clearFlightPathAimDrag();
+	m_flightPathAimArmed = FALSE;
+
+	if( command )
+	{
+		Object *ignore = NULL;
+		if( command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT )
+			ignore = ThePlayerList->getLocalPlayer()->findMostReadyShortcutSpecialPowerOfType( command->getSpecialPowerTemplate()->getSpecialPowerType() );
+		issueSpecialPowerCommand( command, DO_COMMAND, NULL, &dest, ignore, angle );
+		TheInGameUI->setGUICommand( NULL );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void CommandTranslator::cancelFlightPathAim( void )
+{
+	TheInGameUI->clearFlightPathAimDrag();
+	m_flightPathAimArmed = FALSE;
+	TheInGameUI->setGUICommand( NULL );
+}
+
+//-------------------------------------------------------------------------------------------------
 GameMessage::Type CommandTranslator::evaluateForceAttack(Drawable *draw, const Coord3D *pos, CommandEvaluateType type )
 {
 	// evaluateForceAttack is used to determine whether or not we can force attack the 
@@ -2094,6 +2391,11 @@ GameMessage::Type CommandTranslator::evaluateContextCommand( Drawable *draw,
 
 	// Kris: Now that we can select non-controllable units/structures, don't allow any actions to be performed.
 	const CommandButton *command = TheInGameUI->getGUICommand();
+	if( command && command->getCommandType() == GUI_COMMAND_COMBATDROP
+			&& TheInGameUI->isPendingCombatDropParachute() && type == DO_COMMAND )
+	{
+		return GameMessage::MSG_INVALID;
+	}
 	if( TheInGameUI->areSelectedObjectsControllable() 
 			|| (command && command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT))
 	{
@@ -2102,6 +2404,9 @@ GameMessage::Type CommandTranslator::evaluateContextCommand( Drawable *draw,
 		// the waypoint key used to turn every click into a point on the path.  Now whatever the click orders - an
 		// attack, a capture, a ride in a transport - goes on the end of the units' list, and the logic
 		// keeps it there (OrderQueue.h).  A click that orders nothing is dropped by the logic with it
+		if( TheInGameUI->isInRoutePlotPlanning() && type == DO_COMMAND )
+			return GameMessage::MSG_INVALID;
+
 		if( TheInGameUI->isInWaypointMode() && type == DO_COMMAND )
 			TheInGameUI->markNextOrderQueued( ORDER_QUEUE_APPEND );
 
@@ -4155,6 +4460,42 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			break;
 
 		//-----------------------------------------------------------------------------------------
+		case GameMessage::MSG_META_WAYPOINT_PLANNING:
+			TheInGameUI->toggleRoutePlotPlanning( );
+			disp = DESTROY_MESSAGE;
+			break;
+
+		case GameMessage::MSG_META_STANCE_AGGRESSIVE:
+			TheInGameUI->applyCombatStanceToSelection( COMBAT_STANCE_AGGRESSIVE );
+			disp = DESTROY_MESSAGE;
+			break;
+
+		case GameMessage::MSG_META_STANCE_GUARD:
+			TheInGameUI->applyCombatStanceToSelection( COMBAT_STANCE_GUARD );
+			disp = DESTROY_MESSAGE;
+			break;
+
+		case GameMessage::MSG_META_STANCE_HOLD_GROUND:
+			TheInGameUI->applyCombatStanceToSelection( COMBAT_STANCE_HOLD_GROUND );
+			disp = DESTROY_MESSAGE;
+			break;
+
+		case GameMessage::MSG_META_STANCE_HOLD_FIRE:
+			TheInGameUI->applyCombatStanceToSelection( COMBAT_STANCE_HOLD_FIRE );
+			disp = DESTROY_MESSAGE;
+			break;
+
+		case GameMessage::MSG_META_TOGGLE_CRUSH_MOVE:
+			TheInGameUI->toggleCrushMoveArmed( );
+			disp = DESTROY_MESSAGE;
+			break;
+
+		case GameMessage::MSG_META_TOGGLE_REVERSE_MOVE:
+			TheInGameUI->toggleReverseMoveArmed( );
+			disp = DESTROY_MESSAGE;
+			break;
+
+		//-----------------------------------------------------------------------------------------
 		// the general's promotion screen. It is one click away on the stars button and nowhere on
 		// the keyboard, which is the wrong way round for something you open the moment a promotion
 		// lands - and the star only flashes until you look at it.
@@ -4733,6 +5074,20 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		case GameMessage::MSG_RAW_MOUSE_LEFT_DOUBLE_CLICK:
 		case GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN:
 		{
+			if( Command_isCombatDropParachuteTargeting() )
+			{
+				m_combatDropParachuteFacingDragArmed = TRUE;
+				m_combatDropParachuteFacingDragAnchor = msg->getArgument( 0 )->pixel;
+				disp = DESTROY_MESSAGE;
+				break;
+			}
+			if( TheInGameUI->wantsFlightPathAim( TheInGameUI->getGUICommand() ) )
+			{
+				m_flightPathAimArmed = TRUE;
+				m_flightPathAimAnchor = msg->getArgument( 0 )->pixel;
+				disp = DESTROY_MESSAGE;
+				break;
+			}
 			if( TheInGameUI->isOrderDragButton( FALSE ) )
 			{
 				if( TheInGameUI->wantsDragLine() )
@@ -4746,6 +5101,18 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		//-----------------------------------------------------------------------------
 		case GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP:
 		{
+			if( m_combatDropParachuteFacingDragArmed )
+			{
+				finishCombatDropParachuteFacingDrag( msg->getArgument( 0 )->pixel );
+				disp = DESTROY_MESSAGE;
+				break;
+			}
+			if( m_flightPathAimArmed )
+			{
+				finishFlightPathAim( msg->getArgument( 0 )->pixel );
+				disp = DESTROY_MESSAGE;
+				break;
+			}
 			if( m_moveGestureArmed && !m_moveGestureRight )
 				handleMoveGestureRelease( msg->getArgument( 0 )->pixel );
 			else if( m_formationFacingDragArmed && !m_formationFacingDragRight )
@@ -4761,6 +5128,8 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			const ICoord2D& here = msg->getArgument( 0 )->pixel;
 
 			updateMoveGesture( here );
+			updateCombatDropParachuteFacingDragPosition( here );
+			updateFlightPathAimPosition( here );
 
 			if( m_formationDragArmed && !m_moveGestureArmed )
 			{
@@ -4813,6 +5182,10 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		{
 			if( m_moveGestureArmed && TheMouse )
 				updateMoveGesture( TheMouse->getMouseStatus()->pos );
+			if( m_combatDropParachuteFacingDragArmed && TheMouse )
+				updateCombatDropParachuteFacingDragPosition( TheMouse->getMouseStatus()->pos );
+			if( m_flightPathAimArmed && TheMouse )
+				updateFlightPathAimPosition( TheMouse->getMouseStatus()->pos );
 			break;
 		}
 
@@ -4890,6 +5263,12 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 					Drawable *draw = TheTacticalView->pickDrawable(&msg->getArgument(0)->pixelRegion.lo,
 																													FALSE,
 																													(PickType) pickType);
+					if( TheInGameUI->isInRoutePlotPlanning() &&
+							TheInGameUI->handleRoutePlotClick( draw, &pos, &msg->getArgument( 0 )->pixel ) )
+					{
+						disp = DESTROY_MESSAGE;
+						break;
+					}
 					evaluateContextCommand( draw, &pos, DO_COMMAND );
 
 					disp = DESTROY_MESSAGE;
@@ -4924,6 +5303,12 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		}
 		case GameMessage::MSG_MOUSE_LEFT_CLICK:
 		{
+			if( Command_isCombatDropParachuteTargeting() )
+			{
+				disp = DESTROY_MESSAGE;
+				break;
+			}
+
 			Bool isPoint = (msg->getArgument(0)->pixelRegion.height() == 0 && msg->getArgument(0)->pixelRegion.width() == 0);
 
 			// NOTE: LEFT_CLICK is not transmitted if AREA_SELECTION or DRAWABLE_PICKED occurs.
@@ -4955,7 +5340,8 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			// cancels them.  Classic's default mouse orders with the left button anyway, as it shipped.
 			const Bool classic = TheGlobalData->isClassicMouse();
 			if( !TheGlobalData->leftButtonOrders() && !isFiringGUICommand
-					&& !TheInGameUI->isOrderKeyArmed() && !TheInGameUI->isInForceAttackMode() )
+					&& !TheInGameUI->isOrderKeyArmed() && !TheInGameUI->isInForceAttackMode()
+					&& !TheInGameUI->isInRoutePlotPlanning() )
 				break;
 
 			Bool controllable = TheInGameUI->areSelectedObjectsControllable()
@@ -4966,6 +5352,13 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 				Drawable *draw = TheTacticalView->pickDrawable(&msg->getArgument(0)->pixelRegion.lo, 
 																												isForceAttackTargeting(), 
 																												(PickType) pickType);
+
+				if( TheInGameUI->isInRoutePlotPlanning() &&
+						TheInGameUI->handleRoutePlotClick( draw, &pos, &msg->getArgument( 0 )->pixel ) )
+				{
+					disp = DESTROY_MESSAGE;
+					break;
+				}
 
 				if (isForceAttackTargeting()) {
 					evaluateForceAttack( draw, &pos, DO_COMMAND );

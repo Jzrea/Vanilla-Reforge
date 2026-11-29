@@ -300,6 +300,8 @@ GameMessageDisposition WindowTranslator::translateGameMessage(const GameMessage 
 				//If we release the button outside
 				forceKeepMessage = TRUE;
 			}
+			if( TheInGameUI && TheInGameUI->isPendingCombatDropParachute() && TheInGameUI->getGUICommand() != NULL )
+				forceKeepMessage = TRUE;
 			//FALL THROUGH INTENTIONALLY!
 		}
 		case GameMessage::MSG_RAW_MOUSE_POSITION:
@@ -319,6 +321,20 @@ GameMessageDisposition WindowTranslator::translateGameMessage(const GameMessage 
 			// window under the cursor eats the moves and the release, so a line dragged over the
 			// command bar freezes there and never lets go.
 			if( TheInGameUI && TheInGameUI->isFormationDragging()
+					&& ( msg->getType() == GameMessage::MSG_RAW_MOUSE_POSITION
+							 || msg->getType() == GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_UP
+							 || msg->getType() == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP ) )
+			{
+				forceKeepMessage = TRUE;
+			}
+			if( TheInGameUI && TheInGameUI->isCombatDropParachuteFacingDragging()
+					&& ( msg->getType() == GameMessage::MSG_RAW_MOUSE_POSITION
+							 || msg->getType() == GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_UP
+							 || msg->getType() == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP ) )
+			{
+				forceKeepMessage = TRUE;
+			}
+			if( TheInGameUI && TheInGameUI->isFlightPathAimDragging()
 					&& ( msg->getType() == GameMessage::MSG_RAW_MOUSE_POSITION
 							 || msg->getType() == GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_UP
 							 || msg->getType() == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP ) )
@@ -432,6 +448,13 @@ GameMessageDisposition WindowTranslator::translateGameMessage(const GameMessage 
 
 
 			// If we're in a movie, we want to be able to escape out of it
+			if( returnCode != WIN_INPUT_USED && ( key == KEY_ESC ) && BitTest( state, KEY_STATE_UP )
+					&& TheInGameUI && TheInGameUI->isInRoutePlotPlanning() )
+			{
+				TheInGameUI->cancelRoutePlotDraft();
+				returnCode = WIN_INPUT_USED;
+			}
+
 			if(returnCode != WIN_INPUT_USED 
 				&& (key == KEY_ESC) 
 				&& (BitTest( state, KEY_STATE_UP ))

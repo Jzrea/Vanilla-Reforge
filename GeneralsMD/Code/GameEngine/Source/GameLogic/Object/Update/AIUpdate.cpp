@@ -346,7 +346,12 @@ AIUpdateInterface::AIUpdateInterface( Thing *thing, const ModuleData* moduleData
 	m_lastCommandSource = CMD_FROM_AI;
 	m_guardMode = GUARDMODE_NORMAL;
 	m_guardRadius = 0.0f;
+	m_combatStance = COMBAT_STANCE_GUARD;
 	m_aggressiveStance = FALSE;
+	m_crushMoveOrderActive = FALSE;
+	m_forceReverseMoveOrder = FALSE;
+	m_guardStanceAnchor.zero();
+	m_guardStanceAnchorValid = FALSE;
 	m_guardTargetType[0] = m_guardTargetType[1] = GUARDTARGET_NONE;
 	m_locationToGuard.zero();
 	m_objectToGuard = INVALID_ID;
@@ -4171,6 +4176,36 @@ void AIUpdateInterface::friend_endingMove()
 {
 	m_movementComplete = TRUE;
 	m_isMoving = FALSE;
+	clearMovementOrderModifiers();
+}
+
+//-------------------------------------------------------------------------------------------------
+void AIUpdateInterface::clearMovementOrderModifiers( void )
+{
+	m_crushMoveOrderActive = FALSE;
+	m_forceReverseMoveOrder = FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool AI_hasCrushMoveCapability( const Object *obj )
+{
+	return obj && obj->isMobile() && !obj->isKindOf( KINDOF_IMMOBILE ) && obj->getCrusherLevel() > 0;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool AI_hasReverseMoveCapability( const Object *obj )
+{
+	if( !obj || !obj->isMobile() || obj->isKindOf( KINDOF_IMMOBILE ) )
+		return FALSE;
+	const AIUpdateInterface *ai = obj->getAIUpdateInterface();
+	if( ai == NULL )
+		return FALSE;
+	const Locomotor *loco = ai->getCurLocomotor();
+	if( loco == NULL )
+		return FALSE;
+	if( loco->canMoveBackwards() )
+		return TRUE;
+	return loco->getAppearance() == LOCO_TREADS;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -5138,6 +5173,12 @@ void AIUpdateInterface::aiDoCommand(const AICommandParms* parms)
 		case AICMD_ATTACKMOVE_TO_POSITION:
 			privateAttackMoveToPosition(&parms->m_pos, parms->m_intValue, parms->m_cmdSource);
 			break;
+		case AICMD_CRUSH_MOVE_TO_POSITION:
+			privateCrushMoveToPosition( &parms->m_pos, parms->m_cmdSource );
+			break;
+		case AICMD_REVERSE_MOVE_TO_POSITION:
+			privateReverseMoveToPosition( &parms->m_pos, parms->m_cmdSource );
+			break;
 		case AICMD_ATTACKFOLLOW_WAYPOINT_PATH:
 			privateAttackFollowWaypointPath(parms->m_waypoint, parms->m_intValue, FALSE, parms->m_cmdSource);
 			break;
@@ -5271,8 +5312,14 @@ void AIUpdateInterface::aiDoCommand(const AICommandParms* parms)
 			privateRappelInto( parms->m_obj, parms->m_pos, parms->m_cmdSource );
 			break;
 		case AICMD_COMBATDROP:
-			privateCombatDrop( parms->m_obj, parms->m_pos, parms->m_cmdSource );
+		{
+			const Bool parachuteDrop = BitTest( parms->m_intValue, AICMD_COMBATDROP_PARACHUTE_BIT );
+			Real heading = 0.0f;
+			if( !parms->m_coords.empty() )
+				heading = ATan2( parms->m_coords[0].y, parms->m_coords[0].x );
+			privateCombatDrop( parms->m_obj, parms->m_pos, parms->m_cmdSource, heading, parachuteDrop );
 			break;
+		}
 		case AICMD_COMMANDBUTTON:
 			privateCommandButton( parms->m_commandButton, parms->m_cmdSource );
 			break;
@@ -5315,6 +5362,8 @@ void AIUpdateInterface::privateMoveToPosition( const Coord3D *pos, CommandSource
 {
 	if (getObject()->isMobile() == FALSE) 
 		return;
+
+	clearMovementOrderModifiers();
 
 	//Resetting the locomotor here was initially added for scripting purposes. It has been moved
 	//to the responsibility of the script to reset the locomotor before moving. This is needed because
@@ -5518,6 +5567,8 @@ void AIUpdateInterface::privateIdle(CommandSourceType cmdSource)
 {
 	if (getObject()->isKindOf(KINDOF_PROJECTILE))
 		return;
+
+	clearMovementOrderModifiers();
 
 	getStateMachine()->clear();
 	getStateMachine()->setState( AI_IDLE );
@@ -6598,10 +6649,52 @@ void AIUpdateInterface::privateAttackPosition( const Coord3D *pos, Int maxShotsT
 /**
  * Attack move to the given location
  */
+void AIUpdateInterface::privateCrushMoveToPosition( const Coord3D *pos, CommandSourceType cmdSource )
+{
+	if( m_isAiDead || getObject()->isMobile() == FALSE )
+		return;
+	if( !AI_hasCrushMoveCapability( getObject() ) )
+		return;
+
+	clearMovementOrderModifiers();
+	m_crushMoveOrderActive = TRUE;
+
+	getStateMachine()->clear();
+	setGoalPositionClipped( pos, cmdSource );
+	m_blockedFrames = 0;
+	m_isBlocked = FALSE;
+	m_isBlockedAndStuck = FALSE;
+	setLastCommandSource( cmdSource );
+	getStateMachine()->setState( AI_MOVE_TO );
+}
+
+//-------------------------------------------------------------------------------------------------
+void AIUpdateInterface::privateReverseMoveToPosition( const Coord3D *pos, CommandSourceType cmdSource )
+{
+	if( m_isAiDead || getObject()->isMobile() == FALSE )
+		return;
+	if( !AI_hasReverseMoveCapability( getObject() ) )
+		return;
+
+	clearMovementOrderModifiers();
+	m_forceReverseMoveOrder = TRUE;
+
+	getStateMachine()->clear();
+	setGoalPositionClipped( pos, cmdSource );
+	m_blockedFrames = 0;
+	m_isBlocked = FALSE;
+	m_isBlockedAndStuck = FALSE;
+	setLastCommandSource( cmdSource );
+	getStateMachine()->setState( AI_MOVE_TO );
+}
+
+//-------------------------------------------------------------------------------------------------
 void AIUpdateInterface::privateAttackMoveToPosition( const Coord3D *pos, Int maxShotsToFire, CommandSourceType cmdSource )
 {
 	if (m_isAiDead || getObject()->isMobile() == FALSE)
 		return;
+
+	clearMovementOrderModifiers();
 
 	//Resetting the locomotor here was initially added for scripting purposes. It has been moved
 	//to the responsibility of the script to reset the locomotor before moving. This is needed because
@@ -6820,7 +6913,8 @@ void AIUpdateInterface::privateDock( Object *obj, CommandSourceType cmdSource )
 }
 
 //----------------------------------------------------------------------------------------
-void AIUpdateInterface::privateCombatDrop( Object *target, const Coord3D& pos, CommandSourceType cmdSource )
+void AIUpdateInterface::privateCombatDrop( Object *target, const Coord3D& pos, CommandSourceType cmdSource,
+		Real /*heading*/, Bool /*parachuteDrop*/ )
 {
 	DEBUG_CRASH(("default implementation, should never be called"));
 	if( getObject()->getContain() )
@@ -7749,6 +7843,12 @@ Object* AIUpdateInterface::getNextMoodTarget( Bool calledByAI, Bool calledDuring
 	if (obj->isEffectivelyDead()) 
 		return NULL;
 
+	if (calledByAI && !combatStanceAllowsAutonomousAcquire( m_combatStance ))
+		return NULL;
+
+	if (calledByAI && calledDuringIdle && combatStanceIdleAcquireRequiresInWeaponRange( m_combatStance ))
+		requireWithinWeaponRange = TRUE;
+
 	if (obj->testStatus(OBJECT_STATUS_IS_USING_ABILITY)) {
 		return NULL;  // we are doing a special ability.  Shouldn't auto-acquire a target at this time.  jba.
 	}
@@ -7990,7 +8090,8 @@ Bool AIUpdateInterface::describeMoodScan( Bool calledByAI, Bool allowOutOfWeapon
 	// The caller can lift that restriction (attack move does) when it will actually close
 	// with what it finds instead of driving past it, and so does a unit the player has put on the
 	// aggressive stance, which goes after what it sees (AIAttackApproachTargetState lets it).
-	if (calledByAI && !allowOutOfWeaponRangeTargets && !m_aggressiveStance
+	if (calledByAI && !allowOutOfWeaponRangeTargets
+			&& !combatStanceIdleAcquireUsesVisionRange( m_combatStance )
 			&& obj->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN)
 	{
 		flags |= AI::WITHIN_ATTACK_RANGE;
@@ -8686,13 +8787,135 @@ void AIUpdateInterface::crc( Xfer *x )
 	* 25: the last path's frame, the blocked state, the bump cap, the goal path index, the crowd
 	*     filters and the route's band, none of them in the CRC (see the version line) */
 // ------------------------------------------------------------------------------------------------
+static void cancelAutonomousEngagementForStance( AIUpdateInterface *ai )
+{
+	if ( ai->getLastCommandSource() == CMD_FROM_PLAYER )
+		return;
+	const StateID sid = ai->getCurrentStateID();
+	if ( sid == AI_ATTACK_MOVE_TO )
+		return;
+	if ( ai->isAttacking() && ai->getLastCommandSource() == CMD_FROM_AI )
+		ai->aiIdle( CMD_FROM_AI );
+	ai->setCurrentVictim( NULL );
+	ai->setAllowedToChase( FALSE );
+}
+
+static void cancelPendingAutonomousWeaponShots( AIUpdateInterface *ai, Object *obj )
+{
+	if ( ai->getLastCommandSource() == CMD_FROM_PLAYER )
+		return;
+	for ( Int slot = PRIMARY_WEAPON; slot < WEAPONSLOT_COUNT; ++slot )
+	{
+		Weapon *weapon = obj->getWeaponInWeaponSlot( (WeaponSlotType)slot );
+		if ( weapon && weapon->getStatus() == PRE_ATTACK )
+		{
+			weapon->setPreAttackFinishedFrame( 0 );
+		}
+	}
+}
+
+//------------------------------------------------------------------------------------------------
+Bool AIUpdateInterface::mayStanceAuthorizeFire( CommandSourceType cmdSource, Bool forceAttack ) const
+{
+	if ( forceAttack || cmdSource == CMD_FROM_PLAYER )
+		return TRUE;
+	return m_combatStance != COMBAT_STANCE_HOLD_FIRE;
+}
+
+//------------------------------------------------------------------------------------------------
+const Coord3D *AIUpdateInterface::getGuardStanceAnchor() const
+{
+	return &m_guardStanceAnchor;
+}
+
+//------------------------------------------------------------------------------------------------
+Real AIUpdateInterface::getGuardStanceLeashRange() const
+{
+	const Object *obj = getObject();
+	Real leash = getGuardRadius();
+	if ( leash <= 0.0f )
+		leash = obj->getVisionRange();
+	const Weapon *weapon = obj->getCurrentWeapon();
+	if ( weapon )
+	{
+		const Real attackRange = weapon->getAttackRange( obj );
+		if ( attackRange > leash )
+			leash = attackRange;
+	}
+	return leash * 1.25f;
+}
+
+//------------------------------------------------------------------------------------------------
+Real AIUpdateInterface::getGuardStanceReturnThreshold() const
+{
+	return PATHFIND_CELL_SIZE_F * 1.5f;
+}
+
+//------------------------------------------------------------------------------------------------
+Bool AIUpdateInterface::isBeyondGuardStanceLeash( const Coord3D *pos ) const
+{
+	if ( !m_guardStanceAnchorValid || pos == NULL )
+		return FALSE;
+	const Real dx = pos->x - m_guardStanceAnchor.x;
+	const Real dy = pos->y - m_guardStanceAnchor.y;
+	const Real distSq = dx * dx + dy * dy;
+	const Real leash = getGuardStanceLeashRange();
+	return distSq > leash * leash;
+}
+
+//------------------------------------------------------------------------------------------------
+void AIUpdateInterface::establishGuardStanceAnchorAt( const Coord3D &pos )
+{
+	m_guardStanceAnchor = pos;
+	m_guardStanceAnchorValid = TRUE;
+}
+
+//------------------------------------------------------------------------------------------------
+void AIUpdateInterface::clearGuardStanceAnchor()
+{
+	m_guardStanceAnchorValid = FALSE;
+}
+
+//------------------------------------------------------------------------------------------------
+void AIUpdateInterface::touchGuardStanceAnchorAfterPlayerOrder()
+{
+	if ( m_combatStance == COMBAT_STANCE_GUARD )
+		establishGuardStanceAnchorAt( *getObject()->getPosition() );
+}
+
+//------------------------------------------------------------------------------------------------
+void AIUpdateInterface::setCombatStance( CombatStance stance )
+{
+	if ( m_combatStance == stance )
+		return;
+
+	const CombatStance old = m_combatStance;
+	m_combatStance = stance;
+	m_aggressiveStance = ( stance == COMBAT_STANCE_AGGRESSIVE );
+
+	Object *obj = getObject();
+
+	if ( stance == COMBAT_STANCE_HOLD_FIRE || stance == COMBAT_STANCE_HOLD_GROUND )
+		cancelAutonomousEngagementForStance( this );
+	if ( stance == COMBAT_STANCE_HOLD_FIRE )
+		cancelPendingAutonomousWeaponShots( this, obj );
+	if ( stance == COMBAT_STANCE_GUARD )
+	{
+		if ( !m_guardStanceAnchorValid )
+			establishGuardStanceAnchorAt( *obj->getPosition() );
+	}
+	else if ( old == COMBAT_STANCE_GUARD )
+		clearGuardStanceAnchor();
+}
+
+// ------------------------------------------------------------------------------------------------
 void AIUpdateInterface::xfer( Xfer *xfer )
 {
   // version
 	/* crc() runs this same function, so every byte written here is also the object's CRC, and a new
 		 field would split the CRC from every replay and pin recorded before it.  The CRC therefore sees
 		 version 24 and none of what 25 adds, which is movement state the CRC'd positions already follow. */
-  const XferVersion currentVersion = ( xfer->getXferMode() == XFER_CRC ) ? 24 : 30;
+  const XferVersion currentVersion = ( xfer->getXferMode() == XFER_CRC ) ? 24 : 32;
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
  
@@ -9033,6 +9256,8 @@ void AIUpdateInterface::xfer( Xfer *xfer )
 
 	if (version >= 20)
 		xfer->xferBool(&m_aggressiveStance);
+	if (xfer->getXferMode() == XFER_LOAD && version >= 20)
+		m_combatStance = m_aggressiveStance ? COMBAT_STANCE_AGGRESSIVE : COMBAT_STANCE_GUARD;
 
 	if (version >= 21)
 	{
@@ -9190,6 +9415,33 @@ void AIUpdateInterface::xfer( Xfer *xfer )
 	else if (xfer->getXferMode() == XFER_LOAD)
 	{
 		clearFormationPivotTranslate();
+	}
+
+	if (version >= 31)
+	{
+		Int stance = (Int)m_combatStance;
+		xfer->xferInt( &stance );
+		if (xfer->getXferMode() == XFER_LOAD)
+			m_combatStance = (CombatStance)stance;
+		m_aggressiveStance = ( m_combatStance == COMBAT_STANCE_AGGRESSIVE );
+		xfer->xferCoord3D( &m_guardStanceAnchor );
+		xfer->xferBool( &m_guardStanceAnchorValid );
+	}
+	else if (xfer->getXferMode() == XFER_LOAD)
+	{
+		m_guardStanceAnchor.zero();
+		m_guardStanceAnchorValid = FALSE;
+	}
+
+	if (version >= 32)
+	{
+		xfer->xferBool( &m_crushMoveOrderActive );
+		xfer->xferBool( &m_forceReverseMoveOrder );
+	}
+	else if (xfer->getXferMode() == XFER_LOAD)
+	{
+		m_crushMoveOrderActive = FALSE;
+		m_forceReverseMoveOrder = FALSE;
 	}
 
 }  // end xfer

@@ -58,6 +58,8 @@
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
 #include "GameLogic/Module/SpectreGunshipDeploymentUpdate.h"
+#include "GameLogic/AircraftDeliveryRoute.h"
+#include "Common/GameType.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Module/LaserUpdate.h"
 #include "GameLogic/Module/ActiveBody.h"
@@ -214,26 +216,37 @@ Bool SpectreGunshipDeploymentUpdate::initiateIntentToDoSpecialPower(const Specia
 			  creationCoord = TheTerrainLogic->findFarthestEdgePoint(targetPos);
 			  break;
 	  }
-    
-    
-    
+		const Real deliveryAngle = m_specialPowerModule
+			? ((SpecialPowerModule *)m_specialPowerModule)->getPendingDeliveryAngle()
+			: INVALID_ANGLE;
 
       // HERE WE NEED TO CREATE THE POINT FURTHER OFF THE MAP SO WE CANT SEE THE LAME HOVER AND ACCELLERATE BEHAVIOR
+		// Preserve the edge CreateLocation origin distance; with a player heading, approach along that
+		// heading instead of the default edge→target line.
     Coord3D deltaToCreationPoint = m_initialTargetPosition;
     deltaToCreationPoint.sub( &creationCoord );
     Real distanceFromTarget = deltaToCreationPoint.length();
-    deltaToCreationPoint.normalize();
-    deltaToCreationPoint.x *= ( distanceFromTarget + data->m_gunshipOrbitRadius );
-    deltaToCreationPoint.y *= ( distanceFromTarget + data->m_gunshipOrbitRadius );
-    creationCoord.x = m_initialTargetPosition.x - deltaToCreationPoint.x;
-    creationCoord.y = m_initialTargetPosition.y - deltaToCreationPoint.y;
+		Real approachDist = distanceFromTarget + data->m_gunshipOrbitRadius;
+		Real orient;
+		if( deliveryAngle != INVALID_ANGLE )
+		{
+			orient = deliveryAngle;
+			creationCoord.x = m_initialTargetPosition.x - Cos( deliveryAngle ) * approachDist;
+			creationCoord.y = m_initialTargetPosition.y - Sin( deliveryAngle ) * approachDist;
+		}
+		else
+		{
+			deltaToCreationPoint.normalize();
+			deltaToCreationPoint.x *= approachDist;
+			deltaToCreationPoint.y *= approachDist;
+			creationCoord.x = m_initialTargetPosition.x - deltaToCreationPoint.x;
+			creationCoord.y = m_initialTargetPosition.y - deltaToCreationPoint.y;
+			orient = ATan2( m_initialTargetPosition.y - creationCoord.y, m_initialTargetPosition.x - creationCoord.x);
+		}
 
     Real preferredElevation = newGunship->getAI()->getCurLocomotor()->getPreferredHeight();
     creationCoord.z = preferredElevation;
     newGunship->setPosition( &creationCoord );
-
-    //ORIENTATION
-		Real orient = ATan2( m_initialTargetPosition.y - creationCoord.y, m_initialTargetPosition.x - creationCoord.x);
     newGunship->setOrientation( orient );
     
     // ID
@@ -245,7 +258,7 @@ Bool SpectreGunshipDeploymentUpdate::initiateIntentToDoSpecialPower(const Specia
 	  {
 		  SpecialPowerModule *spModule = (SpecialPowerModule*)shipSPMInterface;
 		  spModule->markSpecialPowerTriggered( &m_initialTargetPosition );
-      spModule->doSpecialPowerAtLocation( &m_initialTargetPosition, INVALID_ANGLE, commandOptions );
+      spModule->doSpecialPowerAtLocation( &m_initialTargetPosition, deliveryAngle, commandOptions );
 
 	  }
 

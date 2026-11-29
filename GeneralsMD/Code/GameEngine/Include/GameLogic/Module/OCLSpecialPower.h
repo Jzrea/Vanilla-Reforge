@@ -36,6 +36,7 @@
 // USER INCLUDES //////////////////////////////////////////////////////////////////////////////////
 #include "GameLogic/Module/SpecialPowerModule.h"
 #include "Common/Science.h"
+#include "Common/GameType.h"
 
 // FORWARD REFERENCES /////////////////////////////////////////////////////////////////////////////
 class ObjectCreationList;
@@ -153,7 +154,7 @@ public:
 	/// allied both ways within AirliftAllyRadius, or the caster with none
 	Player *findAirliftRecipient( const Coord3D *loc ) const;
 	/// pay, start the countdown and send the planes; FALSE and nothing done when refused
-	Bool doAirliftOrder( const Coord3D *loc, const AirliftOrder &order );
+	Bool doAirliftOrder( const Coord3D *loc, const AirliftOrder &order, Real angle = INVALID_ANGLE );
 
 	/// the list this power runs now, upgrades counted, and where its planes come from: the client's
 	/// ground marker reads both while the player aims (read only)

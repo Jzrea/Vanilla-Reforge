@@ -996,6 +996,7 @@ public:
 	virtual void notifyNewVictimChosen(Object* victim) = 0;
 	virtual Bool isWeaponSlotOkToFire(WeaponSlotType wslot) const = 0;
 	virtual Bool isAttackingObject() const = 0;
+	virtual Bool isForceAttacking() const = 0;
 	virtual const Coord3D* getOriginalVictimPos() const = 0;
 };
 

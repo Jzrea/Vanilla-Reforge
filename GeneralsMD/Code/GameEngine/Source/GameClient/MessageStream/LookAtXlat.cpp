@@ -699,6 +699,9 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 			if (!classic && TheKeyboard->isCtrl() && rotateSteps != 0 &&
 					TheInGameUI->rotatePendingPlacement( rotateSteps ))
 				return DESTROY_MESSAGE;
+			if (!classic && TheKeyboard->isCtrl() && rotateSteps != 0 &&
+					TheInGameUI->rotateCombatDropParachuteFacing( rotateSteps ))
+				return DESTROY_MESSAGE;
 
 			// Alt+wheel tilts instead of zooming: forward lays the camera flatter, toward the horizon.
 			if (!classic && TheKeyboard->isAlt())

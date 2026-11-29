@@ -299,8 +299,8 @@ public:
 
 	Bool isOwnersCurWeaponOnTurret() const;
 	Bool isWeaponSlotOnTurret(WeaponSlotType wslot) const;
-	Bool isAttackingObject() const { return m_target == TARGET_OBJECT; } 
-	Bool isForceAttacking() const { return m_isForceAttacking; }
+	virtual Bool isAttackingObject() const { return m_target == TARGET_OBJECT; }
+	virtual Bool isForceAttacking() const { return m_isForceAttacking; }
 
 	// this will cause the turret to continuously track the given victim.
 	// passing null will allow the turret to revert back to "normal" position.

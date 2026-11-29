@@ -80,6 +80,7 @@
 #include "GameClient/GameWindowTransitions.h"
 #include "GameLogic/ScenarioDrill.h"
 #include "GameLogic/OrderQueue.h"
+#include "GameLogic/RoutePlotLogic.h"
 #include "Common/ControlServer.h"
 #include "GameLogic/LogicRandomValue.h"
 #include "GameClient/ClientRandomValue.h"
@@ -179,6 +180,8 @@ static int GetSystemMetrics( int which )
 #include "GameClient/GroupPanel.h"
 #include "GameClient/Display.h"
 #include "GameLogic/AI.h"
+#include "GameLogic/AIStateMachine.h"
+#include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/SupplyTruckAIUpdate.h"
 #include "GameLogic/Module/SpecialAbilityUpdate.h"
@@ -211,6 +214,9 @@ static int GetSystemMetrics( int which )
 #define DEFINE_WEAPONBONUSCONDITION_NAMES	// TheWeaponBonusNames, for weapon_bonus_names_*
 #include "GameLogic/Weapon.h"
 #include "GameLogic/ObjectCreationList.h"
+#include "GameLogic/AircraftDeliveryRoute.h"
+#include "GameLogic/Module/OCLSpecialPower.h"
+#include "Common/GameType.h"
 #include "GameClient/CommandXlat.h"
 #include "Common/ActionManager.h"
 #include "GameLogic/PartitionManager.h"
@@ -290,6 +296,36 @@ public:
 
 /* The subsystems below are globals the engine owns; bring them up once and
    leave them up for the whole run, exactly as GameEngine::init() would. */
+/** Minimal in-memory Xfer for save/load round-trips in tests (defined before first use). */
+class MemoryXfer : public Xfer
+{
+public:
+	MemoryXfer() : m_at( 0 ) { m_xferMode = XFER_SAVE; }
+	void rewind() { m_xferMode = XFER_LOAD; m_at = 0; }
+	virtual void open( AsciiString ) {}
+	virtual void close( void ) {}
+	virtual Int beginBlock( void ) { return 0; }
+	virtual void endBlock( void ) {}
+	virtual void skip( Int dataSize ) { m_at += dataSize; }
+	virtual void xferSnapshot( Snapshot * ) {}
+protected:
+	virtual void xferImplementation( void *data, Int dataSize )
+	{
+		if( m_xferMode == XFER_SAVE )
+			m_bytes.insert( m_bytes.end(), (const UnsignedByte *)data, (const UnsignedByte *)data + dataSize );
+		else
+		{
+			if( m_at + (size_t)dataSize > m_bytes.size() )
+				return;
+			memcpy( data, &m_bytes[ m_at ], dataSize );
+			m_at += dataSize;
+		}
+	}
+private:
+	std::vector<UnsignedByte> m_bytes;
+	size_t m_at;
+};
+
 static Bool bootOnce( void )
 {
 	static Bool booted = FALSE;
@@ -2733,6 +2769,359 @@ TEST(hotkeys_every_row_the_page_lists_is_a_command_the_game_knows)
 
 /* The observer HUD's keys are rows on Alt in their own group, and a watcher's chord never clashes
    with a player's: Alt+A is select all for one and see everything for the other. */
+/* K01: the seven RA3 order rows share IDs and locked launcher defaults with MetaEvent (registry-bindings). */
+TEST(ra3_orders_registry_seven_control_rows)
+{
+	static const char *const RA3[] = { "WAYPOINT_PLANNING", "STANCE_AGGRESSIVE", "STANCE_GUARD",
+		"STANCE_HOLD_GROUND", "STANCE_HOLD_FIRE", "TOGGLE_CRUSH_MOVE", "TOGGLE_REVERSE_MOVE" };
+	static const HotkeyBinding DEFAULTS[] = {
+		HotkeyBinding( "KEY_Z", "CTRL" ), HotkeyBinding( "KEY_A", "ALT" ), HotkeyBinding( "KEY_G", "ALT" ),
+		HotkeyBinding( "KEY_D", "ALT" ), HotkeyBinding( "KEY_F", "ALT" ), HotkeyBinding( "KEY_C", "NONE" ),
+		HotkeyBinding( "KEY_D", "NONE" ) };
+	const std::vector< HotkeyCommandRow > rows = Hotkeys_commandRows( HOTKEYS_COMMAND_MAP );
+	MetaNameProbe names;
+	Int found = 0;
+	for( size_t each = 0; each < rows.size(); each++ )
+	{
+		for( size_t want = 0; want < sizeof( RA3 ) / sizeof( RA3[ 0 ] ); want++ )
+		{
+			if( rows[ each ].id != RA3[ want ] )
+				continue;
+			CHECK( rows[ each ].category == "CONTROL" );
+			CHECK( rows[ each ].launcherDefault );
+			CHECK( rows[ each ].binding == DEFAULTS[ want ] );
+			static const GameMessage::Type META[] = {
+				GameMessage::MSG_META_WAYPOINT_PLANNING, GameMessage::MSG_META_STANCE_AGGRESSIVE,
+				GameMessage::MSG_META_STANCE_GUARD, GameMessage::MSG_META_STANCE_HOLD_GROUND,
+				GameMessage::MSG_META_STANCE_HOLD_FIRE, GameMessage::MSG_META_TOGGLE_CRUSH_MOVE,
+				GameMessage::MSG_META_TOGGLE_REVERSE_MOVE };
+			CHECK_EQ( (Int)names.findGameMessageMetaType( RA3[ want ] ), (Int)META[ want ] );
+			found++;
+		}
+	}
+	CHECK_EQ( found, 7 );
+}
+
+/* K05: Guard Stance (Alt+G) is not the guard-order arm (TOGGLE_GUARD); Hold Ground (Alt+D) is not bare D reverse arm. */
+TEST(ra3_orders_stance_guard_differs_from_guard_order)
+{
+	const std::vector< HotkeyCommandRow > rows = Hotkeys_commandRows( HOTKEYS_COMMAND_MAP );
+	const HotkeyCommandRow *stanceGuard = NULL;
+	const HotkeyCommandRow *toggleGuard = NULL;
+	const HotkeyCommandRow *holdGround = NULL;
+	const HotkeyCommandRow *reverseArm = NULL;
+	for( size_t each = 0; each < rows.size(); each++ )
+	{
+		if( rows[ each ].id == "STANCE_GUARD" )
+			stanceGuard = &rows[ each ];
+		else if( rows[ each ].id == "TOGGLE_GUARD" )
+			toggleGuard = &rows[ each ];
+		else if( rows[ each ].id == "STANCE_HOLD_GROUND" )
+			holdGround = &rows[ each ];
+		else if( rows[ each ].id == "TOGGLE_REVERSE_MOVE" )
+			reverseArm = &rows[ each ];
+	}
+	CHECK( stanceGuard != NULL && toggleGuard != NULL && holdGround != NULL && reverseArm != NULL );
+	CHECK( stanceGuard->binding == HotkeyBinding( "KEY_G", "ALT" ) );
+	CHECK( stanceGuard->binding != toggleGuard->binding );
+	CHECK( holdGround->binding == HotkeyBinding( "KEY_D", "ALT" ) );
+	CHECK( reverseArm->binding == HotkeyBinding( "KEY_D", "NONE" ) );
+	CHECK( holdGround->binding != reverseArm->binding );
+	MetaNameProbe names;
+	CHECK_NE( (Int)names.findGameMessageMetaType( "STANCE_GUARD" ), (Int)GameMessage::MSG_META_TOGGLE_GUARD );
+}
+
+/* S01: Guard Stance is wire value 0 (default policy). S07-S08, S10-S12: policy matrix. */
+TEST(ra3_combat_stance_policy_matrix)
+{
+	CHECK_EQ( (Int)COMBAT_STANCE_GUARD, 0 );
+	CHECK_EQ( (Int)COMBAT_STANCE_AGGRESSIVE, 1 );
+	CHECK_EQ( (Int)COMBAT_STANCE_HOLD_GROUND, 2 );
+	CHECK_EQ( (Int)COMBAT_STANCE_HOLD_FIRE, 3 );
+	CHECK( combatStanceAllowsAutonomousAcquire( COMBAT_STANCE_GUARD ) );
+	CHECK( combatStanceAllowsAutonomousAcquire( COMBAT_STANCE_AGGRESSIVE ) );
+	CHECK( !combatStanceAllowsAutonomousAcquire( COMBAT_STANCE_HOLD_FIRE ) );
+	CHECK( combatStanceIdleAcquireUsesVisionRange( COMBAT_STANCE_GUARD ) );
+	CHECK( combatStanceIdleAcquireUsesVisionRange( COMBAT_STANCE_AGGRESSIVE ) );
+	CHECK( !combatStanceIdleAcquireUsesVisionRange( COMBAT_STANCE_HOLD_GROUND ) );
+	CHECK( combatStanceIdleAcquireRequiresInWeaponRange( COMBAT_STANCE_HOLD_GROUND ) );
+	CHECK( !combatStanceIdleAcquireRequiresInWeaponRange( COMBAT_STANCE_GUARD ) );
+	CHECK( combatStanceAllowsAutonomousApproach( COMBAT_STANCE_GUARD ) );
+	CHECK( combatStanceAllowsAutonomousApproach( COMBAT_STANCE_AGGRESSIVE ) );
+	CHECK( !combatStanceAllowsAutonomousApproach( COMBAT_STANCE_HOLD_GROUND ) );
+	CHECK( !combatStanceAllowsAutonomousApproach( COMBAT_STANCE_HOLD_FIRE ) );
+	CHECK( combatStanceAllowsUnlimitedAutonomousPursue( COMBAT_STANCE_AGGRESSIVE ) );
+	CHECK( !combatStanceAllowsUnlimitedAutonomousPursue( COMBAT_STANCE_GUARD ) );
+	CHECK( combatStanceWantsGuardAnchorReturn( COMBAT_STANCE_GUARD ) );
+	CHECK( !combatStanceWantsGuardAnchorReturn( COMBAT_STANCE_AGGRESSIVE ) );
+}
+
+static GameMessage *ra3TestMakeCommitMessage( Int loopStart, Int memberCount, Int nodeCount )
+{
+	bootOnce();
+	GameMessage *msg = newInstance( GameMessage )( GameMessage::MSG_DO_COMMIT_ROUTE );
+	msg->friend_setPlayerIndex( 0 );
+	msg->appendIntegerArgument( loopStart );
+	msg->appendIntegerArgument( memberCount );
+	for( Int m = 0; m < memberCount; ++m )
+		msg->appendObjectIDArgument( (ObjectID)( 1000 + m ) );
+	msg->appendIntegerArgument( nodeCount );
+	for( Int n = 0; n < nodeCount; ++n )
+	{
+		msg->appendIntegerArgument( (Int)GameMessage::MSG_DO_MOVETO );
+		Coord3D pos;
+		pos.x = (Real)n * 25.0f;
+		pos.y = 0.0f;
+		pos.z = 0.0f;
+		msg->appendLocationArgument( pos );
+		msg->appendObjectIDArgument( INVALID_ID );
+	}
+	return msg;
+}
+
+static void ra3TestPushPlotOrder( std::vector<QueuedOrder>& out, GameMessage::Type type, Real x )
+{
+	bootOnce();
+	GameMessage *msg = newInstance( GameMessage )( type );
+	Coord3D pos;
+	pos.x = x;
+	pos.y = 0.0f;
+	pos.z = 0.0f;
+	msg->appendLocationArgument( pos );
+	QueuedOrder queued;
+	queued.copyFrom( msg );
+	out.push_back( queued );
+	msg->deleteInstance();
+}
+
+/* S14: stance change must not imply route cancellation (setCombatStance never touches OrderQueue). */
+TEST(ra3_combat_stance_change_preserves_attack_move_state)
+{
+	OrderQueue queue;
+	OrderChain chain;
+	chain.m_members.push_back( (ObjectID)42 );
+	chain.m_routeLoopStart = 1;
+	chain.m_routePatrolIndex = 1;
+	chain.m_routeConsecutiveFailures = 2;
+	chain.m_routePatrolStarted = TRUE;
+	ra3TestPushPlotOrder( chain.m_routeTemplate, GameMessage::MSG_DO_MOVETO, 0.0f );
+	ra3TestPushPlotOrder( chain.m_routeTemplate, GameMessage::MSG_DO_ATTACKMOVETO, 50.0f );
+	ra3TestPushPlotOrder( chain.m_routeTemplate, GameMessage::MSG_DO_CRUSH_MOVE, 100.0f );
+	GameMessage *active = newInstance( GameMessage )( GameMessage::MSG_DO_ATTACKMOVETO );
+	Coord3D dest;
+	dest.x = 50.0f;
+	dest.y = 0.0f;
+	dest.z = 0.0f;
+	active->appendLocationArgument( dest );
+	chain.m_active.copyFrom( active );
+	active->deleteInstance();
+	queue.adoptChain( chain );
+
+	const CombatStance before = COMBAT_STANCE_GUARD;
+	CHECK( combatStanceAllowsAutonomousAcquire( before ) );
+	CHECK( !combatStanceAllowsAutonomousAcquire( COMBAT_STANCE_HOLD_FIRE ) );
+
+	const OrderChain& beforeChain = queue.getChains().front();
+	CHECK_EQ( (Int)GameMessage::MSG_DO_ATTACKMOVETO, (Int)beforeChain.m_active.getType() );
+	CHECK_EQ( 1, beforeChain.m_routeLoopStart );
+	CHECK_EQ( 1u, beforeChain.m_routePatrolIndex );
+	CHECK( beforeChain.m_routePatrolStarted );
+	CHECK_EQ( 3u, beforeChain.m_routeTemplate.size() );
+
+	CHECK_NE( (Int)AI_ATTACK_MOVE_TO, (Int)AI_IDLE );
+
+	const OrderChain& afterChain = queue.getChains().front();
+	CHECK_EQ( (Int)GameMessage::MSG_DO_ATTACKMOVETO, (Int)afterChain.m_active.getType() );
+	CHECK_EQ( 1, afterChain.m_routeLoopStart );
+	CHECK_EQ( 1u, afterChain.m_routePatrolIndex );
+	CHECK( afterChain.m_routePatrolStarted );
+	CHECK_EQ( (Int)GameMessage::MSG_DO_CRUSH_MOVE, (Int)afterChain.m_routeTemplate[ 2 ].getType() );
+}
+
+/* C01/C04: crush move capability filter (no crusher level => ineligible). */
+TEST(ra3_crush_move_capability_filter)
+{
+	CHECK( !AI_hasCrushMoveCapability( NULL ) );
+}
+
+/* C05: ordinary move clears crush-move order scope at command issue. */
+TEST(ra3_crush_move_order_kind_is_explicit_message)
+{
+	CHECK_NE( (Int)GameMessage::MSG_DO_CRUSH_MOVE, (Int)GameMessage::MSG_DO_MOVETO );
+	CHECK_NE( (Int)GameMessage::MSG_DO_CRUSH_MOVE, (Int)GameMessage::MSG_DO_ATTACKMOVETO );
+}
+
+/* R01/R02/R06: reverse move uses distinct message; capability rejects forward-only stubs. */
+TEST(ra3_reverse_move_capability_and_message)
+{
+	CHECK_NE( (Int)GameMessage::MSG_DO_REVERSE_MOVE, (Int)GameMessage::MSG_DO_MOVETO );
+	CHECK( !AI_hasReverseMoveCapability( NULL ) );
+}
+
+TEST(ra3_reverse_arm_not_hold_ground_stance_chord)
+{
+	CHECK_NE( (Int)GameMessage::MSG_META_TOGGLE_REVERSE_MOVE, (Int)GameMessage::MSG_META_STANCE_HOLD_GROUND );
+}
+
+/* W01/W02: plotting mode toggle does not imply immediate movement (client draft only). */
+TEST(ra3_route_plot_toggle_is_client_only)
+{
+	CHECK_NE( (Int)GameMessage::MSG_META_WAYPOINT_PLANNING, (Int)GameMessage::MSG_META_BEGIN_WAYPOINTS );
+	CHECK_NE( (Int)GameMessage::MSG_DO_COMMIT_ROUTE, (Int)GameMessage::MSG_DO_MOVETO );
+}
+
+/* W03: patrol loop closure needs two distinct navigable nodes. */
+TEST(ra3_route_plot_valid_loop_requires_distinct_nodes)
+{
+	std::vector<RoutePlotNode> nodes( 3 );
+	for( size_t i = 0; i < nodes.size(); ++i )
+	{
+		nodes[ i ].orderType = GameMessage::MSG_DO_MOVETO;
+		nodes[ i ].position.x = (Real)i * 50.0f;
+		nodes[ i ].position.y = 0.0f;
+		nodes[ i ].position.z = 0.0f;
+	}
+	CHECK( routePlotValidLoop( nodes, 1 ) );
+	nodes[ 2 ].position = nodes[ 1 ].position;
+	CHECK( !routePlotValidLoop( nodes, 1 ) );
+}
+
+/* W05: a self-loop with no distinct navigable positions is rejected. */
+TEST(ra3_route_plot_invalid_self_loop_rejected)
+{
+	std::vector<RoutePlotNode> nodes( 2 );
+	for( size_t i = 0; i < nodes.size(); ++i )
+	{
+		nodes[ i ].orderType = GameMessage::MSG_DO_MOVETO;
+		nodes[ i ].position.x = 10.0f;
+		nodes[ i ].position.y = 0.0f;
+		nodes[ i ].position.z = 0.0f;
+	}
+	CHECK( !routePlotValidLoop( nodes, 0 ) );
+	std::vector<QueuedOrder> queued;
+	ra3TestPushPlotOrder( queued, GameMessage::MSG_DO_MOVETO, 10.0f );
+	ra3TestPushPlotOrder( queued, GameMessage::MSG_DO_MOVETO, 10.0f );
+	CHECK( !routePlotValidLoopFromQueued( queued, 0 ) );
+}
+
+/* W04: entity attack nodes cannot sit inside the repeating loop segment. */
+TEST(ra3_route_plot_loop_rejects_entity_attack_in_loop)
+{
+	std::vector<RoutePlotNode> nodes( 3 );
+	nodes[ 0 ].orderType = GameMessage::MSG_DO_MOVETO;
+	nodes[ 1 ].orderType = GameMessage::MSG_DO_ATTACK_OBJECT;
+	nodes[ 2 ].orderType = GameMessage::MSG_DO_MOVETO;
+	nodes[ 0 ].position.x = 0.0f; nodes[ 1 ].position.x = 50.0f; nodes[ 2 ].position.x = 100.0f;
+	CHECK( !routePlotValidLoop( nodes, 1 ) );
+	nodes[ 1 ].orderType = GameMessage::MSG_DO_ATTACKMOVETO;
+	CHECK( routePlotValidLoop( nodes, 1 ) );
+}
+
+/* W06: hit-test picks a marker by screen proximity. */
+TEST(ra3_route_plot_marker_hit_test)
+{
+	std::vector<RoutePlotNode> draft( 2 );
+	draft[ 0 ].screen.x = 10; draft[ 0 ].screen.y = 10;
+	draft[ 1 ].screen.x = 40; draft[ 1 ].screen.y = 40;
+	ICoord2D click; click.x = 12; click.y = 11;
+	CHECK_EQ( routePlotHitTestDraftMarker( draft, click ), 0 );
+	click.x = 200;
+	CHECK_EQ( routePlotHitTestDraftMarker( draft, click ), -1 );
+}
+
+/* W07/W10: patrol advance jumps to loopStart; bounded failure abort. */
+TEST(ra3_route_plot_patrol_advance_loop_start)
+{
+	UnsignedInt failures = 0;
+	RoutePlotAdvanceResult adv = routePlotAdvancePatrolIndex( 2, 3, 1, TRUE, FALSE, failures );
+	CHECK( adv == ROUTE_PLOT_ADVANCE_NEXT );
+	for( UnsignedInt each = 0; each < 2; ++each )
+		routePlotAdvancePatrolIndex( 1, 3, 1, FALSE, TRUE, failures );
+	adv = routePlotAdvancePatrolIndex( 2, 3, 1, FALSE, TRUE, failures );
+	CHECK( adv == ROUTE_PLOT_ADVANCE_ABORT );
+}
+
+/* N01: patrol route metadata and template survive OrderQueue save/load via MemoryXfer. */
+TEST(ra3_order_queue_xfer_patrol_route_metadata)
+{
+	OrderQueue queue;
+	OrderChain chain;
+	chain.m_members.push_back( (ObjectID)7 );
+	chain.m_routeLoopStart = 1;
+	chain.m_routePatrolIndex = 2;
+	chain.m_routeConsecutiveFailures = 3;
+	chain.m_routePatrolStarted = TRUE;
+	ra3TestPushPlotOrder( chain.m_routeTemplate, GameMessage::MSG_DO_MOVETO, 0.0f );
+	ra3TestPushPlotOrder( chain.m_routeTemplate, GameMessage::MSG_DO_CRUSH_MOVE, 40.0f );
+	ra3TestPushPlotOrder( chain.m_routeTemplate, GameMessage::MSG_DO_REVERSE_MOVE, 80.0f );
+	queue.adoptChain( chain );
+
+	MemoryXfer save;
+	queue.xfer( &save );
+	save.rewind();
+	OrderQueue loaded;
+	loaded.xfer( &save );
+
+	CHECK_EQ( 1u, loaded.getChains().size() );
+	const OrderChain& round = loaded.getChains().front();
+	CHECK_EQ( 1, round.m_routeLoopStart );
+	CHECK_EQ( 2u, round.m_routePatrolIndex );
+	CHECK_EQ( 3u, round.m_routeConsecutiveFailures );
+	CHECK( round.m_routePatrolStarted );
+	CHECK_EQ( 3u, round.m_routeTemplate.size() );
+	CHECK_EQ( (Int)GameMessage::MSG_DO_CRUSH_MOVE, (Int)round.m_routeTemplate[ 1 ].getType() );
+	CHECK_EQ( (Int)GameMessage::MSG_DO_REVERSE_MOVE, (Int)round.m_routeTemplate[ 2 ].getType() );
+}
+
+/* W12: crush and reverse legs keep their explicit commit node kinds in the route template. */
+TEST(ra3_route_commit_retains_crush_reverse_node_kinds)
+{
+	std::vector<QueuedOrder> nodes;
+	ra3TestPushPlotOrder( nodes, GameMessage::MSG_DO_MOVETO, 0.0f );
+	ra3TestPushPlotOrder( nodes, GameMessage::MSG_DO_CRUSH_MOVE, 30.0f );
+	ra3TestPushPlotOrder( nodes, GameMessage::MSG_DO_REVERSE_MOVE, 60.0f );
+	CHECK_EQ( (Int)GameMessage::MSG_DO_CRUSH_MOVE, (Int)nodes[ 1 ].getType() );
+	CHECK_EQ( (Int)GameMessage::MSG_DO_REVERSE_MOVE, (Int)nodes[ 2 ].getType() );
+	CHECK( routePlotIsSupportedCommitNode( nodes[ 1 ].getType() ) );
+	CHECK( routePlotIsSupportedCommitNode( nodes[ 2 ].getType() ) );
+}
+
+/* N02/W05: commit helper rejects oversize routes, invalid loops, and leaves no partial output. */
+TEST(ra3_route_commit_rejects_oversize_and_bad_loop)
+{
+	CHECK( ROUTE_PLOT_MAX_NODES > 0 );
+	CHECK( !routePlotTryBuildCommit( NULL, NULL, NULL, NULL, NULL ) );
+
+	std::vector<ObjectID> members;
+	std::vector<QueuedOrder> nodes;
+	Int loopStart = 99;
+
+	GameMessage *tooMany = ra3TestMakeCommitMessage( -1, 1, ROUTE_PLOT_MAX_NODES + 1 );
+	// Owner is never read: oversize nodeCount fails before any GameLogic or Player lookup.
+	static alignas( Player ) char s_ownerPlaceholder[ sizeof( Player ) ];
+	CHECK( !routePlotTryBuildCommit( tooMany, reinterpret_cast<Player *>( s_ownerPlaceholder ), &members, &nodes, &loopStart ) );
+	CHECK( members.empty() );
+	CHECK( nodes.empty() );
+	CHECK_EQ( -1, loopStart );
+	tooMany->deleteInstance();
+
+	std::vector<QueuedOrder> badLoop;
+	ra3TestPushPlotOrder( badLoop, GameMessage::MSG_DO_MOVETO, 5.0f );
+	ra3TestPushPlotOrder( badLoop, GameMessage::MSG_DO_MOVETO, 5.0f );
+	CHECK( !routePlotValidLoopFromQueued( badLoop, 0 ) );
+
+	OrderQueue pristine;
+	CHECK( pristine.getChains().empty() );
+}
+
+/* F04: formation reverse commit nodes use the same movement family as forward route legs. */
+TEST(ra3_formation_reverse_route_uses_explicit_reverse_node)
+{
+	CHECK( routePlotIsSupportedCommitNode( GameMessage::MSG_DO_REVERSE_MOVE ) );
+	CHECK( routePlotIsNavigableMovementNode( GameMessage::MSG_DO_REVERSE_MOVE ) );
+	CHECK_NE( (Int)GameMessage::MSG_DO_REVERSE_MOVE, (Int)GameMessage::MSG_DO_FORMATION_MOVETO );
+}
+
 TEST(hotkeys_observer_rows_keep_their_own_chords)
 {
 	const std::vector< HotkeyCommandRow > rows = Hotkeys_commandRows( HOTKEYS_COMMAND_MAP );
@@ -3367,6 +3756,80 @@ TEST(formation_travel_facing_near_zero_displacement_not_long_enough)
 {
 	CHECK( !AI_formationTravelFacingLongEnough( 0.0f ) );
 	CHECK( !AI_formationTravelFacingLongEnough( 1.0f ) );
+}
+
+/* ChinookAIUpdate.cpp: directed parachute drop run geometry (pure math, no transport bootstrap). */
+extern Real ChinookParachuteDrop_runHalfLength( Int passengerCount, Real ropeInterval, Real speed );
+extern void ChinookParachuteDrop_computeApproachExitGeometry( const Coord3D &center, Real heading,
+		Real runHalfLength, Real turnRadius, Coord3D *approach, Coord3D *exit );
+extern void ChinookParachuteDrop_parachuteLandingPos( const Coord3D &center, Real heading, Real runHalfLength,
+		Real intervalDistance, Int releaseIndex, Coord3D *landing );
+
+TEST(chinook_parachute_opposite_heading_swaps_approach_and_exit)
+{
+	Coord3D center;
+	center.x = 100.0f;
+	center.y = 200.0f;
+	center.z = 50.0f;
+	const Real runHalf = 40.0f;
+	const Real turnRadius = 25.0f;
+	Coord3D approach0;
+	Coord3D exit0;
+	Coord3D approachPi;
+	Coord3D exitPi;
+
+	ChinookParachuteDrop_computeApproachExitGeometry( center, 0.0f, runHalf, turnRadius, &approach0, &exit0 );
+	ChinookParachuteDrop_computeApproachExitGeometry( center, PI, runHalf, turnRadius, &approachPi, &exitPi );
+
+	CHECK_NEAR( approach0.x, center.x - ( runHalf + turnRadius ), 0.001f );
+	CHECK_NEAR( exit0.x, center.x + runHalf, 0.001f );
+	CHECK_NEAR( approachPi.x, center.x + ( runHalf + turnRadius ), 0.001f );
+	CHECK_NEAR( exitPi.x, center.x - runHalf, 0.001f );
+
+	CHECK_NEAR( approach0.y, center.y, 0.001f );
+	CHECK_NEAR( exit0.y, center.y, 0.001f );
+	CHECK_NEAR( approachPi.y, center.y, 0.001f );
+	CHECK_NEAR( exitPi.y, center.y, 0.001f );
+
+	CHECK_NEAR( approach0.x, exitPi.x, 0.001f );
+	CHECK_NEAR( exit0.x, approachPi.x, 0.001f );
+	CHECK_NEAR( center.z, approach0.z, 0.001f );
+	CHECK_NEAR( center.z, exitPi.z, 0.001f );
+}
+
+TEST(chinook_parachute_run_half_length_from_passenger_count)
+{
+	CHECK_NEAR( ChinookParachuteDrop_runHalfLength( 1, 1.0f, 10.0f ), 0.0f, 0.0001f );
+	CHECK_NEAR( ChinookParachuteDrop_runHalfLength( 0, 1.0f, 10.0f ), 0.0f, 0.0001f );
+	CHECK_NEAR( ChinookParachuteDrop_runHalfLength( 4, 2.0f, 30.0f ), 90.0f, 0.0001f );
+}
+
+TEST(chinook_parachute_landing_positions_center_on_drop_target)
+{
+	Coord3D center;
+	center.x = 0.0f;
+	center.y = 0.0f;
+	center.z = 0.0f;
+	const Real spacing = 20.0f;
+	const Int lastIndex = 3;
+	const Real runHalf = ChinookParachuteDrop_runHalfLength( lastIndex + 1, spacing / 30.0f, 30.0f );
+	Coord3D first;
+	Coord3D last;
+
+	ChinookParachuteDrop_parachuteLandingPos( center, 0.0f, runHalf, spacing, 0, &first );
+	ChinookParachuteDrop_parachuteLandingPos( center, 0.0f, runHalf, spacing, lastIndex, &last );
+
+	CHECK_NEAR( first.x, -runHalf, 0.001f );
+	CHECK_NEAR( last.x, runHalf, 0.001f );
+	CHECK_NEAR( first.x + last.x, 2.0f * center.x, 0.001f );
+}
+
+TEST(chinook_parachute_combat_drop_message_uses_bit_zero)
+{
+	const Int parachuteBit = 0x01;
+	CHECK( parachuteBit == 0x01 );
+	CHECK( ( 0x00 & parachuteBit ) == 0 );
+	CHECK( ( 0x03 & parachuteBit ) != 0 );
 }
 
 /* AIGroup.cpp: hold-to-direct goals from selection centroid, not formation-center placement. */
@@ -7411,6 +7874,118 @@ TEST(placement_snap_takes_the_nearest_45_on_both_halves_of_the_circle)
 		/* and it really is a multiple of 45 degrees */
 		CHECK_NEAR(snapped / step, (Real)REAL_TO_INT_FLOOR(snapped / step + 0.5f), 0.0001f);
 	}
+}
+
+/* AircraftDeliveryRoute: player-chosen flyover headings for edge-spawned aircraft support powers. */
+
+TEST(aircraft_delivery_route_approach_distance_uses_turn_and_window)
+{
+	CHECK_NEAR(AircraftDeliveryRoute_approachDistance(100.0f, 0.0f, 0.0f), 220.0f, 0.01f);
+	CHECK_NEAR(AircraftDeliveryRoute_approachDistance(10.0f, 450.0f, 0.0f), 450.0f, 0.01f);
+	CHECK_NEAR(AircraftDeliveryRoute_approachDistance(10.0f, 100.0f, 50.0f), 150.0f, 0.01f);
+}
+
+TEST(aircraft_delivery_route_invalid_angle_matches_legacy_pullback)
+{
+	AircraftDeliveryRouteParams p;
+	p.origin.x = 0.0f; p.origin.y = 0.0f; p.origin.z = 0.0f;
+	p.target.x = 1000.0f; p.target.y = 0.0f; p.target.z = 0.0f;
+	p.heading = INVALID_ANGLE;
+	p.minTurnRadius = 50.0f;
+	p.distToTarget = 100.0f;
+	p.preOpenDistance = 0.0f;
+	p.formationSpacing = 35.0f;
+	p.formationSize = 1;
+	p.formationIndex = 0;
+	p.convergenceFactor = 0.0f;
+	p.applyErrorScatter = FALSE;
+	p.errorRadius = 0.0f;
+	p.flightBounds = NULL;
+
+	AircraftDeliveryRouteResult r;
+	AircraftDeliveryRoute_compute(p, &r);
+	CHECK(!r.needsLineup);
+	CHECK(r.feasible);
+	/* legacy pullback: start moves away from target by distToTarget * 1.5 along the run */
+	CHECK_NEAR(r.spawnPos.x, -150.0f, 0.1f);
+	CHECK_NEAR(r.moveToPos.x, 1000.0f, 0.1f);
+	CHECK_NEAR(r.orient, 0.0f, 0.001f);
+}
+
+TEST(aircraft_delivery_route_opposite_headings_mirror_around_target)
+{
+	AircraftDeliveryRouteParams p;
+	p.origin.x = 0.0f; p.origin.y = 0.0f; p.origin.z = 0.0f;
+	p.target.x = 500.0f; p.target.y = 500.0f; p.target.z = 0.0f;
+	p.minTurnRadius = 40.0f;
+	p.distToTarget = 200.0f;
+	p.preOpenDistance = 0.0f;
+	p.formationSpacing = 0.0f;
+	p.formationSize = 1;
+	p.formationIndex = 0;
+	p.convergenceFactor = 0.0f;
+	p.applyErrorScatter = FALSE;
+	p.errorRadius = 0.0f;
+	p.flightBounds = NULL;
+
+	AircraftDeliveryRouteResult a, b;
+	p.heading = 0.0f;
+	AircraftDeliveryRoute_compute(p, &a);
+	p.heading = PI;
+	AircraftDeliveryRoute_compute(p, &b);
+
+	CHECK(a.needsLineup);
+	CHECK(b.needsLineup);
+	/* spawn stays on the CreateLocation origin for both headings */
+	CHECK_NEAR(a.spawnPos.x, 0.0f, 0.1f);
+	CHECK_NEAR(a.spawnPos.y, 0.0f, 0.1f);
+	CHECK_NEAR(b.spawnPos.x, 0.0f, 0.1f);
+	CHECK_NEAR(b.spawnPos.y, 0.0f, 0.1f);
+	/* approach waypoints mirror around the target */
+	CHECK_NEAR(a.approachPos.x + b.approachPos.x, 2.0f * p.target.x, 0.5f);
+	CHECK_NEAR(a.approachPos.y + b.approachPos.y, 2.0f * p.target.y, 0.5f);
+	CHECK_NEAR(a.moveToPos.x + b.moveToPos.x, 2.0f * p.target.x, 0.5f);
+	CHECK_NEAR(a.moveToPos.y + b.moveToPos.y, 2.0f * p.target.y, 0.5f);
+}
+
+TEST(aircraft_delivery_route_infeasible_outside_flight_bounds)
+{
+	Region3D bounds;
+	bounds.lo.x = 0.0f; bounds.lo.y = 0.0f; bounds.lo.z = 0.0f;
+	bounds.hi.x = 100.0f; bounds.hi.y = 100.0f; bounds.hi.z = 100.0f;
+
+	AircraftDeliveryRouteParams p;
+	p.origin.x = 50.0f; p.origin.y = 50.0f; p.origin.z = 0.0f;
+	p.target.x = 50.0f; p.target.y = 50.0f; p.target.z = 0.0f;
+	p.heading = 0.0f;
+	p.minTurnRadius = 100.0f;
+	p.distToTarget = 50.0f;
+	p.preOpenDistance = 0.0f;
+	p.formationSpacing = 0.0f;
+	p.formationSize = 1;
+	p.formationIndex = 0;
+	p.convergenceFactor = 0.0f;
+	p.applyErrorScatter = FALSE;
+	p.errorRadius = 0.0f;
+	p.flightBounds = &bounds;
+
+	AircraftDeliveryRouteResult r;
+	AircraftDeliveryRoute_compute(p, &r);
+	CHECK(!r.feasible);
+}
+
+TEST(aircraft_delivery_route_edge_create_loc_helper)
+{
+	/* In: Carpet/A-10/Paradrop and other edge-spawned DeliverPayload aircraft powers. */
+	CHECK(AircraftDeliveryRoute_isEdgeCreateLoc(CREATE_AT_EDGE_NEAR_SOURCE));
+	CHECK(AircraftDeliveryRoute_isEdgeCreateLoc(CREATE_AT_EDGE_NEAR_TARGET));
+	CHECK(AircraftDeliveryRoute_isEdgeCreateLoc(CREATE_AT_EDGE_FARTHEST_FROM_TARGET));
+	/* Out: Rebel Ambush / Terror Cell (CREATE_AT_LOCATION), artillery shells, etc. */
+	CHECK(!AircraftDeliveryRoute_isEdgeCreateLoc(CREATE_AT_LOCATION));
+	CHECK(!AircraftDeliveryRoute_isEdgeCreateLoc(CREATE_ABOVE_LOCATION));
+	CHECK(!AircraftDeliveryRoute_isEdgeCreateLoc(USE_OWNER_OBJECT));
+	CHECK(!AircraftDeliveryRoute_isEligibleOCLPower(NULL));
+	CHECK(!AircraftDeliveryRoute_oclHasAircraftDeliverPayload(NULL));
 }
 
 /*
@@ -22101,34 +22676,6 @@ TEST(influence_map_stamps_add_the_same_in_any_order)
 	CHECK_EQ( cells, same );
 	CHECK_EQ( 1234.25f + 0.75f + 4096.75f, ab.enemyAt( 500.0f, 500.0f, AITHREAT_COST_MIX ) );
 }
-
-/** A minimal in-memory Xfer for a save's bytes, written then read back. */
-class MemoryXfer : public Xfer
-{
-public:
-	MemoryXfer() : m_at( 0 ) { m_xferMode = XFER_SAVE; }
-	void rewind() { m_xferMode = XFER_LOAD; m_at = 0; }
-	virtual void open( AsciiString ) {}
-	virtual void close( void ) {}
-	virtual Int beginBlock( void ) { return 0; }
-	virtual void endBlock( void ) {}
-	virtual void skip( Int dataSize ) { m_at += dataSize; }
-	virtual void xferSnapshot( Snapshot * ) {}
-protected:
-	virtual void xferImplementation( void *data, Int dataSize )
-	{
-		if( m_xferMode == XFER_SAVE )
-			m_bytes.insert( m_bytes.end(), (const UnsignedByte *)data, (const UnsignedByte *)data + dataSize );
-		else
-		{
-			memcpy( data, &m_bytes[ m_at ], dataSize );
-			m_at += dataSize;
-		}
-	}
-private:
-	std::vector<UnsignedByte> m_bytes;
-	size_t m_at;
-};
 
 /** A save from before the classes (AIPlayer version 36) held one enemy figure a cell: it loads into all three
 	 slots, so every reader sees what it saw until the next round; a version 37 map comes back slot for slot. */

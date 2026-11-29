@@ -23,6 +23,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 
 #include "GameLogic/OrderQueue.h"
+#include "GameLogic/RoutePlotLogic.h"
 
 #include "Common/Player.h"
 #include "Common/Xfer.h"
@@ -178,7 +179,8 @@ void QueuedOrder::xfer( Xfer *xfer )
 }
 
 //-------------------------------------------------------------------------------------------------
-OrderChain::OrderChain( void ) : m_settledFrames( 0 ), m_waitingForRearm( FALSE ), m_armedThisStep( FALSE )
+OrderChain::OrderChain( void ) : m_settledFrames( 0 ), m_waitingForRearm( FALSE ), m_armedThisStep( FALSE ),
+		m_routeLoopStart( -1 ), m_routePatrolIndex( 0 ), m_routeConsecutiveFailures( 0 ), m_routePatrolStarted( FALSE )
 {
 }
 
@@ -427,6 +429,8 @@ Bool OrderQueue::isOrder( GameMessage::Type type )
 	switch( type )
 	{
 		case GameMessage::MSG_DO_MOVETO:
+		case GameMessage::MSG_DO_CRUSH_MOVE:
+		case GameMessage::MSG_DO_REVERSE_MOVE:
 		case GameMessage::MSG_DO_ATTACKMOVETO:
 		case GameMessage::MSG_DO_FORCEMOVETO:
 		case GameMessage::MSG_ADD_WAYPOINT:
@@ -473,6 +477,8 @@ Bool OrderQueue::isQueueable( GameMessage::Type type )
 	switch( type )
 	{
 		case GameMessage::MSG_DO_MOVETO:
+		case GameMessage::MSG_DO_CRUSH_MOVE:
+		case GameMessage::MSG_DO_REVERSE_MOVE:
 		case GameMessage::MSG_DO_ATTACKMOVETO:
 		case GameMessage::MSG_DO_FORCEMOVETO:
 		case GameMessage::MSG_DO_SALVAGE:
@@ -760,6 +766,34 @@ void OrderQueue::queueConstruction( const Object *site, Object *builder, Player 
 }
 
 //-------------------------------------------------------------------------------------------------
+/** Commit a plotted open or patrol route for the given members, replacing prior chains on them. */
+//-------------------------------------------------------------------------------------------------
+void OrderQueue::commitRoute( const std::vector<ObjectID>& members, const std::vector<QueuedOrder>& nodes, Int loopStart, Player *owner )
+{
+	if( members.empty() || nodes.empty() )
+		return;
+
+	releaseUnits( members );
+
+	OrderChain chain;
+	chain.m_members = members;
+	std::sort( chain.m_members.begin(), chain.m_members.end() );
+	chain.m_routeTemplate = nodes;
+	chain.m_routeLoopStart = loopStart;
+	chain.m_routePatrolIndex = 0;
+	chain.m_routeConsecutiveFailures = 0;
+	chain.m_routePatrolStarted = loopStart < 0;
+
+	OrderQueue_dispatch( nodes.front(), chain.m_members, owner );
+	chain.m_active = nodes.front();
+	for( size_t i = 1; i < nodes.size(); ++i )
+		chain.m_pending.push_back( nodes[ i ] );
+
+	m_chains.push_back( chain );
+	OrderQueue_log( loopStart >= 0 ? "patrol route committed" : "open route committed", m_chains.back(), owner );
+}
+
+//-------------------------------------------------------------------------------------------------
 /** A new chain whose first order goes out now. */
 //-------------------------------------------------------------------------------------------------
 void OrderQueue::startChain( GameMessage *msg, const std::vector<ObjectID>& members, Player *owner )
@@ -982,7 +1016,17 @@ Bool OrderQueue::advance( OrderChain& chain, Player *owner )
 		{
 			const Object *target = TheGameLogic->findObjectByID( targetID );
 			if( target == NULL || target->isEffectivelyDead() )
+			{
+				if( chain.m_routeLoopStart >= 0 && chain.m_routePatrolStarted )
+				{
+					const RoutePlotAdvanceResult adv = routePlotAdvancePatrolIndex(
+							chain.m_routePatrolIndex, chain.m_routeTemplate.size(), chain.m_routeLoopStart,
+							FALSE, TRUE, chain.m_routeConsecutiveFailures );
+					if( adv == ROUTE_PLOT_ADVANCE_ABORT )
+						return FALSE;
+				}
 				continue;
+			}
 
 			// the list was copied when the chain split, and the upgrade belongs to whichever half has the unit
 			if( next.getType() == GameMessage::MSG_QUEUE_UPGRADE
@@ -1002,6 +1046,11 @@ Bool OrderQueue::advance( OrderChain& chain, Player *owner )
 		chain.m_settledFrames = 0;
 		chain.m_waitingForRearm = FALSE;
 		chain.m_armedThisStep = FALSE;
+		if( !chain.m_routeTemplate.empty() && chain.m_routePatrolIndex + 1 < chain.m_routeTemplate.size() )
+			chain.m_routePatrolIndex++;
+		else if( !chain.m_routeTemplate.empty() )
+			chain.m_routePatrolStarted = TRUE;
+		chain.m_routeConsecutiveFailures = 0;
 		OrderQueue_log( isTerminal( next.getType() ) ? "last order out, a post" : "next order out", chain, owner );
 
 		Coord3D dest;
@@ -1011,9 +1060,35 @@ Bool OrderQueue::advance( OrderChain& chain, Player *owner )
 		{
 			OrderQueue_extendWalk( dest, chain.m_members, owner );
 			chain.m_pending.erase( chain.m_pending.begin() );
+			if( !chain.m_routeTemplate.empty() && chain.m_routePatrolIndex + 1 < chain.m_routeTemplate.size() )
+				chain.m_routePatrolIndex++;
 		}
 
 		return TRUE;
+	}
+
+	// Patrol: no duplicate closure node — refill pending from loopStart when the prefix/full pass ends.
+	if( chain.m_routeLoopStart >= 0 && !chain.m_routeTemplate.empty()
+			&& chain.m_routePatrolIndex + 1 >= chain.m_routeTemplate.size() )
+		chain.m_routePatrolStarted = TRUE;
+
+	if( chain.m_routeLoopStart >= 0 && !chain.m_routeTemplate.empty() && chain.m_routePatrolStarted )
+	{
+		const RoutePlotAdvanceResult adv = routePlotAdvancePatrolIndex(
+				chain.m_routePatrolIndex, chain.m_routeTemplate.size(), chain.m_routeLoopStart,
+				TRUE, FALSE, chain.m_routeConsecutiveFailures );
+		if( adv == ROUTE_PLOT_ADVANCE_ABORT )
+		{
+			OrderQueue_log( "patrol loop aborted after failures", chain, owner );
+			return FALSE;
+		}
+
+		chain.m_routePatrolIndex = (UnsignedInt)chain.m_routeLoopStart;
+		for( size_t i = (size_t)chain.m_routeLoopStart; i < chain.m_routeTemplate.size(); ++i )
+			chain.m_pending.push_back( chain.m_routeTemplate[ i ] );
+
+		if( !chain.m_pending.empty() )
+			return advance( chain, owner );
 	}
 
 	OrderQueue_log( "list is done", chain, owner );
@@ -1023,11 +1098,12 @@ Bool OrderQueue::advance( OrderChain& chain, Player *owner )
 //-------------------------------------------------------------------------------------------------
 /** Version Info:
 	* 1: Initial version
-	* 2: m_armedThisStep */
+	* 2: m_armedThisStep
+	* 3: m_routeTemplate, m_routeLoopStart, patrol progress / failure counters */
 //-------------------------------------------------------------------------------------------------
 void OrderQueue::xfer( Xfer *xfer )
 {
-	XferVersion currentVersion = 2;
+	XferVersion currentVersion = 3;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -1052,5 +1128,32 @@ void OrderQueue::xfer( Xfer *xfer )
 		xfer->xferBool( &it->m_waitingForRearm );
 		if( version >= 2 )
 			xfer->xferBool( &it->m_armedThisStep );
+
+		if( version >= 3 )
+		{
+			Int loopStart = it->m_routeLoopStart;
+			xfer->xferInt( &loopStart );
+			if( xfer->getXferMode() == XFER_LOAD )
+				it->m_routeLoopStart = loopStart;
+
+			UnsignedShort routeCount = (UnsignedShort)it->m_routeTemplate.size();
+			xfer->xferUnsignedShort( &routeCount );
+			if( xfer->getXferMode() == XFER_LOAD )
+				it->m_routeTemplate.resize( routeCount );
+			for( std::vector<QueuedOrder>::iterator order = it->m_routeTemplate.begin(); order != it->m_routeTemplate.end(); ++order )
+				order->xfer( xfer );
+
+			xfer->xferUnsignedInt( &it->m_routePatrolIndex );
+			xfer->xferUnsignedInt( &it->m_routeConsecutiveFailures );
+			xfer->xferBool( &it->m_routePatrolStarted );
+		}
+		else if( xfer->getXferMode() == XFER_LOAD )
+		{
+			it->m_routeTemplate.clear();
+			it->m_routeLoopStart = -1;
+			it->m_routePatrolIndex = 0;
+			it->m_routeConsecutiveFailures = 0;
+			it->m_routePatrolStarted = FALSE;
+		}
 	}
 }

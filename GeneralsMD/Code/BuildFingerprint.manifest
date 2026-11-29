@@ -1842,6 +1842,7 @@ GameEngine/Include/GameLogic/ObjectIter.h
 GameEngine/Include/GameLogic/ObjectScriptStatusBits.h
 GameEngine/Include/GameLogic/ObjectTypes.h
 GameEngine/Include/GameLogic/OrderQueue.h
+GameEngine/Include/GameLogic/RoutePlotLogic.h
 GameEngine/Include/GameLogic/PartitionManager.h
 GameEngine/Include/GameLogic/PolygonTrigger.h
 GameEngine/Include/GameLogic/Powers.h
@@ -2279,6 +2280,7 @@ GameEngine/Source/GameLogic/AI/AITNGuard.cpp
 GameEngine/Source/GameLogic/AI/CrowdModel.cpp
 GameEngine/Source/GameLogic/AI/FormationController.cpp
 GameEngine/Source/GameLogic/AI/OrderQueue.cpp
+GameEngine/Source/GameLogic/RoutePlotLogic.cpp
 GameEngine/Source/GameLogic/AI/Squad.cpp
 GameEngine/Source/GameLogic/AI/TurretAI.cpp
 GameEngine/Source/GameLogic/Map/PolygonTrigger.cpp
@@ -2397,6 +2399,7 @@ GameEngine/Source/GameLogic/Object/Helper/TempWeaponBonusHelper.cpp
 GameEngine/Source/GameLogic/Object/Locomotor.cpp
 GameEngine/Source/GameLogic/Object/Object.cpp
 GameEngine/Source/GameLogic/Object/ObjectCreationList.cpp
+GameEngine/Source/GameLogic/AircraftDeliveryRoute.cpp
 GameEngine/Source/GameLogic/Object/ObjectTypes.cpp
 GameEngine/Source/GameLogic/Object/PartitionManager.cpp
 GameEngine/Source/GameLogic/Object/SimpleObjectIterator.cpp

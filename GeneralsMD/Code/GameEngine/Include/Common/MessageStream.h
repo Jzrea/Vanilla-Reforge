@@ -521,6 +521,14 @@ public:
 		MSG_META_OBSERVER_TOGGLE_STANDINGS,					///< observer HUD: the standings in the roster's place, or the roster again
 		MSG_META_OBSERVER_VISION_CYCLE,							///< observer HUD: the vision key, all, team, seat, round again
 
+		MSG_META_WAYPOINT_PLANNING,									///< toggle persistent route plotting (fork)
+		MSG_META_STANCE_AGGRESSIVE,								///< apply Aggressive combat stance to selection (fork)
+		MSG_META_STANCE_GUARD,										///< apply Guard combat stance to selection (fork)
+		MSG_META_STANCE_HOLD_GROUND,							///< apply Hold Ground combat stance to selection (fork)
+		MSG_META_STANCE_HOLD_FIRE,								///< apply Hold Fire combat stance to selection (fork)
+		MSG_META_TOGGLE_CRUSH_MOVE,								///< arm crush move for the next order click (fork)
+		MSG_META_TOGGLE_REVERSE_MOVE,							///< arm reverse move for the next order click (fork)
+
 		MSG_END_META_MESSAGES,											///< Marker to delineate "meta" messages
 
 		MSG_MOUSEOVER_DRAWABLE_HINT,								///< (drawableid) the given drawable is under the mouse, regardless of button states
@@ -697,7 +705,7 @@ public:
 		MSG_CHEAT,																	///< (Int CheatKind, Int amount) a console cheat, refused in a network game (fork)
 		MSG_QUEUE_NEXT_ORDER,												///< (Int OrderQueueMode) the order right after this one is a shift-queued one (fork)
 		MSG_CLEAR_RALLY_POINT,											///< (objectID) the building forgets its rally point (fork)
-		MSG_SET_STANCE,															///< (Int 0 defensive, 1 aggressive) how far the selected units go after what they see (fork)
+		MSG_SET_STANCE,															///< (Int CombatStance 0..3) persistent combat policy for selection (fork)
 		MSG_VOTE_KICK,															///< (Int player index, Bool yes) a vote kick: opens one, or answers the open one (fork)
 		MSG_SET_REPEAT_UNIT,												///< (Int template ID, objectID producer, Bool on) the factory builds that unit on repeat, or stops (fork)
 		MSG_TRANSFER_MONEY,													///< (Int player index, Int amount) the sender hands that much of his money to another player (fork)
@@ -705,8 +713,11 @@ public:
 		MSG_DO_AUTO_GARRISON,												///< Every selected soldier looks for a free seat around where he stands (fork)
 		MSG_DO_AUTO_REPAIR,													///< Every selected unit goes to its own nearest building that mends it (fork)
 		MSG_QUEUE_UNIT_FOR_GROUP,										///< (Int template ID, Int squad 0-9 or -1[, ObjectID factory]) the logic picks a factory, and the unit joins that hotkey squad when it comes out; -1 is no squad, the command bar's unit tabs; a factory (squad -1 only) is the sidebar picker's own pick, dropped if it cannot take the unit (fork)
-		MSG_DO_AIRLIFT_ORDER,												///< (Int special power ID, location, objectID source, then Int template ID, Int count pairs) an airlift power's load, picked in its panel (fork)
+		MSG_DO_AIRLIFT_ORDER,												///< (Int special power ID, location, Real angle, objectID source, then Int template ID, Int count pairs) an airlift power's load; angle may be omitted by older writers
 		MSG_DIRECTSTRIKE_ORDER,													///< (Int DirectStrikeOrderKind, then its integers: template ID, slot x, slot y to place a unit on the sender's plot) a Direct Strike purchase, the buy panel's and the bot's (fork)
+		MSG_DO_CRUSH_MOVE,														///< (location...) crush-through move to destination (fork)
+		MSG_DO_REVERSE_MOVE,													///< (location...) reverse locomotor move to destination (fork)
+		MSG_DO_COMMIT_ROUTE,													///< (Int loopStart, members..., Int nodeCount, per-node type/loc/target) plotted route commit (fork)
 
 		MSG_BEGIN_DEBUG_NETWORK_MESSAGES = 1900,		///< network messages that exist only in debug/internal builds. all grouped separately.
 

@@ -2034,6 +2034,7 @@ void Locomotor::moveTowardsPositionVehicle(Object* obj, PhysicsBehavior *physics
 	}
 
 	AIUpdateInterface *formationAi = obj->getAIUpdateInterface();
+	const Bool forceReverseOrder = formationAi && formationAi->isForceReverseMoveOrder();
 	const Coord3D *orderedGoal = formationAi ? formationAi->getGoalPosition() : NULL;
 	Real orderedCos = 1.0f;
 	Real orderedSin = 0.0f;
@@ -2053,7 +2054,7 @@ void Locomotor::moveTowardsPositionVehicle(Object* obj, PhysicsBehavior *physics
 	}
 
 	// forward or back is chosen standing, and given up once the goal is no longer behind
-	if (getFlag(MOVING_BACKWARDS) && goalCos > 0.0f)
+	if (getFlag(MOVING_BACKWARDS) && goalCos > 0.0f && !forceReverseOrder)
 	{
 		/* Steering point went ahead, but a short ordered destination may still be behind — keep
 			 reversing toward that click instead of clearing and pivoting, when the route is still
@@ -2080,10 +2081,31 @@ void Locomotor::moveTowardsPositionVehicle(Object* obj, PhysicsBehavior *physics
 	}
 	if (absSpeed < maxSpeed * VEHICLE_STILL_SHARE)
 	{
-		const Bool departTrackedReverse = formationAi && formationAi->isFormationDepartFacing()
-			&& treads && AI_formationTrackedPreferReverse( goalCos );
-
-		if (departTrackedReverse)
+		if (forceReverseOrder)
+		{
+			if (treads)
+			{
+				const Bool behind = orderedValid
+					? AI_trackedShouldReverseToGoal( orderedCos, orderedSin, orderedDist, turnRate, maxSpeed )
+					: ( goalCos < VEHICLE_REVERSE_COS );
+				setFlag( MOVING_BACKWARDS, behind );
+				setFlag( DOING_THREE_POINT_TURN, !behind );
+			}
+			else if (m_template->m_canMoveBackward)
+			{
+				const Bool behind = goalCos < VEHICLE_REVERSE_COS;
+				const Bool close = onPathDistToGoal < VEHICLE_REVERSE_BODY_LENGTHS * bodyLength;
+				setFlag( MOVING_BACKWARDS, behind && close );
+				setFlag( DOING_THREE_POINT_TURN, !behind || !close );
+			}
+			else
+			{
+				setFlag( MOVING_BACKWARDS, FALSE );
+				setFlag( DOING_THREE_POINT_TURN, FALSE );
+			}
+		}
+		else if (formationAi && formationAi->isFormationDepartFacing()
+			&& treads && AI_formationTrackedPreferReverse( goalCos ))
 		{
 			setFlag(MOVING_BACKWARDS, true);
 			setFlag(DOING_THREE_POINT_TURN, false);

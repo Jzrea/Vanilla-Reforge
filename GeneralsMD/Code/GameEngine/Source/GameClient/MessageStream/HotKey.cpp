@@ -1067,6 +1067,10 @@ std::vector< HotkeyCommandRow > Hotkeys_commandRows( const std::string& commandM
 	static const char *const ORDERS[] = { "TOGGLE_ATTACKMOVE", "TOGGLE_FORCEATTACK", "TOGGLE_GUARD", "TOGGLE_MOVE", "HOLD_POSITION" };
 	for( size_t each = 0; each < sizeof( ORDERS ) / sizeof( ORDERS[ 0 ] ); each++ )
 		unbound.push_back( commandRow( ORDERS[ each ], "CONTROL" ) );
+	static const char *const RA3_ORDERS[] = { "WAYPOINT_PLANNING", "STANCE_AGGRESSIVE", "STANCE_GUARD",
+		"STANCE_HOLD_GROUND", "STANCE_HOLD_FIRE", "TOGGLE_CRUSH_MOVE", "TOGGLE_REVERSE_MOVE" };
+	for( size_t each = 0; each < sizeof( RA3_ORDERS ) / sizeof( RA3_ORDERS[ 0 ] ); each++ )
+		unbound.push_back( commandRow( RA3_ORDERS[ each ], "CONTROL" ) );
 	unbound.push_back( commandRow( "TOGGLE_UNIT_ORDER_GRID", "CONTROL" ) );
 	unbound.push_back( commandRow( "CYCLE_AIRBORNE_FORMATION", "CONTROL" ) );
 	char name[ 32 ];
@@ -1100,7 +1104,14 @@ std::vector< HotkeyCommandRow > Hotkeys_commandRows( const std::string& commandM
 		{ "SIGNAL_DEFEND", "KEY_X", "ALT" }, { "SIGNAL_ATTENTION", "KEY_C", "ALT" },
 		{ "TOGGLE_COMMAND_TAB_BUILDINGS", "KEY_Q", "CTRL" }, { "TOGGLE_COMMAND_TAB_GROUND", "KEY_W", "CTRL" },
 		{ "TOGGLE_COMMAND_TAB_AIRCRAFT", "KEY_E", "CTRL" }, { "TOGGLE_COMMAND_TAB_DEFENSE", "KEY_R", "CTRL" },
-		{ "CYCLE_AIRBORNE_FORMATION", "KEY_F", "SHIFT_CTRL" } };
+		{ "CYCLE_AIRBORNE_FORMATION", "KEY_F", "SHIFT_CTRL" },
+		{ "WAYPOINT_PLANNING", "KEY_Z", "CTRL" },
+		{ "STANCE_AGGRESSIVE", "KEY_A", "ALT" },
+		{ "STANCE_GUARD", "KEY_G", "ALT" },
+		{ "STANCE_HOLD_GROUND", "KEY_D", "ALT" },
+		{ "STANCE_HOLD_FIRE", "KEY_F", "ALT" },
+		{ "TOGGLE_CRUSH_MOVE", "KEY_C", "NONE" },
+		{ "TOGGLE_REVERSE_MOVE", "KEY_D", "NONE" } };
 	for( size_t each = 0; each < unbound.size(); each++ )
 		for( size_t row = 0; row < sizeof( DEFAULTS ) / sizeof( DEFAULTS[ 0 ] ); row++ )
 			if( unbound[ each ].id == DEFAULTS[ row ][ 0 ] )

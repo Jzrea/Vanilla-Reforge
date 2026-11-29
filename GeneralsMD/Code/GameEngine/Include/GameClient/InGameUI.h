@@ -39,6 +39,7 @@
 #include "Common/GameEngine.h"		// for RateReading
 #include "Common/GameType.h"
 #include "Common/MessageStream.h"		// for GameMessageTranslator
+#include "GameLogic/RoutePlotLogic.h"
 #include "Common/KindOf.h"
 #include "Common/LogicThread.h"
 #include "Common/SpecialPowerType.h"
@@ -78,6 +79,7 @@ class Player;
 struct SpectatorStats;
 struct BroadcastLayout;
 enum LegalBuildCode : Int;
+enum CombatStance : Int;
 enum KindOfType : Int;
 enum ShadowType : Int;
 enum CanAttackResult : Int;
@@ -471,6 +473,29 @@ public:  // ********************************************************************
 	Real getFormationFacingDepth( void ) const { return m_formationFacingDepth; }
 	void destroyFormationFacingGhosts( void );
 	void syncFormationFacingGhosts( void );
+
+	/** Alt-armed Combat Drop: parachute landing with a chosen heading instead of rope target. */
+	void setPendingCombatDropParachute( Bool pending ) { m_pendingCombatDropParachute = pending; }
+	Bool isPendingCombatDropParachute( void ) const { return m_pendingCombatDropParachute; }
+	void beginCombatDropParachuteFacingDrag( const Coord3D& destWorld, Real facingAngle );
+	void updateCombatDropParachuteFacingDrag( const Coord3D& destWorld, Real facingAngle );
+	void clearCombatDropParachuteFacingDrag( void );
+	Bool isCombatDropParachuteFacingDragging( void ) const { return m_isCombatDropParachuteFacingDragging; }
+	const Coord3D& getCombatDropParachuteFacingDest( void ) const { return m_combatDropParachuteFacingDest; }
+	Real getCombatDropParachuteFacingAngle( void ) const { return m_combatDropParachuteFacingAngle; }
+	Bool rotateCombatDropParachuteFacing( Int steps );
+
+	/// TRUE when the pending GUI command is an edge-spawned aircraft DeliverPayload / Spectre / airlift
+	Bool wantsFlightPathAim( const CommandButton *command ) const;
+	void beginFlightPathAimDrag( const Coord3D& destWorld, Real facingAngle, Bool feasible );
+	void updateFlightPathAimDrag( const Coord3D& destWorld, Real facingAngle, Bool feasible );
+	void clearFlightPathAimDrag( void );
+	Bool isFlightPathAimDragging( void ) const { return m_isFlightPathAimDragging; }
+	const Coord3D& getFlightPathAimDest( void ) const { return m_flightPathAimDest; }
+	Real getFlightPathAimAngle( void ) const { return m_flightPathAimAngle; }
+	Bool isFlightPathAimFeasible( void ) const { return m_flightPathAimFeasible; }
+	/// optional heading the ground markers should preview while aiming (INVALID_ANGLE = default lane)
+	Real getFlightPathPreviewHeading( void ) const;
 
 	// Where each selected unit is headed, and what kind of order sent it there.  While a formation
 	// line is being drawn these are worked out from the curve, with the same ordering the logic
@@ -1326,9 +1351,9 @@ public:  // ********************************************************************
 	void setForceAttackMode( Bool enabled )		{ m_forceAttackMode = enabled; }
 	void setPreferSelectionMode( Bool enabled )		{ m_preferSelection = enabled; }
 	
-	void toggleAttackMoveToMode( void )				{ m_attackMoveToMode = !m_attackMoveToMode; m_forceAttackArmed = FALSE; m_guardArmed = FALSE; m_moveArmed = FALSE; }
+	void toggleAttackMoveToMode( void )				{ m_attackMoveToMode = !m_attackMoveToMode; m_forceAttackArmed = FALSE; m_guardArmed = FALSE; m_moveArmed = FALSE; m_crushMoveArmed = FALSE; m_reverseMoveArmed = FALSE; }
 	Bool isInAttackMoveToMode( void ) const		{ return m_attackMoveToMode; }
-	void clearAttackMoveToMode( void )				{ m_attackMoveToMode = FALSE; m_forceAttackArmed = FALSE; m_guardArmed = FALSE; m_moveArmed = FALSE; m_orderKeyKeptByShift = FALSE; }
+	void clearAttackMoveToMode( void )				{ m_attackMoveToMode = FALSE; m_forceAttackArmed = FALSE; m_guardArmed = FALSE; m_moveArmed = FALSE; m_crushMoveArmed = FALSE; m_reverseMoveArmed = FALSE; m_orderKeyKeptByShift = FALSE; }
 
 	// an order click with one of the three keys armed spends the key, unless shift is down: then it
 	// stays armed for the next click, so a row of targets is one key and a row of clicks, and it drops
@@ -1338,15 +1363,15 @@ public:  // ********************************************************************
 	// the attack key arms force fire the way the attack move key arms an attack move: the next
 	// order click shoots whatever is under it, ground included, and the mode drops again with the
 	// same call that drops attack move
-	void toggleForceAttackArmed( void )				{ m_forceAttackArmed = !m_forceAttackArmed; m_attackMoveToMode = FALSE; m_guardArmed = FALSE; m_moveArmed = FALSE; }
+	void toggleForceAttackArmed( void )				{ m_forceAttackArmed = !m_forceAttackArmed; m_attackMoveToMode = FALSE; m_guardArmed = FALSE; m_moveArmed = FALSE; m_crushMoveArmed = FALSE; m_reverseMoveArmed = FALSE; }
 	Bool isForceAttackArmed( void ) const			{ return m_forceAttackArmed; }
-	Bool isOrderKeyArmed( void ) const				{ return m_forceAttackArmed || m_attackMoveToMode || m_guardArmed || m_moveArmed; }	///< the next left click is an attack, an attack move, a guard or a move
+	Bool isOrderKeyArmed( void ) const				{ return m_forceAttackArmed || m_attackMoveToMode || m_guardArmed || m_moveArmed || m_crushMoveArmed || m_reverseMoveArmed; }	///< the next left click is an attack, an attack move, a guard, a move, crush or reverse
 	Bool isForceFireOn( void ) const;					///< the next order click force fires: the attack key armed it
 
 	// and the guard key arms guard the same way: the next order click posts the selection on that
 	// spot, or on that object, and a drag posts them along the line instead of stacking them all
 	// on one point.  All the armed keys are one mode at a time
-	void toggleGuardArmed( void )							{ m_guardArmed = !m_guardArmed; m_guardArmedMode = GUARDMODE_GUARD_WITHOUT_PURSUIT; m_attackMoveToMode = FALSE; m_forceAttackArmed = FALSE; m_moveArmed = FALSE; }
+	void toggleGuardArmed( void )							{ m_guardArmed = !m_guardArmed; m_guardArmedMode = GUARDMODE_GUARD_WITHOUT_PURSUIT; m_attackMoveToMode = FALSE; m_forceAttackArmed = FALSE; m_moveArmed = FALSE; m_crushMoveArmed = FALSE; m_reverseMoveArmed = FALSE; }
 	Bool isGuardArmed( void ) const						{ return m_guardArmed; }
 	GuardMode getGuardArmedMode( void ) const	{ return m_guardArmedMode; }	///< what the armed guard's click gives: the key's, or the EA button's own
 
@@ -1363,8 +1388,20 @@ public:  // ********************************************************************
 
 	// the move key arms the order a right click gives, for the left button: the next order click is
 	// that move, and a left drag draws the formation line
-	void toggleMoveArmed( void )							{ m_moveArmed = !m_moveArmed; m_attackMoveToMode = FALSE; m_forceAttackArmed = FALSE; m_guardArmed = FALSE; }
+	void toggleMoveArmed( void )							{ m_moveArmed = !m_moveArmed; m_attackMoveToMode = FALSE; m_forceAttackArmed = FALSE; m_guardArmed = FALSE; m_crushMoveArmed = FALSE; m_reverseMoveArmed = FALSE; }
 	Bool isMoveArmed( void ) const						{ return m_moveArmed; }
+
+	void toggleRoutePlotPlanning( void );
+	Bool isInRoutePlotPlanning( void ) const		{ return m_routePlotPlanning; }
+	/** Consumes plot clicks (draft append, marker-close patrol commit). Returns TRUE when no sim order is sent. */
+	Bool handleRoutePlotClick( Drawable *draw, const Coord3D *pos, const ICoord2D *screen );
+	void cancelRoutePlotDraft( void );	///< Escape / invalid close: clears draft only, plotting mode may stay on
+	void checkRoutePlotSelection( void );
+	void toggleCrushMoveArmed( void );
+	Bool isCrushMoveArmed( void ) const				{ return m_crushMoveArmed; }
+	void toggleReverseMoveArmed( void );
+	Bool isReverseMoveArmed( void ) const			{ return m_reverseMoveArmed; }
+	void applyCombatStanceToSelection( CombatStance stance );
 	Bool isLineOrderArmed( void ) const				{ return m_attackMoveToMode || m_guardArmed || m_moveArmed; }	///< a left drag draws a move, attack move or guard line; force fire's left drag is the attack circle
 	Bool isForceLineHeld( void ) const;				///< the Force Attack hold with shift: a left drag draws the attack line, not the circle
 	Bool isMoveLineHeld( void ) const;				///< shift alone over a selection that can walk: a left drag draws the move line, not the box
@@ -1580,6 +1617,14 @@ protected:
 	Real												m_formationFacingWidth;												///< unformed pack width envelope (drag length) while facing-drag is active
 	Real												m_formationFacingDepth;												///< message-compat depth (0 = packer derives rows); not forward drag
 	std::vector<Drawable *>	m_formationFacingGhosts;									///< client-only formation layout preview while facing-drag is active
+	Bool												m_pendingCombatDropParachute;								///< Alt Combat Drop: parachute targeting instead of rope
+	Bool												m_isCombatDropParachuteFacingDragging;			///< preview anchor + heading drag active
+	Coord3D											m_combatDropParachuteFacingDest;						///< world center locked at press
+	Real												m_combatDropParachuteFacingAngle;						///< exit / forward heading from center toward cursor
+	Bool												m_isFlightPathAimDragging;									///< aircraft support power heading drag
+	Coord3D											m_flightPathAimDest;												///< selected map point locked at press
+	Real												m_flightPathAimAngle;												///< delivery heading
+	Bool												m_flightPathAimFeasible;											///< approach within flight bounds
 	std::vector<OrderHint>			m_orderHints;																	///< who is going where, one per unit and queued point
 	std::vector<OrderHint>			m_drawnOrderHints;														///< the same, units headed the same way bunched into one
 	std::vector<OrderRing>			m_orderRings;																	///< armed or fading, one per unit
@@ -1879,6 +1924,11 @@ protected:
 	GuardMode										m_guardArmedMode;		///< the mode that guard order carries
 	Real												m_guardRadiusScale;	///< what the wheel has made of the armed guard's range, 1 untouched
 	Bool												m_moveArmed;				///< is the move key holding a move for the next click?
+	Bool												m_routePlotPlanning;	///< persistent route plotting mode (fork; not Alt-hold waypoints)
+	std::vector<ObjectID>					m_plotCapturedIds;		///< eligible selection snapped when plotting begins
+	std::vector<RoutePlotNode>		m_plotDraft;					///< client-only draft route (PlotSession)
+	Bool												m_crushMoveArmed;		///< crush move armed for the next destination click (fork)
+	Bool												m_reverseMoveArmed;	///< reverse move armed for the next destination click (fork)
 	Bool												m_orderKeyKeptByShift;	///< an armed key was clicked with under shift, and drops when shift comes up
 	Bool												m_preferSelection;		///< the shift key has been depressed.
 

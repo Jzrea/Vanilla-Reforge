@@ -1597,7 +1597,10 @@ void AIIdleState::doInitIdleState()
 	}
 
 	ai->setLocomotorGoalNone();
-	ai->setCurrentVictim(NULL);	 
+	ai->setCurrentVictim(NULL);
+
+	if ( ai->getLastCommandSource() == CMD_FROM_PLAYER )
+		ai->touchGuardStanceAnchorAfterPlayerOrder();
 }
 
 //----------------------------------------------------------------------------------------------
@@ -1672,6 +1675,23 @@ StateReturnType AIIdleState::update()
 			UnsignedInt moodAdjust = ai->getMoodMatrixActionAdjustment(MM_Action_Idle);
 			if ((moodAdjust & MAA_Affect_Range_IgnoreAll) == 0)
 			{
+				if ( combatStanceWantsGuardAnchorReturn( ai->getCombatStance() )
+						 && ai->hasGuardStanceAnchor()
+						 && !ai->isMoving()
+						 && ai->getCurrentStateID() != AI_ATTACK_MOVE_TO )
+				{
+					const Coord3D *anchor = ai->getGuardStanceAnchor();
+					const Coord3D *pos = obj->getPosition();
+					const Real dx = pos->x - anchor->x;
+					const Real dy = pos->y - anchor->y;
+					const Real thresh = ai->getGuardStanceReturnThreshold();
+					if ( (dx * dx + dy * dy) > thresh * thresh )
+					{
+						ai->aiMoveToPosition( anchor, CMD_FROM_AI );
+						return STATE_CONTINUE;
+					}
+				}
+
 				// If we're supposed to attack based on mood, etc, then we will do so.
 				Object* enemy = ai->getNextMoodTarget( true, true );
 				if (enemy) 
@@ -2355,7 +2375,8 @@ StateReturnType AIMoveToState::update()
 	// re-issue the same way.
 	//
 	UnsignedInt adjustment = ai->getMoodMatrixActionAdjustment(MM_Action_Move);
-	if (m_isMoveTo && (adjustment & MAA_Action_To_AttackMove)
+	if (m_isMoveTo && !ai->isCrushMoveOrderActive() && !ai->isForceReverseMoveOrder()
+			&& (adjustment & MAA_Action_To_AttackMove)
 			&& getMachine()->getCurrentStateID() == AI_MOVE_TO)
 	{
 		ai->aiAttackMoveToPosition(&m_goalPosition, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
@@ -2978,7 +2999,8 @@ StateReturnType AIAttackApproachTargetState::onEnter()
 		// A player's unit on the aggressive stance chases by the computer player's rule.
 		if( ai->getCurrentStateID() != AI_GUARD_RETALIATE )
 		{
-			if (source->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN && !ai->hasAggressiveStance())
+			if (source->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN
+					&& !combatStanceAllowsAutonomousApproach( ai->getCombatStance() ))
 			{
 				if (ai->getLastCommandSource() == CMD_FROM_AI && !ai->isAllowedToChase() )
 				{
@@ -2987,6 +3009,12 @@ StateReturnType AIAttackApproachTargetState::onEnter()
 						return STATE_FAILURE; 
 					}
 				}
+			} else if (source->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN
+					&& ai->getCombatStance() == COMBAT_STANCE_GUARD
+					&& ai->getLastCommandSource() == CMD_FROM_AI
+					&& victim != NULL && ai->isBeyondGuardStanceLeash( victim->getPosition() ))
+			{
+				return STATE_FAILURE;
 			} else {
 				// Computer player.  Don't chase aircraft, unless we're hunting. jba [8/27/2003]
 				Bool hunt = ai->getCurrentStateID() == AI_HUNT;
@@ -3358,12 +3386,17 @@ StateReturnType AIAttackPursueTargetState::onEnter()
 	// The aggressive stance chases, as above.
 	if( ai->getCurrentStateID() != AI_GUARD_RETALIATE )
 	{
-		if (source->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN && !ai->hasAggressiveStance())
+		if (source->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN
+				&& ai->getLastCommandSource() == CMD_FROM_AI)
 		{
-			if (ai->getLastCommandSource() == CMD_FROM_AI)
-			{
+			const CombatStance stance = ai->getCombatStance();
+			if ( !combatStanceAllowsAutonomousApproach( stance ) )
 				return STATE_SUCCESS;
-
+			if ( !combatStanceAllowsUnlimitedAutonomousPursue( stance ) )
+			{
+				Object *victimEarly = getMachineGoalObject();
+				if ( victimEarly != NULL && ai->isBeyondGuardStanceLeash( victimEarly->getPosition() ) )
+					return STATE_SUCCESS;
 			}
 		}
 	}
@@ -4419,6 +4452,10 @@ Bool AIAttackMove_shouldRetaliate( UnsignedInt lastDamageFrame, UnsignedInt now,
 Object *AIAttackMoveToState::findRetaliationTarget( void )
 {
 	Object *owner = getMachineOwner();
+	AIUpdateInterface *ownerAi = owner->getAI();
+	if ( ownerAi != NULL && ownerAi->getCombatStance() == COMBAT_STANCE_HOLD_FIRE )
+		return NULL;
+
 	BodyModuleInterface *body = owner->getBodyModule();
 	const DamageInfo *damage = body->getLastDamageInfo();
 	if (damage == NULL)
@@ -4632,7 +4669,7 @@ StateReturnType AIAttackMoveToState::update()
 		}
 
 		UnsignedInt now = TheGameLogic->getFrame();
-		if (now >= m_frameToScanOn)
+		if (now >= m_frameToScanOn && ai->getCombatStance() != COMBAT_STANCE_HOLD_FIRE)
 		{
 			m_frameToScanOn = now + ATTACK_MOVE_SCAN_RATE;
 			// Scan on our own clock rather than the unit's idle mood clock (seconds apart, long
@@ -4660,9 +4697,11 @@ StateReturnType AIAttackMoveToState::update()
 			// clip means there is nothing worth stopping for at all (see canHitFromHere).
 			// ... unless the scan finds something in reach it kills in seconds (see aiTargetTier), which
 			// is all that can beat the shooter, so with one the scan looks no further than the weapon reaches
-			if (mayApproach || !owner->isOutOfAmmo())
+			const Bool holdGroundStance = ai->getCombatStance() == COMBAT_STANCE_HOLD_GROUND;
+			const Bool inRangeOnly = !mayApproach || nextObjectToAttack != NULL || holdGroundStance;
+			if (mayApproach || holdGroundStance || !owner->isOutOfAmmo())
 			{
-				Object *scanned = ai->getNextMoodTarget( true, false, true, !mayApproach || nextObjectToAttack != NULL );
+				Object *scanned = ai->getNextMoodTarget( true, false, !holdGroundStance, inRangeOnly );
 				if (scanned != NULL && !mayApproach && scanned->getID() == m_victimID)
 					scanned = NULL;		// the one we just failed on
 				if (scanned != NULL && isUntouchable(scanned))
@@ -6454,6 +6493,9 @@ StateReturnType AIAttackFireWeaponState::onEnter()
 		}
 	}
 
+	if ( !ai->mayStanceAuthorizeFire( ai->getLastCommandSource(), m_att->isForceAttacking() ) )
+		return STATE_FAILURE;
+
 	obj->setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_IS_FIRING_WEAPON ) );
 	obj->preFireCurrentWeapon( getMachineGoalObject() );
 	return STATE_CONTINUE;
@@ -6553,6 +6595,7 @@ StateReturnType AIAttackFireWeaponState::update()
 	// contained by AIAttackState, so no separate timer
 
 	Object *obj = getMachineOwner();
+	AIUpdateInterface *ai = obj->getAI();
 	Object* victim = getMachineGoalObject();
 
 	if (m_att->isAttackingObject())
@@ -6577,6 +6620,9 @@ StateReturnType AIAttackFireWeaponState::update()
 	{
 		return STATE_FAILURE;
 	}
+
+	if ( !ai->mayStanceAuthorizeFire( ai->getLastCommandSource(), m_att->isForceAttacking() ) )
+		return STATE_FAILURE;
 
 	// back to aiming, the same way a reload waits
 	if (isWaitingForPassengerTurn(obj, weapon))

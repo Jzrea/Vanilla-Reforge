@@ -33,6 +33,7 @@
 #define _H_CommandXlat
 
 #include "GameClient/InGameUI.h"
+#include "Common/GameType.h"
 
 enum GUICommandType : Int;
 
@@ -77,6 +78,12 @@ private:
 	Bool m_formationFacingDragRight;	///< which button finishes the facing drag
 	ICoord2D m_facingDragAnchor;
 
+	Bool m_combatDropParachuteFacingDragArmed;	///< left press while Alt Combat Drop is pending
+	ICoord2D m_combatDropParachuteFacingDragAnchor;
+
+	Bool m_flightPathAimArmed;								///< left press while an aircraft support power is pending
+	ICoord2D m_flightPathAimAnchor;
+
 	// Timed move gesture on the order-drag button: early drag pans; hold 0.2s then facing drag.
 	Bool m_moveGestureArmed;
 	Bool m_moveGestureRight;
@@ -93,15 +100,22 @@ private:
 	void updateFormationFacingDragPosition( const ICoord2D& here );
 	void finishFormationDrag( const ICoord2D& lift );
 	void finishFormationFacingDrag( const ICoord2D& lift );
+	void updateCombatDropParachuteFacingDragPosition( const ICoord2D& here );
+	void finishCombatDropParachuteFacingDrag( const ICoord2D& lift );
+	void cancelCombatDropParachuteTargeting( void );
+	void updateFlightPathAimPosition( const ICoord2D& here );
+	void finishFlightPathAim( const ICoord2D& lift );
+	void cancelFlightPathAim( void );
 
 	GameMessage::Type createMoveToLocationMessage( Drawable *draw, const Coord3D *dest, CommandEvaluateType commandType );
 	GameMessage::Type createAttackMessage( Drawable *draw, Drawable *other, CommandEvaluateType commandType );
 	GameMessage::Type createEnterMessage( Drawable *enter, CommandEvaluateType commandType );
 	GameMessage::Type issueMoveToLocationCommand( const Coord3D *pos, Drawable *drawableInWay, CommandEvaluateType commandType );
 	GameMessage::Type issueAttackCommand( Drawable *target, CommandEvaluateType commandType, GUICommandType command = (GUICommandType)0 );
-	GameMessage::Type issueSpecialPowerCommand( const CommandButton *command, CommandEvaluateType commandType, Drawable *target, const Coord3D *pos, Object* ignoreSelObj );
+	GameMessage::Type issueSpecialPowerCommand( const CommandButton *command, CommandEvaluateType commandType, Drawable *target, const Coord3D *pos, Object* ignoreSelObj, Real angle = INVALID_ANGLE );
 	GameMessage::Type issueFireWeaponCommand( const CommandButton *command, CommandEvaluateType commandType, Drawable *target, const Coord3D *pos );
-	GameMessage::Type issueCombatDropCommand( const CommandButton *command, CommandEvaluateType commandType, Drawable *target, const Coord3D *pos );
+	GameMessage::Type issueCombatDropCommand( const CommandButton *command, CommandEvaluateType commandType, Drawable *target, const Coord3D *pos,
+		Real parachuteHeading = 0.0f, Bool parachuteDrop = FALSE );
 
 	virtual GameMessageDisposition translateGameMessage(const GameMessage *msg);
 };

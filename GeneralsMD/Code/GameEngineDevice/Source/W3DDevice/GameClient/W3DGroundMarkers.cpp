@@ -28,9 +28,11 @@
 #include "Common/NameKeyGenerator.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "Common/GameType.h"
 #include "Common/SpecialPower.h"
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
+#include "GameLogic/AircraftDeliveryRoute.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/Image.h"
 #include "GameClient/InGameUI.h"
@@ -885,11 +887,25 @@ static void planSpectre( Marker &m, const Object *caster )
 		case CREATE_GUNSHIP_AT_EDGE_FARTHEST_FROM_TARGET:
 		default:																				corner = TheTerrainLogic->findFarthestEdgePoint( &target );	break;
 	}
-	const Real dx = m.x - corner.x, dy = m.y - corner.y;
-	const Real dist = (Real)sqrt( dx * dx + dy * dy );
-	if( dist < 1.0f )
-		return;
-	const Real nx = dx / dist, ny = dy / dist;
+	const Real previewHeading = TheInGameUI ? TheInGameUI->getFlightPathPreviewHeading() : INVALID_ANGLE;
+	Real nx, ny, dist;
+	if( previewHeading != INVALID_ANGLE )
+	{
+		nx = Cos( previewHeading );
+		ny = Sin( previewHeading );
+		dist = (Real)sqrt( ( m.x - corner.x ) * ( m.x - corner.x ) + ( m.y - corner.y ) * ( m.y - corner.y ) );
+		if( dist < 1.0f )
+			dist = m.Ro + push;
+	}
+	else
+	{
+		const Real dx = m.x - corner.x, dy = m.y - corner.y;
+		dist = (Real)sqrt( dx * dx + dy * dy );
+		if( dist < 1.0f )
+			return;
+		nx = dx / dist;
+		ny = dy / dist;
+	}
 	if( !setLaneEnds( m, m.x - nx * ( dist + push ), m.y - ny * ( dist + push ), m.x - nx * m.Ro, m.y - ny * m.Ro ) )
 		return;
 	m.gap = FALSE;
@@ -928,14 +944,30 @@ static void planLane( Marker &m, const Object *caster, const SpecialPowerTemplat
 	const OCLSpecialPower *sp = findOCLPower( caster, power );
 	if( sp == NULL || sp->isAirlift() || sp->getCreateLoc() != CREATE_AT_EDGE_NEAR_SOURCE )
 		return;
-	const Coord3D edge = TheTerrainLogic->findClosestEdgePoint( caster->getPosition() );
-	if( !setLaneEnds( m, edge.x, edge.y, m.x, m.y ) )
-		return;
 
 	DeliveryPreview preview;
 	const ObjectCreationList *ocl = sp->findOCL();
 	if( ocl == NULL || !ocl->getDeliveryPreview( &preview ) )
 		return;
+
+	const Real previewHeading = TheInGameUI ? TheInGameUI->getFlightPathPreviewHeading() : INVALID_ANGLE;
+	if( previewHeading != INVALID_ANGLE )
+	{
+		const Real minTurn = AircraftDeliveryRoute_minTurnRadiusForTransport( TheThingFactory->findTemplate( preview.transportName ) );
+		const Real approach = AircraftDeliveryRoute_approachDistance( minTurn, preview.distToTarget, preview.preOpenDistance );
+		Real overshoot = preview.distToTarget > 0.0f ? preview.distToTarget : approach;
+		if( overshoot < 50.0f )
+			overshoot = 50.0f;
+		const Real hx = Cos( previewHeading ), hy = Sin( previewHeading );
+		if( !setLaneEnds( m, m.x - hx * approach, m.y - hy * approach, m.x + hx * overshoot, m.y + hy * overshoot ) )
+			return;
+	}
+	else
+	{
+		const Coord3D edge = TheTerrainLogic->findClosestEdgePoint( caster->getPosition() );
+		if( !setLaneEnds( m, edge.x, edge.y, m.x, m.y ) )
+			return;
+	}
 
 	// the wingmen square to the run, as DeliverPayloadNugget::create spaces them: an odd index on the
 	// right of the heading, an even one on its left, (index + 1) / 2 spacings out

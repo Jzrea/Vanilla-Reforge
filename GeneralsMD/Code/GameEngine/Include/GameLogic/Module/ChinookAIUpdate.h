@@ -47,6 +47,7 @@ class ChinookAIUpdateModuleData : public SupplyTruckAIUpdateModuleData
 {
 public:
 	AsciiString		m_ropeName;
+	AsciiString		m_parachuteName;
   AsciiString   m_rotorWashParticleSystem;
   VelocityPerFrame					m_rappelSpeed;
 	VelocityPerFrame					m_ropeDropSpeed;
@@ -112,6 +113,12 @@ public:
 	const ChinookAIUpdateModuleData* friend_getData() const { return getChinookAIUpdateModuleData(); }
 	void friend_setFlightStatus(ChinookFlightStatus a) { m_flightStatus = a; }
 
+	const Coord3D& friend_getParachuteDropCenter() const { return m_parachuteDropCenter; }
+	Real friend_getParachuteDropHeading() const { return m_parachuteDropHeading; }
+	const Coord3D& friend_getParachuteDropReturnPos() const { return m_parachuteDropReturnPos; }
+	Bool friend_isParachuteDropActive() const { return m_parachuteDropActive; }
+	void friend_clearParachuteDropParams() { clearParachuteDropParams(); }
+
 	void recordOriginalPosition( const Coord3D &pos ) { m_originalPos.set( &pos ); }
 	const Coord3D* getOriginalPosition() const { return &m_originalPos; }
 	
@@ -121,7 +128,8 @@ protected:
 
 	virtual AIStateMachine* makeStateMachine();
 
-	virtual void privateCombatDrop( Object *target, const Coord3D& pos, CommandSourceType cmdSource );
+	virtual void privateCombatDrop( Object *target, const Coord3D& pos, CommandSourceType cmdSource,
+			Real heading = 0.0f, Bool parachuteDrop = FALSE );
 	virtual void privateGetRepaired( Object *repairDepot, CommandSourceType cmdSource );///< get repaired at repair depot
 
 
@@ -138,12 +146,18 @@ private:
 
 	void setMyState( StateID cmd, Object* target, const Coord3D* pos, CommandSourceType cmdSource );
 	void setAirfieldForHealing(ObjectID id);
+	void clearParachuteDropParams( void );
 
 	AICommandParmsStorage		m_pendingCommand;
 	ChinookFlightStatus			m_flightStatus;
 	ObjectID								m_airfieldForHealing;
 	Coord3D									m_originalPos;
 	Bool										m_hasPendingCommand;
+
+	Coord3D									m_parachuteDropReturnPos;
+	Coord3D									m_parachuteDropCenter;
+	Real										m_parachuteDropHeading;
+	Bool										m_parachuteDropActive;
 };
 
 #endif

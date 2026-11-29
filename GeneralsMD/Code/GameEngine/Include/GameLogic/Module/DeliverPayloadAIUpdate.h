@@ -55,6 +55,22 @@ protected:
 };
 
 //-------------------------------------------------------------------------------------------------
+class LineupState :  public State
+{
+	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(LineupState, "LineupState")
+	// Fly to the approach waypoint so the delivery leg is already on the chosen heading
+public:
+	LineupState( StateMachine *machine ) : State( machine, "LineupState" ) {}
+	virtual StateReturnType update();
+	virtual StateReturnType onEnter();
+protected:
+	virtual void crc( Xfer *xfer ){};
+	virtual void xfer( Xfer *xfer ){XferVersion cv = 1;	XferVersion v = cv; xfer->xferVersion( &v, cv );}
+	virtual void loadPostProcess(){};
+};
+EMPTY_DTOR(LineupState)
+
+//-------------------------------------------------------------------------------------------------
 class ApproachState :  public State
 {
 	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(ApproachState, "ApproachState")		
@@ -192,6 +208,7 @@ enum
 	RECOVER_FROM_OFF_MAP,		///< oops, went off the map, special recovery needed
 	HEAD_OFF_MAP,						///< We're all done here, take off into the sunset
 	CLEAN_UP,								///< Made it to the sunset. Delete peacefully, don't kill
+	LINEUP,									///< Fly to approach waypoint before the delivery leg (saved; do not renumber above)
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -337,6 +354,8 @@ public:
 
 	const Coord3D* getTargetPos() const { return &m_targetPos; }
 	const Coord3D* getMoveToPos() const { return &m_moveToPos; }
+	const Coord3D* getLineupPos() const { return &m_lineupPos; }
+	Bool needsLineup() const { return m_needsLineup; }
 	UnsignedInt getDoorDelay() const { return getDeliverPayloadAIUpdateModuleData()->m_doorDelay; }
 	Bool isDeliveringPayload() const { return m_deliverPayloadStateMachine != NULL; }
 	/// the delivery's current state id for the CRC mismatch dump, -1 when not delivering
@@ -354,10 +373,12 @@ public:
 	void setVisibleItemsDelivered( Int num ) { m_visibleItemsDelivered = num; }
 
 	Bool isCloseEnoughToTarget();
+	Bool isCloseEnoughToLineup();
 	Bool isOffMap() const;
 	Real calcMinTurnRadius(Real* timeToTravelThatDist) const;
 
-	void deliverPayload( const Coord3D *moveToPos, const Coord3D *targetPos, const DeliverPayloadData *data );
+	/// lineupPos non-NULL starts in LINEUP then flies the delivery leg through targetPos
+	void deliverPayload( const Coord3D *moveToPos, const Coord3D *targetPos, const DeliverPayloadData *data, const Coord3D *lineupPos = NULL );
 	void deliverPayloadViaModuleData( const Coord3D *moveToPos );
 
 	const DeliverPayloadData* getData() { return &m_data; }
@@ -380,7 +401,9 @@ protected:
 
 	DeliverPayloadStateMachine*		m_deliverPayloadStateMachine;	///< Controls my special logic
 	Coord3D												m_targetPos;									///< Where I plan to deliver my little friends, if obj is null
-	Coord3D												m_moveToPos;									///< Where I am moving to.
+	Coord3D												m_moveToPos;									///< Where I am moving to on the delivery leg
+	Coord3D												m_lineupPos;									///< Approach waypoint before the delivery leg
+	Bool													m_needsLineup;								///< Start in LINEUP when TRUE
 	DeliverPayloadData						m_data;
 	Int														m_visibleItemsDelivered;
 	RadiusDecal										m_deliveryDecal;

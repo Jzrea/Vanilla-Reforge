@@ -49,6 +49,10 @@
 #include "GameLogic/Module/ChinookAIUpdate.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/PartitionManager.h"
+#include "GameLogic/AI.h"
+#include "GameLogic/ChinookParachuteDrop.h"
+#include "GameLogic/TerrainLogic.h"
+#include "Common/ThingTemplate.h"
 
 const Real BIGNUM = 99999.0f;
 
@@ -81,6 +85,9 @@ enum ChinookAIStateType
 	
 	MOVE_TO_COMBAT_DROP,
 	DO_COMBAT_DROP,
+	MOVE_TO_PARACHUTE_APPROACH,
+	DO_PARACHUTE_DROP_PASS,
+	PARACHUTE_DROP_RETURN,
 	MOVE_TO_AND_EVAC_AND_EXIT_INIT
 };
 
@@ -111,6 +118,39 @@ static Object* getPotentialRappeller(Object* obj)
 		}
 	}
 	return NULL;
+}
+
+//-------------------------------------------------------------------------------------------------
+static Real chinookMinTurnRadius( const Object *transport )
+{
+	if( transport == NULL )
+		return 999999.0f;
+
+	const AIUpdateInterface *ai = transport->getAIUpdateInterface();
+	if( ai == NULL )
+		return 999999.0f;
+
+	const Locomotor *loco = ai->getCurLocomotor();
+	if( loco == NULL )
+		return 999999.0f;
+
+	const BodyDamageType bdt = transport->getBodyModule()->getDamageState();
+	const Real maxSpeed = loco->getMaxSpeedForCondition( bdt );
+	const Real maxTurnRate = loco->getMaxTurnRate( bdt );
+	return ( maxTurnRate > 0.0f ) ? ( maxSpeed / maxTurnRate ) : 999999.0f;
+}
+
+//-------------------------------------------------------------------------------------------------
+static const ChinookAIUpdateModuleData *chinookModuleData( const Object *transport )
+{
+	if( transport == NULL || !ChinookParachuteDrop_objectHasChinookAI( transport ) )
+		return NULL;
+
+	const ChinookAIUpdate *ai = (const ChinookAIUpdate *)transport->getAIUpdateInterface();
+	if( ai == NULL )
+		return NULL;
+
+	return ai->friend_getData();
 }
 
 //----------------------------------------------------------------------------------------------------------
@@ -834,6 +874,413 @@ EMPTY_DTOR(ChinookRecordCreationState)
 
 
 //-------------------------------------------------------------------------------------------------
+Real ChinookParachuteDrop_runHalfLength( Int passengerCount, Real ropeInterval, Real speed )
+{
+	if( passengerCount <= 1 || ropeInterval <= 0.0f || speed <= 0.0f )
+		return 0.0f;
+	return ( ( (Real)( passengerCount - 1 ) ) * ropeInterval * speed ) / 2.0f;
+}
+
+//-------------------------------------------------------------------------------------------------
+void ChinookParachuteDrop_computeApproachExitGeometry( const Coord3D &center, Real heading,
+		Real runHalfLength, Real turnRadius, Coord3D *approach, Coord3D *exit )
+{
+	const Real hx = Cos( heading );
+	const Real hy = Sin( heading );
+	const Real approachDist = runHalfLength + turnRadius;
+	const Real exitDist = runHalfLength;
+
+	approach->x = center.x - hx * approachDist;
+	approach->y = center.y - hy * approachDist;
+	approach->z = center.z;
+
+	exit->x = center.x + hx * exitDist;
+	exit->y = center.y + hy * exitDist;
+	exit->z = center.z;
+}
+
+//-------------------------------------------------------------------------------------------------
+void ChinookParachuteDrop_parachuteLandingPos( const Coord3D &center, Real heading, Real runHalfLength,
+		Real intervalDistance, Int releaseIndex, Coord3D *landing )
+{
+	const Real along = -runHalfLength + (Real)releaseIndex * intervalDistance;
+	const Real hx = Cos( heading );
+	const Real hy = Sin( heading );
+	landing->x = center.x + hx * along;
+	landing->y = center.y + hy * along;
+	landing->z = center.z;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** MOVE_TO_APPROACH — fly to approach; releases disabled even if path crosses the drop zone. */
+class ChinookParachuteApproachMoveState : public AIMoveToState
+{
+	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(ChinookParachuteApproachMoveState, "ChinookParachuteApproachMoveState")
+
+private:
+	Real m_oldPreferredHeight;
+	Real m_destZ;
+
+protected:
+	virtual void crc( Xfer *xfer )
+	{
+		// empty
+	}
+
+	virtual void xfer( Xfer *xfer )
+	{
+		XferVersion currentVersion = 1;
+		XferVersion version = currentVersion;
+		xfer->xferVersion( &version, currentVersion );
+
+		xfer->xferReal( &m_oldPreferredHeight );
+		xfer->xferReal( &m_destZ );
+	}
+
+	virtual void loadPostProcess()
+	{
+		// empty
+	}
+
+public:
+	ChinookParachuteApproachMoveState( StateMachine *machine ) : AIMoveToState( machine ) { }
+
+	virtual StateReturnType onEnter()
+	{
+		Object *obj = getMachineOwner();
+		ChinookAIUpdate *ai = (ChinookAIUpdate *)obj->getAIUpdateInterface();
+		if( ai == NULL || !ai->friend_isParachuteDropActive() )
+			return STATE_FAILURE;
+
+		const ChinookAIUpdateModuleData *d = ai->friend_getData();
+		Coord3D approach;
+		Coord3D exit;
+		if( !ChinookParachuteDrop_computeApproachExit( obj, ai->friend_getParachuteDropCenter(),
+				ai->friend_getParachuteDropHeading(), &approach, &exit ) )
+		{
+			ai->friend_clearParachuteDropParams();
+			return STATE_FAILURE;
+		}
+
+		Locomotor *loco = ai->getCurLocomotor();
+		if( loco == NULL )
+		{
+			ai->friend_clearParachuteDropParams();
+			return STATE_FAILURE;
+		}
+
+		loco->setUltraAccurate( true );
+		m_oldPreferredHeight = loco->getPreferredHeight();
+		Real preferredHeight = TheTerrainLogic->getGroundHeight( approach.x, approach.y ) + d->m_minDropHeight;
+		if( preferredHeight < m_oldPreferredHeight )
+			preferredHeight = m_oldPreferredHeight;
+		loco->setPreferredHeight( preferredHeight );
+
+		m_destZ = TheTerrainLogic->getGroundHeight( approach.x, approach.y ) + preferredHeight;
+		approach.z = m_destZ;
+
+		getMachine()->setGoalPosition( &approach );
+		return AIMoveToState::onEnter();
+	}
+
+	virtual StateReturnType update()
+	{
+		Object *obj = getMachineOwner();
+		StateReturnType status = AIMoveToState::update();
+
+		const Real thresh = 3.0f;
+		if( status != STATE_CONTINUE && fabs( obj->getPosition()->z - m_destZ ) > thresh )
+			status = STATE_CONTINUE;
+
+		if( status == STATE_FAILURE )
+		{
+			ChinookAIUpdate *ai = (ChinookAIUpdate *)obj->getAIUpdateInterface();
+			if( ai )
+				ai->friend_clearParachuteDropParams();
+		}
+
+		return status;
+	}
+
+	virtual void onExit( StateExitType status )
+	{
+		Object *obj = getMachineOwner();
+		ChinookAIUpdate *ai = (ChinookAIUpdate *)obj->getAIUpdateInterface();
+		if( ai )
+		{
+			Locomotor *loco = ai->getCurLocomotor();
+			if( loco )
+			{
+				loco->setPreferredHeight( m_oldPreferredHeight );
+				loco->setUltraAccurate( false );
+			}
+			if( status == EXIT_RESET )
+				ai->friend_clearParachuteDropParams();
+		}
+		AIMoveToState::onExit( status );
+	}
+};
+EMPTY_DTOR(ChinookParachuteApproachMoveState)
+
+//-------------------------------------------------------------------------------------------------
+/** DROP_PASS — lined-up directed pass releasing passengers into parachutes centered on target. */
+class ChinookParachuteDropPassState : public AIMoveToState
+{
+	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(ChinookParachuteDropPassState, "ChinookParachuteDropPassState")
+
+private:
+	Coord3D m_approach;
+	Coord3D m_exit;
+	Real m_oldPreferredHeight;
+	Real m_destZ;
+	Real m_runHalfLength;
+	Real m_intervalDistance;
+	Real m_dropHeading;
+	Bool m_releaseLaneReady;
+	Bool m_successToReturn;
+	UnsignedInt m_nextDropTime;
+	Int m_releaseIndex;
+
+protected:
+	virtual void crc( Xfer *xfer )
+	{
+		// empty
+	}
+
+	virtual void xfer( Xfer *xfer )
+	{
+		XferVersion currentVersion = 1;
+		XferVersion version = currentVersion;
+		xfer->xferVersion( &version, currentVersion );
+
+		xfer->xferCoord3D( &m_approach );
+		xfer->xferCoord3D( &m_exit );
+		xfer->xferReal( &m_oldPreferredHeight );
+		xfer->xferReal( &m_destZ );
+		xfer->xferReal( &m_runHalfLength );
+		xfer->xferReal( &m_intervalDistance );
+		xfer->xferReal( &m_dropHeading );
+		xfer->xferBool( &m_releaseLaneReady );
+		xfer->xferBool( &m_successToReturn );
+		xfer->xferUnsignedInt( &m_nextDropTime );
+		xfer->xferInt( &m_releaseIndex );
+	}
+
+	virtual void loadPostProcess()
+	{
+		// empty
+	}
+
+public:
+	ChinookParachuteDropPassState( StateMachine *machine ) : AIMoveToState( machine )
+	{
+		m_releaseLaneReady = FALSE;
+		m_successToReturn = FALSE;
+		m_nextDropTime = 0;
+		m_releaseIndex = 0;
+	}
+
+	virtual StateReturnType onEnter()
+	{
+		Object *obj = getMachineOwner();
+		ChinookAIUpdate *ai = (ChinookAIUpdate *)obj->getAIUpdateInterface();
+		if( ai == NULL || !ai->friend_isParachuteDropActive() )
+			return STATE_FAILURE;
+
+		const ChinookAIUpdateModuleData *d = ai->friend_getData();
+		m_dropHeading = ai->friend_getParachuteDropHeading();
+		if( !ChinookParachuteDrop_computeApproachExit( obj, ai->friend_getParachuteDropCenter(),
+				m_dropHeading, &m_approach, &m_exit ) )
+		{
+			ai->friend_clearParachuteDropParams();
+			return STATE_FAILURE;
+		}
+
+		Locomotor *loco = ai->getCurLocomotor();
+		if( loco == NULL )
+		{
+			ai->friend_clearParachuteDropParams();
+			return STATE_FAILURE;
+		}
+
+		obj->setDisabled( DISABLED_HELD );
+		ai->friend_setFlightStatus( CHINOOK_DOING_COMBAT_DROP );
+		while( ai->loseOneBox() );
+
+		loco->setUltraAccurate( true );
+		m_oldPreferredHeight = loco->getPreferredHeight();
+		Real preferredHeight = TheTerrainLogic->getGroundHeight( m_exit.x, m_exit.y ) + d->m_minDropHeight;
+		if( preferredHeight < m_oldPreferredHeight )
+			preferredHeight = m_oldPreferredHeight;
+		loco->setPreferredHeight( preferredHeight );
+
+		m_destZ = TheTerrainLogic->getGroundHeight( m_exit.x, m_exit.y ) + preferredHeight;
+		m_exit.z = m_destZ;
+
+		const Int n = ChinookParachuteDrop_countEligibleRappellers( obj );
+		const Real interval = (Real)d->m_perRopeDelayMin.get();
+		const Real speed = loco->getMaxSpeedForCondition( obj->getBodyModule()->getDamageState() );
+		m_intervalDistance = ( interval > 0.0f && speed > 0.0f ) ? interval * speed : 0.0f;
+		m_runHalfLength = ChinookParachuteDrop_runHalfLength( n, interval, speed );
+
+		m_releaseLaneReady = FALSE;
+		m_successToReturn = FALSE;
+		m_nextDropTime = 0;
+		m_releaseIndex = 0;
+
+		getMachine()->setGoalPosition( &m_exit );
+		return AIMoveToState::onEnter();
+	}
+
+	virtual StateReturnType update()
+	{
+		Object *obj = getMachineOwner();
+		ChinookAIUpdate *ai = (ChinookAIUpdate *)obj->getAIUpdateInterface();
+		if( ai == NULL || !ai->friend_isParachuteDropActive() || obj->isEffectivelyDead() )
+			return STATE_FAILURE;
+
+		const ChinookAIUpdateModuleData *d = ai->friend_getData();
+		StateReturnType status = AIMoveToState::update();
+
+		const Real thresh = 3.0f;
+		if( status != STATE_CONTINUE && fabs( obj->getPosition()->z - m_destZ ) > thresh )
+			status = STATE_CONTINUE;
+
+		const Coord3D *pos = obj->getPosition();
+		const Real dx = pos->x - m_approach.x;
+		const Real dy = pos->y - m_approach.y;
+		const Real nearApproachSqr = dx * dx + dy * dy;
+		const Coord3D dir = *obj->getUnitDirectionVector2D();
+		const Real hx = Cos( m_dropHeading );
+		const Real hy = Sin( m_dropHeading );
+		const Real headingDot = dir.x * hx + dir.y * hy;
+		const Real nearApproachThresh = 50.0f;
+		m_releaseLaneReady = nearApproachSqr <= nearApproachThresh * nearApproachThresh && headingDot > 0.95f;
+
+		if( m_releaseLaneReady )
+		{
+			const UnsignedInt now = TheGameLogic->getFrame();
+			if( now >= m_nextDropTime )
+			{
+				Object *rappeller = getPotentialRappeller( obj );
+				if( rappeller != NULL )
+				{
+					if( ExitInterface *exitInterface = obj->getObjectExitInterface() )
+						exitInterface->exitObjectViaDoor( rappeller, DOOR_1 );
+
+					const ThingTemplate *chuteTmpl = TheThingFactory->findTemplate( d->m_parachuteName );
+					if( chuteTmpl )
+					{
+						Object *chute = TheThingFactory->newObject( chuteTmpl, rappeller->getTeam() );
+						chute->setPosition( rappeller->getPosition() );
+						ContainModuleInterface *chuteContain = chute->getContain();
+						if( chuteContain && chuteContain->isValidContainerFor( rappeller, true ) )
+						{
+							chuteContain->addToContain( rappeller );
+							Coord3D landing;
+							ChinookParachuteDrop_parachuteLandingPos( ai->friend_getParachuteDropCenter(), m_dropHeading,
+									m_runHalfLength, m_intervalDistance, m_releaseIndex, &landing );
+							chuteContain->setOverrideDestination( &landing );
+						}
+						else
+						{
+							TheGameLogic->destroyObject( chute );
+						}
+					}
+
+					++m_releaseIndex;
+					m_nextDropTime = now + d->m_perRopeDelayMin.get();
+				}
+			}
+		}
+
+		if( getPotentialRappeller( obj ) == NULL )
+		{
+			m_successToReturn = TRUE;
+			return STATE_SUCCESS;
+		}
+
+		return status;
+	}
+
+	virtual void onExit( StateExitType status )
+	{
+		Object *obj = getMachineOwner();
+		ChinookAIUpdate *ai = (ChinookAIUpdate *)obj->getAIUpdateInterface();
+		if( ai )
+		{
+			Locomotor *loco = ai->getCurLocomotor();
+			if( loco )
+			{
+				loco->setPreferredHeight( m_oldPreferredHeight );
+				loco->setUltraAccurate( false );
+			}
+
+			if( !m_successToReturn )
+			{
+				obj->clearDisabled( DISABLED_HELD );
+				ai->friend_setFlightStatus( CHINOOK_FLYING );
+				if( ai->friend_isParachuteDropActive() )
+					ai->friend_clearParachuteDropParams();
+			}
+		}
+		AIMoveToState::onExit( status );
+	}
+};
+EMPTY_DTOR(ChinookParachuteDropPassState)
+
+//-------------------------------------------------------------------------------------------------
+/** RETURN — fly back to order-time position; order completes on arrival. */
+class ChinookParachuteDropReturnState : public AIMoveToState
+{
+	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(ChinookParachuteDropReturnState, "ChinookParachuteDropReturnState")
+
+protected:
+	virtual void crc( Xfer *xfer )
+	{
+		// empty
+	}
+
+	virtual void xfer( Xfer *xfer )
+	{
+		XferVersion currentVersion = 1;
+		XferVersion version = currentVersion;
+		xfer->xferVersion( &version, currentVersion );
+	}
+
+	virtual void loadPostProcess()
+	{
+		// empty
+	}
+
+public:
+	ChinookParachuteDropReturnState( StateMachine *machine ) : AIMoveToState( machine ) { }
+
+	virtual StateReturnType onEnter()
+	{
+		Object *obj = getMachineOwner();
+		ChinookAIUpdate *ai = (ChinookAIUpdate *)obj->getAIUpdateInterface();
+		if( ai == NULL )
+			return STATE_FAILURE;
+
+		const Coord3D returnPos = ai->friend_getParachuteDropReturnPos();
+
+		obj->clearDisabled( DISABLED_HELD );
+		ai->friend_setFlightStatus( CHINOOK_FLYING );
+		ai->friend_clearParachuteDropParams();
+
+		getMachine()->setGoalPosition( &returnPos );
+		return AIMoveToState::onEnter();
+	}
+
+	virtual void onExit( StateExitType status )
+	{
+		AIMoveToState::onExit( status );
+	}
+};
+EMPTY_DTOR(ChinookParachuteDropReturnState)
+
+//-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 
@@ -854,6 +1301,9 @@ ChinookAIStateMachine::ChinookAIStateMachine(Object *owner, AsciiString name) : 
 	defineState( LANDING, newInstance(ChinookTakeoffOrLandingState)( this, true ), AI_IDLE, AI_IDLE );
 	defineState( MOVE_TO_COMBAT_DROP, newInstance(ChinookMoveToBldgState)( this ), DO_COMBAT_DROP, AI_IDLE );
 	defineState( DO_COMBAT_DROP, newInstance(ChinookCombatDropState)( this ), AI_IDLE, AI_IDLE );
+	defineState( MOVE_TO_PARACHUTE_APPROACH, newInstance(ChinookParachuteApproachMoveState)( this ), DO_PARACHUTE_DROP_PASS, AI_IDLE );
+	defineState( DO_PARACHUTE_DROP_PASS, newInstance(ChinookParachuteDropPassState)( this ), PARACHUTE_DROP_RETURN, AI_IDLE );
+	defineState( PARACHUTE_DROP_RETURN, newInstance(ChinookParachuteDropReturnState)( this ), AI_IDLE, AI_IDLE );
 
 	defineState( MOVE_TO_AND_LAND, newInstance(AIMoveToState)( this ), LANDING, AI_IDLE );
 
@@ -897,6 +1347,7 @@ ChinookAIUpdateModuleData::ChinookAIUpdateModuleData()
 	m_perRopeDelayMin.setRaw( 0x7fffffff );	// a sentinel: stays 0x7fffffff frames
 	m_perRopeDelayMax.setRaw( 0x7fffffff );
 	m_ropeName = "GenericRope";
+	m_parachuteName = "AmericaParachute";
 	m_waitForRopesToDrop = true;
 	m_minDropHeight = 30.0f;
 	m_ropeFinalHeight = 0.0f;
@@ -919,6 +1370,7 @@ ChinookAIUpdateModuleData::ChinookAIUpdateModuleData()
 		{ "RappelSpeed", SPEED_FIELD( ChinookAIUpdateModuleData, m_rappelSpeed ) },
 		{ "RopeDropSpeed", SPEED_FIELD( ChinookAIUpdateModuleData, m_ropeDropSpeed ) },
 		{ "RopeName", INI::parseAsciiString, 0, offsetof(ChinookAIUpdateModuleData, m_ropeName) },
+		{ "ParachuteName", INI::parseAsciiString, 0, offsetof(ChinookAIUpdateModuleData, m_parachuteName) },
 		{ "RopeFinalHeight", INI::parseReal, 0, offsetof(ChinookAIUpdateModuleData, m_ropeFinalHeight) },
 		{ "RopeWidth", INI::parseReal, 0, offsetof(ChinookAIUpdateModuleData, m_ropeWidth) },
 		{ "RopeWobbleLen", INI::parseReal, 0, offsetof(ChinookAIUpdateModuleData, m_ropeWobbleLen) },
@@ -955,6 +1407,10 @@ ChinookAIUpdate::ChinookAIUpdate( Thing *thing, const ModuleData* moduleData ) :
 	m_flightStatus = CHINOOK_FLYING;	// yep, that's right, even if we start "on ground"
 	m_airfieldForHealing = INVALID_ID;
 	m_originalPos.zero();
+	m_parachuteDropReturnPos.zero();
+	m_parachuteDropCenter.zero();
+	m_parachuteDropHeading = 0.0f;
+	m_parachuteDropActive = FALSE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1302,8 +1758,37 @@ void ChinookAIUpdate::privateGetRepaired( Object *repairDepot, CommandSourceType
 }
 
 //-------------------------------------------------------------------------------------------------
-void ChinookAIUpdate::privateCombatDrop( Object* target, const Coord3D& pos, CommandSourceType cmdSource )
+void ChinookAIUpdate::clearParachuteDropParams( void )
 {
+	if( m_parachuteDropActive )
+	{
+		getObject()->clearDisabled( DISABLED_HELD );
+		if( m_flightStatus == CHINOOK_DOING_COMBAT_DROP )
+			m_flightStatus = CHINOOK_FLYING;
+	}
+	m_parachuteDropActive = FALSE;
+	m_parachuteDropReturnPos.zero();
+	m_parachuteDropCenter.zero();
+	m_parachuteDropHeading = 0.0f;
+}
+
+//-------------------------------------------------------------------------------------------------
+void ChinookAIUpdate::privateCombatDrop( Object* target, const Coord3D& pos, CommandSourceType cmdSource,
+		Real heading, Bool parachuteDrop )
+{
+	if( parachuteDrop && target == NULL )
+	{
+		if( !ChinookParachuteDrop_validateRunBounds( getObject(), pos, heading ) )
+			return;
+
+		m_parachuteDropReturnPos = *getObject()->getPosition();
+		m_parachuteDropCenter = pos;
+		m_parachuteDropHeading = heading;
+		m_parachuteDropActive = TRUE;
+
+		setMyState( MOVE_TO_PARACHUTE_APPROACH, NULL, &m_parachuteDropCenter, cmdSource );
+		return;
+	}
 
 	//
 	// when there is a target present, we must verify that we can logically do the action when
@@ -1340,6 +1825,9 @@ void ChinookAIUpdate::aiDoCommand(const AICommandParms* parms)
 	// healing, take off and fly a circuit back to the same pad.
 	if (parms->m_cmd == AICMD_GET_REPAIRED && parms->m_obj != NULL && parms->m_obj->getID() == m_airfieldForHealing)
 		return;
+
+	if( parms->m_cmd != AICMD_COMBATDROP || !BitTest( parms->m_intValue, AICMD_COMBATDROP_PARACHUTE_BIT ) )
+		clearParachuteDropParams();
 
 	// this gets reset every time a command is issued, except an unload: dropping the passengers
 	// on the pad is no reason to stop being repaired there.
@@ -1477,7 +1965,7 @@ void ChinookAIUpdate::xfer( Xfer *xfer )
 {
 
   // version
-  XferVersion currentVersion = 3;
+  XferVersion currentVersion = 4;
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
 	// extend base class
@@ -1495,6 +1983,18 @@ void ChinookAIUpdate::xfer( Xfer *xfer )
 	if( version >= 2 )
 	{
 		xfer->xferCoord3D( &m_originalPos );
+	}
+
+	if( version >= 4 )
+	{
+		xfer->xferCoord3D( &m_parachuteDropReturnPos );
+		xfer->xferCoord3D( &m_parachuteDropCenter );
+		xfer->xferReal( &m_parachuteDropHeading );
+		xfer->xferBool( &m_parachuteDropActive );
+	}
+	else
+	{
+		clearParachuteDropParams();
 	}
 
 }  // end xfer
@@ -1789,4 +2289,104 @@ Int ChinookAIUpdate::getUpgradedSupplyBoost() const
 		return getChinookAIUpdateModuleData()->m_upgradedSupplyBoost;
 	else
 		return 0;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool ChinookParachuteDrop_objectHasChinookAI( const Object *obj )
+{
+	if( obj == NULL )
+		return FALSE;
+
+	const ModuleInfo &info = obj->getTemplate()->getBehaviorModuleInfo();
+	for( Int i = 0; i < info.getCount(); ++i )
+	{
+		if( info.getNthName( i ).compareNoCase( "ChinookAIUpdate" ) == 0 )
+			return TRUE;
+	}
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+Int ChinookParachuteDrop_countEligibleRappellers( const Object *transport )
+{
+	if( transport == NULL || transport->getContain() == NULL )
+		return 0;
+
+	Int count = 0;
+	const ContainedItemsList *items = transport->getContain()->getContainedItemsList();
+	if( items == NULL )
+		return 0;
+
+	for( ContainedItemsList::const_iterator it = items->begin(); it != items->end(); ++it )
+	{
+		const Object *rider = *it;
+		if( rider && rider->isKindOf( KINDOF_CAN_RAPPEL ) )
+			++count;
+	}
+	return count;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool ChinookParachuteDrop_isPointInPlayableExtent( const Coord3D &pt )
+{
+	Region3D extent;
+	TheTerrainLogic->getExtent( &extent );
+	return extent.isInRegionNoZ( &pt );
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool ChinookParachuteDrop_computeApproachExit( const Object *transport, const Coord3D &center, Real heading,
+		Coord3D *approach, Coord3D *exit )
+{
+	if( approach == NULL || exit == NULL )
+		return FALSE;
+
+	const ChinookAIUpdateModuleData *d = chinookModuleData( transport );
+	if( d == NULL )
+		return FALSE;
+
+	const Int n = ChinookParachuteDrop_countEligibleRappellers( transport );
+	const Real turnRadius = chinookMinTurnRadius( transport );
+	const Real interval = (Real)d->m_perRopeDelayMin.get();
+	const AIUpdateInterface *ai = transport->getAIUpdateInterface();
+	const Locomotor *loco = ai ? ai->getCurLocomotor() : NULL;
+	const Real speed = loco ? loco->getMaxSpeedForCondition( transport->getBodyModule()->getDamageState() ) : 0.0f;
+
+	const Real runHalfLength = ChinookParachuteDrop_runHalfLength( n, interval, speed );
+	ChinookParachuteDrop_computeApproachExitGeometry( center, heading, runHalfLength, turnRadius, approach, exit );
+
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool ChinookParachuteDrop_validateRunBounds( const Object *transport, const Coord3D &center, Real heading )
+{
+	Coord3D approach;
+	Coord3D exitPos;
+	if( !ChinookParachuteDrop_computeApproachExit( transport, center, heading, &approach, &exitPos ) )
+		return FALSE;
+
+	return ChinookParachuteDrop_isPointInPlayableExtent( approach )
+					&& ChinookParachuteDrop_isPointInPlayableExtent( exitPos );
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool ChinookParachuteDrop_validateGroupRunBounds( AIGroup *group, const Coord3D &center, Real heading )
+{
+	if( group == NULL )
+		return FALSE;
+
+	Bool sawChinook = FALSE;
+	const VecObjectID &ids = group->getAllIDs();
+	for( VecObjectID::const_iterator it = ids.begin(); it != ids.end(); ++it )
+	{
+		Object *obj = TheGameLogic->findObjectByID( *it );
+		if( obj == NULL || !ChinookParachuteDrop_objectHasChinookAI( obj ) )
+			continue;
+
+		sawChinook = TRUE;
+		if( !ChinookParachuteDrop_validateRunBounds( obj, center, heading ) )
+			return FALSE;
+	}
+	return sawChinook;
 }

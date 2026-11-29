@@ -58,6 +58,7 @@
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/DeliverPayloadAIUpdate.h"
+#include "GameLogic/AircraftDeliveryRoute.h"
 #include "GameLogic/Module/FloatUpdate.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Module/SpecialPowerCompletionDie.h"
@@ -276,10 +277,15 @@ public:
 
 	virtual Object* create(const Object *primaryObj, const Coord3D *primary, const Coord3D *secondary, Real angle, UnsignedInt lifetimeFrames = 0 ) const
 	{
-		return create( primaryObj, primary, secondary, true, lifetimeFrames );
+		return createDeliver( primaryObj, primary, secondary, angle, true, lifetimeFrames );
 	}
 
 	virtual Object* create(const Object* primaryObj, const Coord3D *primary, const Coord3D* secondary, Bool createOwner, UnsignedInt lifetimeFrames = 0 ) const
+	{
+		return createDeliver( primaryObj, primary, secondary, INVALID_ANGLE, createOwner, lifetimeFrames );
+	}
+
+	Object* createDeliver(const Object* primaryObj, const Coord3D *primary, const Coord3D* secondary, Real angle, Bool createOwner, UnsignedInt lifetimeFrames = 0 ) const
 	{
 		if (!primaryObj || !primary || !secondary)
 		{
@@ -289,100 +295,47 @@ public:
 
 		Team* owner = primaryObj ? primaryObj->getControllingPlayer()->getDefaultTeam() : NULL;
 
-
-		//What I'm doing for the purposes of the formations is to calculate the relative positions of 
-		//each member of the formation. To do so, we take the vector from the target location to the 
-		//lead plane location, normalize it, then rotate it 90 degrees (CW and CCW). When we add the
-		//resultant vectors to the initial vectors, we can calculate the delta positions for each plane.
-		Real CCWx = 0.0f, CCWy = 0.0f, CWx = 0.0f, CWy = 0.0f;
-
-		if( m_formationSize > 1 )
+		const ThingTemplate* transportTmpl = TheThingFactory->findTemplate(m_transportName);
+		const Real minTurn = AircraftDeliveryRoute_minTurnRadiusForTransport( transportTmpl );
+		Region3D flightBounds;
+		const Region3D *boundsPtr = NULL;
+		if( TheTerrainLogic )
 		{
-			//Get the delta x and y values from the target to the origin.
-			Real dx = primary->x - secondary->x;
-			Real dy = primary->y - secondary->y;
-			
-			//Calc length
-			Real length = sqrt( dx*dx + dy*dy );
-
-			//Normalize length
-			dx /= length;
-			dy /= length;
-
-			//Rotate 90 degrees CCW.
-			Real radians = 90.0f * PI / 180.0f;
-			Real s = Sin( radians );
-			Real c = Cos( radians );
-			CCWx = dx * c + dy * -s + dx;
-			CCWy = dx * s + dy * c + dy;
-
-			//Rotate 90 degrees CW
-			s = Sin( -radians );
-			c = Cos( -radians );
-			CWx = dx * c + dy * -s + dx;
-			CWy = dx * s + dy * c + dy;
+			TheTerrainLogic->getExtentIncludingBorder( &flightBounds );
+			boundsPtr = &flightBounds;
 		}
-		
+
 		Object *firstTransport = NULL;
-		for( Int formationIndex = 0; formationIndex < m_formationSize; formationIndex++ )
+		for( Int formationIndex = 0; formationIndex < (Int)m_formationSize; formationIndex++ )
 		{
-			Coord3D offset;
-			offset.zero();
+			AircraftDeliveryRouteParams routeParams;
+			routeParams.origin = *primary;
+			routeParams.target = *secondary;
+			routeParams.heading = angle;
+			routeParams.minTurnRadius = minTurn;
+			routeParams.distToTarget = m_data.m_distToTarget;
+			routeParams.preOpenDistance = m_data.m_preOpenDistance;
+			routeParams.formationSpacing = m_formationSpacing;
+			routeParams.formationSize = m_formationSize;
+			routeParams.formationIndex = formationIndex;
+			routeParams.convergenceFactor = m_convergenceFactor;
+			routeParams.applyErrorScatter = TRUE;
+			routeParams.errorRadius = m_errorRadius;
+			routeParams.flightBounds = boundsPtr;
 
-			Int offsetMultiplier = ( formationIndex + 1 ) / 2 * m_formationSpacing;
+			AircraftDeliveryRouteResult route;
+			AircraftDeliveryRoute_compute( routeParams, &route );
 
-			if( formationIndex % 2 )
-			{
-				//Formation index is odd -- use the CCW deltas
-				offset.x = CCWx * offsetMultiplier;
-				offset.y = CCWy * offsetMultiplier;
-			}
-			else
-			{
-				//Formation index is even -- use the CW deltas
-				offset.x = CWx * offsetMultiplier;
-				offset.y = CWy * offsetMultiplier;
-			}
-
-			Coord3D startPos = *primary;
-			Coord3D moveToPos = *secondary;
-			startPos.add( &offset );
-			//Also give our moveToPos the same offset to maintain perfect formation.
-			moveToPos.add( &offset );
-
-			Coord3D targetPos = *secondary;
-
-			
-			//Our target position only applies when using fireweapon and when we have multiple planes, 
-			//as is the case with the napalm strike. The target position either be somewhere between the 
-			//moveToPos of the lead plane and that of the relative offset -- determined by the convergenceFactor.
-			targetPos.x += offset.x * (1.0f - m_convergenceFactor);
-			targetPos.y += offset.y * (1.0f - m_convergenceFactor);
-
-
-			// first guy in each formation is always spot-on (to keep targeting cursor well-matched)
-			if ( m_errorRadius > 1.0f && formationIndex > 0 )
-			{
-				Real randomRadius = GameLogicRandomValueReal(0, m_errorRadius );
-				Real randomAngle = GameLogicRandomValueReal(0, PI*2 );
-				targetPos.x += randomRadius * Cos( randomAngle );
-				targetPos.y += randomRadius * Sin( randomAngle );
-			}
-
-
-			Real orient = ATan2( moveToPos.y - startPos.y, moveToPos.x - startPos.x);
-			if( m_data.m_distToTarget > 0 )
-			{
-				const Real SLOP = 1.5f;
-				startPos.x -= Cos(orient) * m_data.m_distToTarget * SLOP;
-				startPos.y -= Sin(orient) * m_data.m_distToTarget * SLOP;
-			}
+			Coord3D startPos = route.spawnPos;
+			Coord3D moveToPos = route.moveToPos;
+			Coord3D targetPos = route.targetPos;
+			const Real orient = route.orient;
 
 			Object *transport;
 
 			if( createOwner )
 			{
-				const ThingTemplate* ttn = TheThingFactory->findTemplate(m_transportName);
+				const ThingTemplate* ttn = transportTmpl ? transportTmpl : TheThingFactory->findTemplate(m_transportName);
 				transport = TheThingFactory->newObject( ttn, owner );
 				if( !transport )
 				{
@@ -441,7 +394,7 @@ public:
 				DeliverPayloadData data = m_data;
 				if (formationIndex != 0)
 					data.m_deliveryDecalRadius = 0;
-				ai->deliverPayload( &moveToPos, &targetPos, &data );
+				ai->deliverPayload( &moveToPos, &targetPos, &data, route.needsLineup ? &route.approachPos : NULL );
 				if( m_startAtPreferredHeight && createOwner )
 				{
 					startPos.z = TheTerrainLogic->getGroundHeight(startPos.x, startPos.y) + ai->getCurLocomotor()->getPreferredHeight();

@@ -39,6 +39,7 @@
 #include "Common/GameType.h"
 #include "Common/GameCommon.h"		// LOGICFRAMES_PER_GAME_SECOND
 #include "GameLogic/Damage.h"
+#include "GameLogic/ChinookParachuteDrop.h"
 #include "Common/STLTypedefs.h"
 
 class AIGroup;
@@ -1516,6 +1517,8 @@ enum AICommandType	// Stored in save file, do not reorder/renumber.  jba.
 	AICMD_EVACUATE_INSTANTLY,
 	AICMD_EXIT_INSTANTLY,
 	AICMD_GUARD_RETALIATE,
+	AICMD_CRUSH_MOVE_TO_POSITION,
+	AICMD_REVERSE_MOVE_TO_POSITION,
 
 	AICMD_NUM_COMMANDS	// keep last
 };
@@ -1734,6 +1737,20 @@ public:
 		aiDoCommand(&parms);
 	}
 
+	inline void aiCrushMoveToPosition( const Coord3D *pos, CommandSourceType cmdSource )
+	{
+		AICommandParms parms( AICMD_CRUSH_MOVE_TO_POSITION, cmdSource );
+		parms.m_pos = *pos;
+		aiDoCommand( &parms );
+	}
+
+	inline void aiReverseMoveToPosition( const Coord3D *pos, CommandSourceType cmdSource )
+	{
+		AICommandParms parms( AICMD_REVERSE_MOVE_TO_POSITION, cmdSource );
+		parms.m_pos = *pos;
+		aiDoCommand( &parms );
+	}
+
 	inline void aiAttackFollowWaypointPath( const Waypoint *way, Int maxShotsToFire, CommandSourceType cmdSource )
 	{
 		AICommandParms parms(AICMD_ATTACKFOLLOW_WAYPOINT_PATH, cmdSource);
@@ -1929,11 +1946,21 @@ public:
 		aiDoCommand(&parms);
 	}
 
-	inline void aiCombatDrop( Object *target, const Coord3D& pos, CommandSourceType cmdSource )
+	inline void aiCombatDrop( Object *target, const Coord3D& pos, CommandSourceType cmdSource,
+			Real heading = 0.0f, Bool parachuteDrop = FALSE )
 	{
 		AICommandParms parms(AICMD_COMBATDROP, cmdSource);
 		parms.m_obj = target;
 		parms.m_pos = pos;
+		if( parachuteDrop )
+		{
+			parms.m_intValue = AICMD_COMBATDROP_PARACHUTE_BIT;
+			Coord3D dir;
+			dir.x = Cos( heading );
+			dir.y = Sin( heading );
+			dir.z = 0.0f;
+			parms.m_coords.push_back( dir );
+		}
 		aiDoCommand(&parms);
 	}
 
@@ -2035,6 +2062,8 @@ public:
 	void groupAttackTeam( const Team *team, Int maxShotsToFire, CommandSourceType cmdSource );							///< attack the given team
 	void groupAttackPosition( const Coord3D *pos, Int maxShotsToFire, CommandSourceType cmdSource );						///< attack given spot
 	void groupAttackMoveToPosition( const Coord3D *pos, Int maxShotsToFire, CommandSourceType cmdSource );	///< Attack move to the location
+	void groupCrushMoveToPosition( const Coord3D *pos, CommandSourceType cmdSource );	///< crush-through move to the location (fork)
+	void groupReverseMoveToPosition( const Coord3D *pos, CommandSourceType cmdSource );	///< forced reverse move to the location (fork)
 	void groupLaneMarch( Real dx, Int maxShotsToFire, CommandSourceType cmdSource );	///< Direct Strike wave: one formation, each member attack-moving dx along x on its own y
 	void groupHunt( CommandSourceType cmdSource );														///< begin "seek and destroy"
 	void groupRepair( Object *obj, CommandSourceType cmdSource );						///< repair the given object
@@ -2067,7 +2096,8 @@ public:
 	void groupPickUpPrisoner( Object *prisoner, CommandSourceType cmdSource );	///< pick up prisoner
 	void groupReturnToPrison( Object *prison, CommandSourceType cmdSource );		///< return to prison
 #endif
-	void groupCombatDrop( Object *target, const Coord3D& pos, CommandSourceType cmdSource );
+	void groupCombatDrop( Object *target, const Coord3D& pos, CommandSourceType cmdSource,
+			Real heading = 0.0f, Bool parachuteDrop = FALSE );
 	void groupDoCommandButton( const CommandButton *commandButton, CommandSourceType cmdSource );
 	void groupDoCommandButtonAtPosition( const CommandButton *commandButton, const Coord3D *pos, CommandSourceType cmdSource );
 	void groupDoCommandButtonUsingWaypoints( const CommandButton *commandButton, const Waypoint *way, CommandSourceType cmdSource );

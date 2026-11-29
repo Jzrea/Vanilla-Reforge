@@ -169,6 +169,9 @@ public:
 	//If the special power launches a construction site, we need to know the final product for placement purposes.
 	virtual const ThingTemplate* getReferenceThingTemplate() const { return NULL; }
 
+	/// heading from the last doSpecialPowerAtLocation (INVALID_ANGLE when none); Spectre reads this
+	Real getPendingDeliveryAngle() const { return m_pendingDeliveryAngle; }
+
 protected:
 
 	Bool initiateIntentToDoSpecialPower( const Object *targetObj, const Coord3D *targetPos, const Waypoint *way, UnsignedInt commandOptions );
@@ -182,6 +185,7 @@ protected:
 	Int m_pausedCount;									///< Reference count of sources pausing me
 	UnsignedInt m_pausedOnFrame;
 	Real m_pausedPercent;
+	Real m_pendingDeliveryAngle;				///< last doSpecialPowerAtLocation heading for update modules
 
 };
 

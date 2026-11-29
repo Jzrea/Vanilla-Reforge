@@ -146,6 +146,9 @@
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
+#include "GameLogic/Module/OCLSpecialPower.h"
+#include "GameLogic/Module/SpectreGunshipDeploymentUpdate.h"
+#include "GameLogic/AircraftDeliveryRoute.h"
 #include "GameLogic/Module/StealthUpdate.h"
 #include "GameLogic/Module/SupplyTruckAIUpdate.h"
 #include "GameLogic/Module/SupplyWarehouseDockUpdate.h"
@@ -1681,6 +1684,14 @@ InGameUI::InGameUI()
 	m_formationFacingAngle = 0.0f;
 	m_formationFacingWidth = 0.0f;
 	m_formationFacingDepth = 0.0f;
+	m_pendingCombatDropParachute = FALSE;
+	m_isCombatDropParachuteFacingDragging = FALSE;
+	m_combatDropParachuteFacingDest.zero();
+	m_combatDropParachuteFacingAngle = 0.0f;
+	m_isFlightPathAimDragging = FALSE;
+	m_flightPathAimDest.zero();
+	m_flightPathAimAngle = 0.0f;
+	m_flightPathAimFeasible = TRUE;
 	m_selectCount = 0;
 	m_frameSelectionChanged = 0;
   m_duringDoubleClickAttackMoveGuardHintTimer = 0;
@@ -1869,6 +1880,11 @@ InGameUI::InGameUI()
 	m_guardArmedMode		= GUARDMODE_GUARD_WITHOUT_PURSUIT;
 	m_guardRadiusScale	= 1.0f;
 	m_moveArmed					= false;
+		m_routePlotPlanning	= false;
+		m_plotDraft.clear();
+		m_plotCapturedIds.clear();
+	m_crushMoveArmed		= false;
+	m_reverseMoveArmed	= false;
 	m_orderKeyKeptByShift	= false;
 	m_preferSelection		= false;
 	m_isAttackCircling	= FALSE;
@@ -3969,6 +3985,11 @@ void InGameUI::reset( void )
 	m_guardArmedMode		= GUARDMODE_GUARD_WITHOUT_PURSUIT;
 	m_guardRadiusScale	= 1.0f;
 	m_moveArmed					= false;
+		m_routePlotPlanning	= false;
+		m_plotDraft.clear();
+		m_plotCapturedIds.clear();
+	m_crushMoveArmed		= false;
+	m_reverseMoveArmed	= false;
 	m_orderKeyKeptByShift	= false;
 	m_preferSelection		= false;
 	m_isAttackCircling	= FALSE;
@@ -4451,6 +4472,119 @@ void InGameUI::clearFormationFacingDrag( void )
 	m_formationFacingAngle = 0.0f;
 	m_formationFacingWidth = 0.0f;
 	m_formationFacingDepth = 0.0f;
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::beginCombatDropParachuteFacingDrag( const Coord3D& destWorld, Real facingAngle )
+{
+	m_isCombatDropParachuteFacingDragging = TRUE;
+	m_combatDropParachuteFacingDest = destWorld;
+	m_combatDropParachuteFacingAngle = facingAngle;
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::updateCombatDropParachuteFacingDrag( const Coord3D& destWorld, Real facingAngle )
+{
+	m_combatDropParachuteFacingDest = destWorld;
+	m_combatDropParachuteFacingAngle = facingAngle;
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::clearCombatDropParachuteFacingDrag( void )
+{
+	m_isCombatDropParachuteFacingDragging = FALSE;
+	m_combatDropParachuteFacingDest.zero();
+	m_combatDropParachuteFacingAngle = 0.0f;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool InGameUI::rotateCombatDropParachuteFacing( Int steps )
+{
+	const Real step = PI / 4.0f;
+
+	if( steps == 0 || !m_isCombatDropParachuteFacingDragging )
+		return FALSE;
+
+	m_combatDropParachuteFacingAngle = normalizeAngle( m_combatDropParachuteFacingAngle + steps * step );
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool InGameUI::wantsFlightPathAim( const CommandButton *command ) const
+{
+	if( command == NULL || command->getSpecialPowerTemplate() == NULL )
+		return FALSE;
+	if( !BitTest( command->getOptions(), NEED_TARGET_POS ) )
+		return FALSE;
+	if( BitTest( command->getOptions(), COMMAND_OPTION_NEED_OBJECT_TARGET ) )
+		return FALSE;
+
+	Object *caster = NULL;
+	if( command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT )
+		caster = ThePlayerList->getLocalPlayer()->findMostReadyShortcutSpecialPowerOfType( command->getSpecialPowerTemplate()->getSpecialPowerType() );
+	else
+	{
+		const DrawableList *selected = getAllSelectedDrawables();
+		if( selected && !selected->empty() )
+			caster = selected->front()->getObject();
+	}
+	if( caster == NULL )
+		return FALSE;
+
+	const SpecialPowerTemplate *power = command->getSpecialPowerTemplate();
+
+	// Spectre: edge-spawned gunship approach (radius cursor is the behavioral tell without private module data)
+	if( command->getRadiusCursorType() == RADIUSCURSOR_SPECTREGUNSHIP )
+		return TRUE;
+
+	if( OCLSpecialPower::findAirlift( caster, power ) != NULL )
+		return TRUE;
+
+	static const NameKeyType key_OCL = NAMEKEY( "OCLSpecialPower" );
+	for( BehaviorModule **m = caster->getBehaviorModules(); *m; ++m )
+	{
+		if( (*m)->getModuleNameKey() != key_OCL )
+			continue;
+		OCLSpecialPower *sp = (OCLSpecialPower *)( *m );
+		if( sp->getSpecialPowerTemplate() != power )
+			continue;
+		return AircraftDeliveryRoute_isEligibleOCLPower( sp );
+	}
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::beginFlightPathAimDrag( const Coord3D& destWorld, Real facingAngle, Bool feasible )
+{
+	m_isFlightPathAimDragging = TRUE;
+	m_flightPathAimDest = destWorld;
+	m_flightPathAimAngle = facingAngle;
+	m_flightPathAimFeasible = feasible;
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::updateFlightPathAimDrag( const Coord3D& destWorld, Real facingAngle, Bool feasible )
+{
+	m_flightPathAimDest = destWorld;
+	m_flightPathAimAngle = facingAngle;
+	m_flightPathAimFeasible = feasible;
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::clearFlightPathAimDrag( void )
+{
+	m_isFlightPathAimDragging = FALSE;
+	m_flightPathAimDest.zero();
+	m_flightPathAimAngle = 0.0f;
+	m_flightPathAimFeasible = TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+Real InGameUI::getFlightPathPreviewHeading( void ) const
+{
+	if( !m_isFlightPathAimDragging )
+		return INVALID_ANGLE;
+	return m_flightPathAimAngle;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -5015,6 +5149,7 @@ static Bool getGuardedSpot( const AIUpdateInterface *ai, Coord3D& spot, Bool& on
 void InGameUI::updateOrderHints( void )
 {
 	expirePendingOrders();
+	checkRoutePlotSelection();
 
 	// a formation line being drawn shows every unit's own station, which is the whole point of it
 	if( m_isFormationDragging )
@@ -5026,6 +5161,28 @@ void InGameUI::updateOrderHints( void )
 	else
 	{
 		collectOrderHints();
+		if( m_routePlotPlanning && !m_plotDraft.empty() )
+		{
+			OrderHint hint;
+			for( size_t i = 0; i < m_plotDraft.size(); ++i )
+			{
+				hint = OrderHint();
+				hint.to = m_plotDraft[ i ].position;
+				hint.from = hint.to;
+				hint.step = (Int)i + 1;
+				hint.clicked = TRUE;
+				hint.mark = ( i + 1 == m_plotDraft.size() ) ? ORDER_MARK_FLAG : ORDER_MARK_JOINT;
+				switch( m_plotDraft[ i ].orderType )
+				{
+					case GameMessage::MSG_DO_ATTACKMOVETO: hint.kind = ORDER_HINT_ATTACK_MOVE; break;
+					case GameMessage::MSG_DO_ATTACK_OBJECT:
+					case GameMessage::MSG_DO_FORCE_ATTACK_OBJECT: hint.kind = ORDER_HINT_ATTACK; hint.onObject = m_plotDraft[ i ].targetID != INVALID_ID; hint.target = m_plotDraft[ i ].targetID; break;
+					case GameMessage::MSG_DO_FORCE_ATTACK_GROUND: hint.kind = ORDER_HINT_ATTACK_GROUND; break;
+					default: hint.kind = ORDER_HINT_WAYPOINT; break;
+				}
+				m_orderHints.push_back( hint );
+			}
+		}
 		applyCommandedPoints();
 		numberOrderHints();
 		markOrderHints();
@@ -7705,6 +7862,20 @@ void InGameUI::setGUICommand( const CommandButton *command )
 	// set the command
 	m_pendingGUICommand = command;
 
+	if( command == NULL )
+	{
+		m_pendingCombatDropParachute = FALSE;
+		clearCombatDropParachuteFacingDrag();
+		clearFlightPathAimDrag();
+	}
+	else if( command->getCommandType() != GUI_COMMAND_COMBATDROP )
+	{
+		m_pendingCombatDropParachute = FALSE;
+		clearCombatDropParachuteFacingDrag();
+	}
+	if( command == NULL || !wantsFlightPathAim( command ) )
+		clearFlightPathAimDrag();
+
 	// set the mouse cursor for commands that need a targeting or to normal with no command
 	if( command && BitTest( command->getOptions(), COMMAND_OPTION_NEED_TARGET ) && !command->isContextCommand() )
 	{
@@ -8269,8 +8440,191 @@ void InGameUI::pressOrderKey( Int key )
 	if( key == ORDER_KEY_STANCE && getSelectCount() > 0 )
 	{
 		GameMessage *stance = TheMessageStream->appendMessage( GameMessage::MSG_SET_STANCE );
-		stance->appendIntegerArgument( isSelectionAggressive() ? 0 : 1 );
+		stance->appendIntegerArgument( isSelectionAggressive() ? COMBAT_STANCE_GUARD : COMBAT_STANCE_AGGRESSIVE );
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+static void routePlotSnapshotSelection( std::vector<ObjectID>& out )
+{
+	out.clear();
+	const DrawableList *selected = TheInGameUI->getAllSelectedLocalDrawables();
+	for( DrawableListCIt it = selected->begin(); it != selected->end(); ++it )
+	{
+		const Object *obj = (*it)->getObject();
+		if( obj && obj->isLocallyControlled() )
+			out.push_back( obj->getID() );
+	}
+	std::sort( out.begin(), out.end() );
+}
+
+//-------------------------------------------------------------------------------------------------
+static GameMessage::Type routePlotResolveOrderType( Drawable *draw, const Coord3D *pos )
+{
+	if( TheInGameUI->isCrushMoveArmed() )
+		return GameMessage::MSG_DO_CRUSH_MOVE;
+	if( TheInGameUI->isReverseMoveArmed() )
+		return GameMessage::MSG_DO_REVERSE_MOVE;
+	if( TheInGameUI->isMoveArmed() )
+		return GameMessage::MSG_DO_MOVETO;
+	if( TheInGameUI->isInAttackMoveToMode() )
+		return GameMessage::MSG_DO_ATTACKMOVETO;
+	if( draw && draw->getObject() )
+	{
+		if( TheInGameUI->isForceAttackArmed() || TheInGameUI->isInForceAttackMode() )
+			return GameMessage::MSG_DO_FORCE_ATTACK_OBJECT;
+		return GameMessage::MSG_DO_ATTACK_OBJECT;
+	}
+	if( TheInGameUI->isForceAttackArmed() && pos )
+		return GameMessage::MSG_DO_FORCE_ATTACK_GROUND;
+	if( pos )
+		return GameMessage::MSG_DO_MOVETO;
+	return GameMessage::MSG_INVALID;
+}
+
+//-------------------------------------------------------------------------------------------------
+static void routePlotSubmitCommit( const std::vector<ObjectID>& members, const std::vector<RoutePlotNode>& draft, Int loopStart )
+{
+	if( members.empty() || draft.empty() )
+		return;
+
+	GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_DO_COMMIT_ROUTE );
+	msg->appendIntegerArgument( loopStart );
+	msg->appendIntegerArgument( (Int)members.size() );
+	for( size_t i = 0; i < members.size(); ++i )
+		msg->appendObjectIDArgument( members[ i ] );
+	msg->appendIntegerArgument( (Int)draft.size() );
+	for( size_t n = 0; n < draft.size(); ++n )
+	{
+		msg->appendIntegerArgument( (Int)draft[ n ].orderType );
+		msg->appendLocationArgument( draft[ n ].position );
+		msg->appendObjectIDArgument( draft[ n ].targetID );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::cancelRoutePlotDraft( void )
+{
+	m_plotDraft.clear();
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::checkRoutePlotSelection( void )
+{
+	if( !m_routePlotPlanning )
+		return;
+
+	std::vector<ObjectID> now;
+	routePlotSnapshotSelection( now );
+	if( now != m_plotCapturedIds )
+	{
+		m_plotDraft.clear();
+		m_plotCapturedIds = now;
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool InGameUI::handleRoutePlotClick( Drawable *draw, const Coord3D *pos, const ICoord2D *screen )
+{
+	if( !m_routePlotPlanning || pos == NULL || screen == NULL )
+		return FALSE;
+
+	checkRoutePlotSelection();
+	if( m_plotCapturedIds.empty() )
+		return TRUE;
+
+	const Int marker = routePlotHitTestDraftMarker( m_plotDraft, *screen );
+	if( marker >= 0 )
+	{
+		if( !routePlotValidLoop( m_plotDraft, (size_t)marker ) )
+			return TRUE;
+		routePlotSubmitCommit( m_plotCapturedIds, m_plotDraft, marker );
+		m_routePlotPlanning = FALSE;
+		m_plotDraft.clear();
+		m_plotCapturedIds.clear();
+		return TRUE;
+	}
+
+	const GameMessage::Type type = routePlotResolveOrderType( draw, pos );
+	if( type == GameMessage::MSG_INVALID )
+		return TRUE;
+
+	RoutePlotNode node;
+	node.orderType = type;
+	node.position = *pos;
+	snapOrderToGrid( &node.position );
+	node.screen = *screen;
+	node.targetID = ( draw && draw->getObject() ) ? draw->getObject()->getID() : INVALID_ID;
+
+	m_plotDraft.push_back( node );
+
+	// one-shot arms are spent; plotting stays active
+	if( isCrushMoveArmed() )
+		toggleCrushMoveArmed();
+	else if( isReverseMoveArmed() )
+		toggleReverseMoveArmed();
+	else if( isMoveArmed() )
+		toggleMoveArmed();
+	else if( isForceAttackArmed() )
+		toggleForceAttackArmed();
+
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::toggleRoutePlotPlanning( void )
+{
+	if( !m_routePlotPlanning )
+	{
+		m_routePlotPlanning = TRUE;
+		m_plotDraft.clear();
+		routePlotSnapshotSelection( m_plotCapturedIds );
+		return;
+	}
+
+	// second toggle: commit an open route once, then leave plotting
+	if( m_plotDraft.empty() )
+	{
+		m_routePlotPlanning = FALSE;
+		m_plotCapturedIds.clear();
+		return;
+	}
+
+	routePlotSubmitCommit( m_plotCapturedIds, m_plotDraft, -1 );
+	m_routePlotPlanning = FALSE;
+	m_plotDraft.clear();
+	m_plotCapturedIds.clear();
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::toggleCrushMoveArmed( void )
+{
+	m_crushMoveArmed = !m_crushMoveArmed;
+	m_attackMoveToMode = FALSE;
+	m_forceAttackArmed = FALSE;
+	m_guardArmed = FALSE;
+	m_moveArmed = FALSE;
+	m_reverseMoveArmed = FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::toggleReverseMoveArmed( void )
+{
+	m_reverseMoveArmed = !m_reverseMoveArmed;
+	m_attackMoveToMode = FALSE;
+	m_forceAttackArmed = FALSE;
+	m_guardArmed = FALSE;
+	m_moveArmed = FALSE;
+	m_crushMoveArmed = FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::applyCombatStanceToSelection( CombatStance stance )
+{
+	if( getSelectCount() <= 0 )
+		return;
+	GameMessage *stanceMsg = TheMessageStream->appendMessage( GameMessage::MSG_SET_STANCE );
+	stanceMsg->appendIntegerArgument( (Int)stance );
 }
 
 //-------------------------------------------------------------------------------------------------

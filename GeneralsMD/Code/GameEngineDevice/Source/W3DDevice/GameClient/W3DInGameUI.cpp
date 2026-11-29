@@ -577,6 +577,10 @@ void W3DInGameUI::draw( void )
 
 			drawFormationFacingAngle( view );
 
+			drawCombatDropParachuteFacingAngle( view );
+
+			drawFlightPathAimAngle( view );
+
 		}  // end for view
 
 	}  // end if
@@ -2564,4 +2568,143 @@ void W3DInGameUI::drawFormationFacingAngle( View *view )
 		m_buildingPlacementArrow->Set_Transform( mtx );
 
 }  // end drawFormationFacingAngle
+
+//-------------------------------------------------------------------------------------------------
+/** Destination marker and facing arrow while Alt Combat Drop parachute aim is active. */
+//-------------------------------------------------------------------------------------------------
+void W3DInGameUI::drawCombatDropParachuteFacingAngle( View *view )
+{
+	(void)view;
+
+	if( !isCombatDropParachuteFacingDragging() )
+		return;
+
+	if( !m_buildingPlacementAnchor )
+	{
+		m_buildingPlacementAnchor = W3DDisplay::m_assetManager->Create_Render_Obj( "Locater01" );
+		if( !m_buildingPlacementAnchor )
+		{
+			DEBUG_CRASH( ("Unable to create BuildingPlacementAnchor (Locator01.w3d) -- cursor for placing buildings") );
+			return;
+		}
+	}
+	if( !m_buildingPlacementArrow )
+	{
+		m_buildingPlacementArrow = W3DDisplay::m_assetManager->Create_Render_Obj( "Locater02" );
+		if( !m_buildingPlacementArrow )
+		{
+			DEBUG_CRASH( ("Unable to create BuildingPlacementArrow (Locator02.w3d) -- cursor for placing buildings") );
+			return;
+		}
+	}
+
+	Bool anchorInScene = m_buildingPlacementAnchor->Peek_Scene() != NULL;
+	Bool arrowInScene	 = m_buildingPlacementArrow->Peek_Scene() != NULL;
+
+	const Coord3D& dest = getCombatDropParachuteFacingDest();
+	ICoord2D start;
+	if( !TheTacticalView->worldToScreen( &dest, &start ) )
+	{
+		if( anchorInScene )
+			W3DDisplay::m_3DScene->Remove_Render_Object( m_buildingPlacementAnchor );
+		if( arrowInScene )
+			W3DDisplay::m_3DScene->Remove_Render_Object( m_buildingPlacementArrow );
+		return;
+	}
+
+	ICoord2D end = TheMouse->getMouseStatus()->pos;
+	Coord2D vector;
+	vector.x = (Real)( end.x - start.x );
+	vector.y = (Real)( end.y - start.y );
+	Real length = vector.length();
+
+	Bool showArrow = length >= 5.0f;
+
+	if( showArrow )
+	{
+		if( anchorInScene )
+			W3DDisplay::m_3DScene->Remove_Render_Object( m_buildingPlacementAnchor );
+		if( !arrowInScene )
+		{
+			W3DDisplay::m_3DScene->Add_Render_Object( m_buildingPlacementArrow );
+			arrowInScene = TRUE;
+		}
+	}
+	else
+	{
+		if( arrowInScene )
+			W3DDisplay::m_3DScene->Remove_Render_Object( m_buildingPlacementArrow );
+		if( !anchorInScene )
+		{
+			W3DDisplay::m_3DScene->Add_Render_Object( m_buildingPlacementAnchor );
+			anchorInScene = TRUE;
+		}
+	}
+
+	Coord3D at = dest;
+	at.z = TheTerrainLogic->getGroundHeight( at.x, at.y );
+	Matrix3D mtx;
+	mtx.Make_Identity();
+	mtx.Translate( at.x, at.y, at.z );
+	mtx.Rotate_Z( getCombatDropParachuteFacingAngle() );
+
+	if( anchorInScene )
+		m_buildingPlacementAnchor->Set_Transform( mtx );
+	else if( arrowInScene )
+		m_buildingPlacementArrow->Set_Transform( mtx );
+
+}  // end drawCombatDropParachuteFacingAngle
+
+//-------------------------------------------------------------------------------------------------
+/** Destination marker and heading arrow while an aircraft support power is being aimed. */
+//-------------------------------------------------------------------------------------------------
+void W3DInGameUI::drawFlightPathAimAngle( View *view )
+{
+	(void)view;
+
+	if( !isFlightPathAimDragging() )
+		return;
+
+	if( !m_buildingPlacementAnchor )
+	{
+		m_buildingPlacementAnchor = W3DDisplay::m_assetManager->Create_Render_Obj( "Locater01" );
+		if( !m_buildingPlacementAnchor )
+			return;
+	}
+	if( !m_buildingPlacementArrow )
+	{
+		m_buildingPlacementArrow = W3DDisplay::m_assetManager->Create_Render_Obj( "Locater02" );
+		if( !m_buildingPlacementArrow )
+			return;
+	}
+
+	Bool anchorInScene = m_buildingPlacementAnchor->Peek_Scene() != NULL;
+	Bool arrowInScene	 = m_buildingPlacementArrow->Peek_Scene() != NULL;
+
+	const Coord3D& dest = getFlightPathAimDest();
+	ICoord2D start;
+	if( !TheTacticalView->worldToScreen( &dest, &start ) )
+	{
+		if( anchorInScene )
+			W3DDisplay::m_3DScene->Remove_Render_Object( m_buildingPlacementAnchor );
+		if( arrowInScene )
+			W3DDisplay::m_3DScene->Remove_Render_Object( m_buildingPlacementArrow );
+		return;
+	}
+
+	// always show the arrow once dragging so opposite headings stay distinguishable
+	if( anchorInScene )
+		W3DDisplay::m_3DScene->Remove_Render_Object( m_buildingPlacementAnchor );
+	if( !arrowInScene )
+		W3DDisplay::m_3DScene->Add_Render_Object( m_buildingPlacementArrow );
+
+	Coord3D at = dest;
+	at.z = TheTerrainLogic->getGroundHeight( at.x, at.y );
+	Matrix3D mtx;
+	mtx.Make_Identity();
+	mtx.Translate( at.x, at.y, at.z );
+	mtx.Rotate_Z( getFlightPathAimAngle() );
+	m_buildingPlacementArrow->Set_Transform( mtx );
+
+}  // end drawFlightPathAimAngle
 
