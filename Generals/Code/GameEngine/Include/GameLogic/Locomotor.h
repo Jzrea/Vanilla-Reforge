@@ -245,6 +245,10 @@ public:
 
 	inline AsciiString getTemplateName() const { return m_template->m_name;}
 	inline Real getMinSpeed() const { return m_template->m_minSpeed;}
+	inline Real getCirclingRadius() const { return m_template->m_circlingRadius; }
+	inline Bool hasMaintainPos() const { return getFlag( MAINTAIN_POS_IS_VALID ); }
+	inline const Coord3D& getMaintainPos() const { return m_maintainPos; }
+	void setMaintainPos( const Coord3D &pos ) { m_maintainPos = pos; setFlag( MAINTAIN_POS_IS_VALID, true ); }
 	inline Real getAccelPitchLimit() const { return m_template->m_accelPitchLimit;}	///< Maximum amount we will pitch up or down under acceleration (including recoil.)
 	inline Real getBounceKick() const { return m_template->m_bounceKick;}						///< How much simulating rough terrain "bounces" a wheel up.
 	inline Real getPitchStiffness() const { return m_template->m_pitchStiffness;}			///< How stiff the springs are forward & back.

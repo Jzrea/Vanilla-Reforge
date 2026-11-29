@@ -43,6 +43,7 @@
 #include "Common/XferCRC.h"
 
 #include "GameLogic/AI.h"
+#include "GameLogic/FormationController.h"
 #include "GameLogic/Armor.h"
 #include "GameLogic/ArmorSet.h"
 #include "GameLogic/PartitionManager.h"
@@ -479,6 +480,13 @@ void AI::update( void )
 
 	afterPathfind = Clock_Ticks();
 
+	// Virtual airborne formation references advance once per tick before entity/player AI.
+	if( LOGICFRAMES_PER_GAME_SECOND > 0 )
+	{
+		const Real formationTickDt = 1.0f / (Real)LOGICFRAMES_PER_GAME_SECOND;
+		FormationControllerRegistry::getInstance()->updateAll( formationTickDt );
+	}
+
 	// run player updates
 	{
 		AIPlayer::resetFrameProfile();
@@ -490,6 +498,10 @@ void AI::update( void )
 	s_lastPlayerUpdateMS = aiElapsedMS( afterPathfind, end );
 
 	sweepEmptyGroups();
+
+#if 1 // TEMP formation-slot debug — remove later
+	AI_debugDrawFormationSlotIcons();
+#endif
 }
 
 /**

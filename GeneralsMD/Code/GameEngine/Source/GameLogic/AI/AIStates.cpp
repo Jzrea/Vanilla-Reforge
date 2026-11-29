@@ -77,20 +77,102 @@
 #include "GameLogic/Module/StealthUpdate.h"
 #include "GameLogic/Module/TransportContain.h"
 
-static StateReturnType aiUpdateFormationArriveFacing( Object *obj, AIUpdateInterface *ai )
+static Bool formationMemberWithinPivotSlot( const Object *obj, const Coord3D *impliedCenter )
 {
-	if (!ai->hasPendingFormationFacing())
+	if( obj == NULL || impliedCenter == NULL )
+		return FALSE;
+	Coord2D offset;
+	obj->getFormationOffset( &offset );
+	Coord3D slot;
+	AI_formationWorldSlot( impliedCenter, &offset, &slot );
+	return AI_formationWithinPivotSlotCenter( obj->getPosition(), &slot );
+}
+
+static StateReturnType aiUpdateFormationPendingFacing( Object *obj, AIUpdateInterface *ai, Bool depart )
+{
+	if (depart)
+	{
+		if (!ai->hasPendingFormationDepartFacing())
+			return STATE_SUCCESS;
+	}
+	else
+	{
+		if (!ai->hasPendingFormationFacing())
+			return STATE_SUCCESS;
+	}
+
+	if (AI_formationMemberIsFormationJet( obj ))
+	{
+		if (depart)
+			ai->clearPendingFormationDepartFacing();
+		else
+			ai->clearPendingFormationFacing();
 		return STATE_SUCCESS;
+	}
 
 	const Real REL_THRESH = 0.035f;	// about 2 degrees. (getRelativeAngle2D is current only accurate to about 1.25 degrees)
-	Real pending = ai->getPendingFormationFacing();
+	Real pending = depart ? ai->getPendingFormationDepartFacing() : ai->getPendingFormationFacing();
 	Real relAngle = normalizeAngle( pending - obj->getOrientation() );
 
 	if (fabs( relAngle ) < REL_THRESH)
 	{
-		ai->clearPendingFormationFacing();
+		if (depart)
+			ai->clearPendingFormationDepartFacing();
+		else
+			ai->clearPendingFormationFacing();
 		obj->setOrientation( pending );
 		return STATE_SUCCESS;
+	}
+
+	/* Pivot-then-go: slot first via real pathing; hull-specific facing after on pivot slot.
+		 Depart-face stays armed off-slot so pack-ready still waits for position + heading. */
+	if (depart && ai->hasFormationPivotTranslatePending())
+	{
+		Coord3D center;
+		if (AI_formationImpliedCenter( obj->getFormationID(), obj->getControllingPlayer(), &center ))
+		{
+			const Bool onPivotSlot = formationMemberWithinPivotSlot( obj, &center );
+			const Locomotor *loco = ai->getCurLocomotor();
+			const Bool canTurnInPlace = loco ? loco->getMinSpeed() == 0.0f : false;
+			const Int pivotDepartMode = AI_formationPivotDepartFaceMode( onPivotSlot, canTurnInPlace );
+			if (pivotDepartMode == FORMATION_PIVOT_DEPART_DEFER_FACE)
+				return STATE_CONTINUE;
+
+			if (pivotDepartMode == FORMATION_PIVOT_DEPART_ANGLE)
+			{
+				ai->setLocomotorGoalOrientation( pending );
+				return STATE_CONTINUE;
+			}
+
+			Coord2D offset;
+			obj->getFormationOffset( &offset );
+			Coord3D slot;
+			AI_formationWorldSlot( &center, &offset, &slot );
+			const Coord3D *unitPos = obj->getPosition();
+			const Real alignDist = 2.0f * PATHFIND_CELL_SIZE_F;
+			Real sign = 1.0f;
+			Coord3D alignPos;
+			alignPos.x = slot.x + Cos( pending ) * alignDist * sign;
+			alignPos.y = slot.y + Sin( pending ) * alignDist * sign;
+			alignPos.z = unitPos->z;
+			Real dx = alignPos.x - unitPos->x;
+			Real dy = alignPos.y - unitPos->y;
+			const Real dist = sqrt( dx * dx + dy * dy );
+			if (dist > 0.1f)
+			{
+				const Real fwdX = Cos( obj->getOrientation() );
+				const Real fwdY = Sin( obj->getOrientation() );
+				const Real goalCos = (fwdX * dx + fwdY * dy) / dist;
+				if (AI_formationTrackedPreferReverse( goalCos ))
+				{
+					sign = -1.0f;
+					alignPos.x = slot.x + Cos( pending ) * alignDist * sign;
+					alignPos.y = slot.y + Sin( pending ) * alignDist * sign;
+				}
+			}
+			ai->setLocomotorGoalPositionExplicit( alignPos );
+			return STATE_CONTINUE;
+		}
 	}
 
 	const Locomotor *loco = ai->getCurLocomotor();
@@ -110,6 +192,16 @@ static StateReturnType aiUpdateFormationArriveFacing( Object *obj, AIUpdateInter
 		ai->setLocomotorGoalPositionExplicit( facePos );
 	}
 	return STATE_CONTINUE;
+}
+
+static StateReturnType aiUpdateFormationArriveFacing( Object *obj, AIUpdateInterface *ai )
+{
+	return aiUpdateFormationPendingFacing( obj, ai, FALSE );
+}
+
+static StateReturnType aiUpdateFormationDepartFacing( Object *obj, AIUpdateInterface *ai )
+{
+	return aiUpdateFormationPendingFacing( obj, ai, TRUE );
 }
 
 #ifdef _INTERNAL
@@ -948,11 +1040,13 @@ StateReturnType AIStateMachine::updateStateMachine()
 
 			return status;
 		}
-		// the state's own update can clear() the machine, which already exited and dropped it
+		// Drop the pointer before onExit so a nested clear()/setTemporaryState (e.g. formation
+		// slot-return aiMoveToPosition from AIMoveOutOfTheWayState::onExit) cannot re-enter us.
 		if (m_temporaryState)
 		{
-			m_temporaryState->onExit(EXIT_NORMAL);
+			State *exiting = m_temporaryState;
 			m_temporaryState = NULL;
+			exiting->onExit(EXIT_NORMAL);
 		}
 	}
 	StateReturnType retType = StateMachine::updateStateMachine();
@@ -1016,15 +1110,17 @@ StateReturnType AIStateMachine::setTemporaryState( StateID newStateID, Int frame
 	}
 #endif
 	if (m_temporaryState) {
-		m_temporaryState->onExit(EXIT_RESET);
+		State *exiting = m_temporaryState;
 		m_temporaryState = NULL;
+		exiting->onExit(EXIT_RESET);
 	}
 	if (newState) {
 		m_temporaryState = newState;
 		StateReturnType ret = m_temporaryState->onEnter();
 		if (ret != STATE_CONTINUE) {
-			m_temporaryState->onExit(EXIT_NORMAL);
+			State *exiting = m_temporaryState;
 			m_temporaryState = NULL;
+			exiting->onExit(EXIT_NORMAL);
 			return ret;
 		}
 		const Int FRAME_COUNT_MAX = 60*LOGICFRAMES_PER_GAME_SECOND;
@@ -1097,10 +1193,13 @@ void AIStateMachine::clear()
 
 	// TheSuperHackers @bugfix A temporary state survived the reset and kept running against the
 	// cleared goal. Infantry scattering out of a garrison went on pathing to the target they had.
+	// Null before onExit: onExit may issue aiMoveToPosition → clear()/setTemporaryState again.
 	if (m_temporaryState)
-		m_temporaryState->onExit( EXIT_RESET );
-
-	m_temporaryState = NULL;
+	{
+		State *exiting = m_temporaryState;
+		m_temporaryState = NULL;
+		exiting->onExit( EXIT_RESET );
+	}
 
 	AIUpdateInterface* ai = getOwner()->getAI();
 	if (ai)
@@ -2024,7 +2123,10 @@ StateReturnType AIInternalMoveToState::update()
 		}
 	}
 
-	if (thePath != NULL) 
+	const Bool airFormationEscort = ai->isFormationEscorting() && !ai->isDoingGroundMovement();
+	if( airFormationEscort )
+		ai->setLocomotorGoalPositionExplicit( m_goalPosition );
+	else if( thePath != NULL )
 		ai->setLocomotorGoalPositionOnPath();
 
 	// if our goal has moved, recompute our path
@@ -2045,8 +2147,13 @@ StateReturnType AIInternalMoveToState::update()
 
 			// srj sez: must re-set setLocoGoal after computePath, since computePath
 			// can set the loco goal to NONE...
-			if (ai->getPath() != NULL) 
-				ai->setLocomotorGoalPositionOnPath();
+			if (ai->getPath() != NULL)
+			{
+				if( airFormationEscort )
+					ai->setLocomotorGoalPositionExplicit( m_goalPosition );
+				else
+					ai->setLocomotorGoalPositionOnPath();
+			}
 			else
 			{
 				return STATE_CONTINUE;
@@ -2262,6 +2369,13 @@ StateReturnType AIMoveToState::update()
 	// if we have a goal object, move to it, as it may have moved
 	Object* goalObj = getMachineGoalObject();
 	Object *obj = getMachineOwner();
+	if (ai->hasPendingFormationDepartFacing())
+	{
+		StateReturnType departRet = aiUpdateFormationDepartFacing( obj, ai );
+		if (departRet == STATE_CONTINUE && !ai->hasFormationPivotTranslatePending())
+			return STATE_CONTINUE;
+	}
+
 	if (goalObj)
 	{
 		m_goalPosition = *goalObj->getPosition();
@@ -2303,11 +2417,24 @@ StateReturnType AIMoveToState::update()
 				m_goalPosition.z += zDelta;
 			}
 		}
+		else if( ai->isFormationEscorting() )
+		{
+			/* Soft formation escort updates the machine goal via setGoalPositionClipped without
+				 re-entering AI_MOVE_TO. Refresh the cached move goal so live slots actually steer. */
+			m_goalPosition = *getMachineGoalPosition();
+		}
 
 	}
 
 	StateReturnType status = AIInternalMoveToState::update();
+	const Bool hadPivotTranslate = ai->hasFormationPivotTranslatePending();
 	AI_refreshFormationMovePace( obj, ai );
+	/* Pivot-then-go: stay in the move state until the pack translate fires. Arrive-face only
+		 after the click march (pending cleared); otherwise SUCCESS exits to idle and the
+		 stashed translate never runs. If translate just fired this frame, skip arrive-face —
+		 the new move owns the machine and arrive-face belongs at the destination. */
+	if (ai->hasFormationPivotTranslatePending() || hadPivotTranslate)
+		return STATE_CONTINUE;
 	if (status == STATE_SUCCESS && ai->hasPendingFormationFacing())
 		return aiUpdateFormationArriveFacing( obj, ai );
 	return status;
@@ -2397,8 +2524,9 @@ void AIMoveOutOfTheWayState::onExit( StateExitType status )
 		return;
 
 	slot.z = TheTerrainLogic->getGroundHeight( slot.x, slot.y );
+	const Bool alreadyMoving = ai->isMoving() || ai->isWaitingForPath();
 	ai->aiMoveToPosition( &slot, CMD_FROM_AI );
-	ai->setPendingFormationFacing( obj->getFormationFacing() );
+	AI_armFormationMoveFacingPending( obj, ai, obj->getFormationFacing(), alreadyMoving );
 }
 
 //----------------------------------------------------------------------------------------------------------
@@ -3593,7 +3721,16 @@ StateReturnType AIFollowPathState::update()
 	Object *obj = getMachineOwner();
 	AIUpdateInterface *ai = obj->getAI();
 
-	if (ai && ai->friend_getGoalPathPosition( m_index ) == NULL && ai->hasPendingFormationFacing())
+	if (ai && ai->hasPendingFormationDepartFacing())
+	{
+		StateReturnType departRet = aiUpdateFormationDepartFacing( obj, ai );
+		if (departRet == STATE_CONTINUE && !ai->hasFormationPivotTranslatePending())
+			return STATE_CONTINUE;
+	}
+
+	if (ai && ai->friend_getGoalPathPosition( m_index ) == NULL
+			&& ai->hasPendingFormationFacing()
+			&& !ai->hasFormationPivotTranslatePending())
 	{
 		return aiUpdateFormationArriveFacing( obj, ai );
 	}
@@ -3633,7 +3770,12 @@ StateReturnType AIFollowPathState::update()
 		ai->ignoreObstacleID(INVALID_ID); // we have exited whatever object we are leaving, if any.  jba.
 		if (pos == NULL)
 		{
-			// reached the end of the path
+			// reached the end of the path — hold for pack pivot translate before arrive-face / exit
+			if (ai->hasFormationPivotTranslatePending())
+			{
+				AI_refreshFormationMovePace( obj, ai );
+				return STATE_CONTINUE;
+			}
 			if (ai->hasPendingFormationFacing())
 				return aiUpdateFormationArriveFacing( obj, ai );
 			return STATE_SUCCESS;

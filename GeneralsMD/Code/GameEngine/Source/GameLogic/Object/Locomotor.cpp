@@ -2016,11 +2016,14 @@ void Locomotor::moveTowardsPositionVehicle(Object* obj, PhysicsBehavior *physics
 	if (turnSpeed > maxSpeed)
 		turnSpeed = maxSpeed;
 
-	// where the steering point is against the nose: the cosine ahead, the sine to the left
+	/* Path follow hands a steering point that may sit ahead on the route even when the ordered
+		 destination is short and behind the hull. Reverse decisions (and reverse steering) prefer the
+		 ordered click when that is the quicker reverse; otherwise they keep the steering point. */
+	Coord3D moveGoal = goalPos;
 	const Coord3D *pos = obj->getPosition();
 	const Coord3D *dir = obj->getUnitDirectionVector2D();
-	Real dx = goalPos.x - pos->x;
-	Real dy = goalPos.y - pos->y;
+	Real dx = moveGoal.x - pos->x;
+	Real dy = moveGoal.y - pos->y;
 	Real dist = sqrt(dx*dx + dy*dy);
 	Real goalCos = 1.0f;
 	Real goalSin = 0.0f;
@@ -2030,30 +2033,101 @@ void Locomotor::moveTowardsPositionVehicle(Object* obj, PhysicsBehavior *physics
 		goalSin = (dir->x * dy - dir->y * dx) / dist;
 	}
 
+	AIUpdateInterface *formationAi = obj->getAIUpdateInterface();
+	const Coord3D *orderedGoal = formationAi ? formationAi->getGoalPosition() : NULL;
+	Real orderedCos = 1.0f;
+	Real orderedSin = 0.0f;
+	Real orderedDist = 0.0f;
+	Bool orderedValid = FALSE;
+	if (orderedGoal)
+	{
+		const Real odx = orderedGoal->x - pos->x;
+		const Real ody = orderedGoal->y - pos->y;
+		orderedDist = sqrt( odx * odx + ody * ody );
+		if (orderedDist > 0.1f)
+		{
+			orderedCos = ( odx * dir->x + ody * dir->y ) / orderedDist;
+			orderedSin = ( dir->x * ody - dir->y * odx ) / orderedDist;
+			orderedValid = TRUE;
+		}
+	}
+
 	// forward or back is chosen standing, and given up once the goal is no longer behind
 	if (getFlag(MOVING_BACKWARDS) && goalCos > 0.0f)
 	{
-		setFlag(MOVING_BACKWARDS, false);
-		setFlag(DOING_THREE_POINT_TURN, false);
+		/* Steering point went ahead, but a short ordered destination may still be behind — keep
+			 reversing toward that click instead of clearing and pivoting, when the route is still
+			 roughly direct (not a long forward detour around an obstacle). */
+		const Bool pathDirectEnough = orderedValid
+			&& onPathDistToGoal <= orderedDist * 1.25f + PATHFIND_CELL_SIZE_F;
+		if (treads && orderedValid && pathDirectEnough
+			&& AI_trackedShouldReverseToGoal( orderedCos, orderedSin, orderedDist, turnRate, maxSpeed ))
+		{
+			moveGoal = *orderedGoal;
+			goalCos = orderedCos;
+			goalSin = orderedSin;
+			dist = orderedDist;
+			dx = moveGoal.x - pos->x;
+			dy = moveGoal.y - pos->y;
+			if (onPathDistToGoal > orderedDist)
+				onPathDistToGoal = orderedDist;
+		}
+		else
+		{
+			setFlag(MOVING_BACKWARDS, false);
+			setFlag(DOING_THREE_POINT_TURN, false);
+		}
 	}
 	if (absSpeed < maxSpeed * VEHICLE_STILL_SHARE)
 	{
-		Bool behind = (treads || m_template->m_canMoveBackward) && goalCos < VEHICLE_REVERSE_COS;
-		Bool close = onPathDistToGoal < VEHICLE_REVERSE_BODY_LENGTHS * bodyLength;
-		if (treads)
+		const Bool departTrackedReverse = formationAi && formationAi->isFormationDepartFacing()
+			&& treads && AI_formationTrackedPreferReverse( goalCos );
+
+		if (departTrackedReverse)
 		{
-			/* A tank backs up only while that is the quicker way there: the trip at VEHICLE_REVERSE_SHARE of
-				 its speed against pivoting round to the goal at TREAD_PIVOT_SHARE of its TurnRate and driving
-				 it at full speed.  Three body lengths backed a Crusader up as far as 90 units: sent 70 behind
-				 itself it took 5.6 seconds backing and takes 4.2 turning round.  It still backs up to about
-				 40 with the goal dead behind and 24 at 110 degrees.  Multiplied out, so a TurnRate of 0
-				 reverses rather than divides by it. */
-			Real turnAround = ATan2(fabs(goalSin), goalCos);
-			close = onPathDistToGoal * (1.0f - VEHICLE_REVERSE_SHARE) * TREAD_PIVOT_SHARE * turnRate
-				< turnAround * VEHICLE_REVERSE_SHARE * maxSpeed;
+			setFlag(MOVING_BACKWARDS, true);
+			setFlag(DOING_THREE_POINT_TURN, false);
 		}
-		setFlag(MOVING_BACKWARDS, behind && (close || !treads));
-		setFlag(DOING_THREE_POINT_TURN, behind && !close && !treads);
+		else if (treads)
+		{
+			/* A tank backs up only while that is the quicker way there: rear-hemisphere goals at
+				 VEHICLE_REVERSE_SHARE of its speed against pivoting at TREAD_PIVOT_SHARE of TurnRate
+				 then driving full speed. Prefer the ordered destination when the path steering point
+				 is ahead (or a long way round) but the click itself is short and behind. */
+			Bool wantReverse = FALSE;
+			if (orderedValid
+				&& AI_trackedShouldReverseToGoal( orderedCos, orderedSin, orderedDist, turnRate, maxSpeed ))
+			{
+				/* Do not reverse into a short behind click when the route is a long forward detour
+					 (building in the way). Accept the ordered target when the path is still roughly
+					 direct, or the current steering point is already behind. */
+				const Bool pathDirectEnough = onPathDistToGoal <= orderedDist * 1.25f + PATHFIND_CELL_SIZE_F;
+				const Bool steerBehind = goalCos < 0.0f;
+				if (pathDirectEnough || steerBehind)
+				{
+					moveGoal = *orderedGoal;
+					goalCos = orderedCos;
+					goalSin = orderedSin;
+					dist = orderedDist;
+					dx = moveGoal.x - pos->x;
+					dy = moveGoal.y - pos->y;
+					if (onPathDistToGoal > orderedDist)
+						onPathDistToGoal = orderedDist;
+					wantReverse = TRUE;
+				}
+			}
+			if (!wantReverse)
+				wantReverse = AI_trackedShouldReverseToGoal( goalCos, goalSin, onPathDistToGoal, turnRate, maxSpeed );
+			setFlag(MOVING_BACKWARDS, wantReverse);
+			setFlag(DOING_THREE_POINT_TURN, false);
+		}
+		else
+		{
+			Bool behind = m_template->m_canMoveBackward && goalCos < VEHICLE_REVERSE_COS;
+			Bool close = onPathDistToGoal < VEHICLE_REVERSE_BODY_LENGTHS * bodyLength;
+			setFlag(MOVING_BACKWARDS, behind && close);
+			setFlag(DOING_THREE_POINT_TURN, behind && !close);
+		}
 	}
 	Bool backing = getFlag(MOVING_BACKWARDS);
 	Bool threePoint = backing && getFlag(DOING_THREE_POINT_TURN);
@@ -2076,7 +2150,7 @@ void Locomotor::moveTowardsPositionVehicle(Object* obj, PhysicsBehavior *physics
 		Real side = (goalSin < 0.0f) ? -minRadius : minRadius;
 		Real cx = pos->x - dir->y * side;
 		Real cy = pos->y + dir->x * side;
-		tight = sqr(goalPos.x - cx) + sqr(goalPos.y - cy) < sqr(minRadius)
+		tight = sqr(moveGoal.x - cx) + sqr(moveGoal.y - cy) < sqr(minRadius)
 			|| (goalCos < 0.0f && onPathDistToGoal < 2.0f * minRadius);
 		const Real FIFTEEN_DEGREES_COS = 0.966f;
 		const Real PROJECT_FRAMES = LOGICFRAMES_PER_GAME_SECOND / 2;
@@ -2722,7 +2796,14 @@ void Locomotor::moveTowardsPositionJet(Object* obj, PhysicsBehavior *physics, co
 		Real centreX = pos->x - dir->y * radius * side;
 		Real centreY = pos->y + dir->x * radius * side;
 		if (sqr(goalPos.x - centreX) + sqr(goalPos.y - centreY) < sqr(radius))
-			error = 0.0f;
+		{
+			/* Formation escort slots sit inside the turn circle by design. Zeroing heading error
+				 here holds wings level and never banks onto the slot — keep banking while escorting. */
+			const AIUpdateInterface *ai = obj->getAIUpdateInterface();
+			const Bool formationEscortBank = ai != NULL && ai->isFormationEscorting();
+			if( !formationEscortBank )
+				error = 0.0f;
+		}
 	}
 
 	// An attack run's goal is the target, not a place to arrive at: easing down to MinSpeed for it
@@ -2849,18 +2930,26 @@ void Locomotor::moveTowardsPositionHover(Object* obj, PhysicsBehavior *physics, 
 
 //-------------------------------------------------------------------------------------------------
 /*
-	A helicopter flies the velocity it wants rather than the way it faces. It wants the goal's
-	direction at the speed it can still stop from, and steerHelicopter eases its 2D velocity there.
-	The planned stop is gentler than Braking (getHelicopterStopDecel), starts early enough for the
-	eased braking to build up, and fades out over the last HELICOPTER_STOP_EASE_FRAMES, so the
-	helicopter flares to a halt on the goal instead of slamming into one. The nose is a separate
-	choice: on the target when there is one, and otherwise turned into the flight as it goes. Only a
-	hop of TURN_INTO_FLIGHT_MIN_DIST or less is flown backwards or sideways with the nose left where
-	it is; a turn that has started inside a longer move carries on until the helicopter is over its
-	goal. A helicopter fighting with a gun that reaches its target without the nose turns into the
-	flight only while the goal is more than FIGHTING_TURN_SECONDS out at full speed and
-	FIGHTING_TURN_MIN_DIST away, so a short pull-back or slide keeps its nose and its missiles on
-	the target.
+	A helicopter flies the velocity it wants rather than the way it faces. Below half of maxSpeed it
+	wants straight at the goal and builds speed there through steerHelicopter, which eases its 2D
+	velocity over HELICOPTER_VELOCITY_FRAMES. Once it is already past half max speed, a new goal
+	banks the path: each frame the flight heading turns toward the goal by no more than a share of
+	TurnRate (HELICOPTER_BANK_YAW_SHARE), so the curve radius grows with speed instead of with speed
+	squared, and motive force snaps the whole
+	2D velocity onto that banked heading at the speed for this frame, the way a jet carries its
+	velocity with its nose in flyJet, so the path curves instead of sliding sideways while the nose
+	aims at the goal. The speed eases toward what it can still stop from, gentler than Braking
+	(getHelicopterStopDecel), starting early enough for the eased braking to build up and fading out
+	over the last HELICOPTER_STOP_EASE_FRAMES, so the helicopter flares to a halt on the goal instead
+	of slamming into one. The nose is a separate choice: on the target when there is one, and while
+	mid-flight banking with meaningful heading error turned into the flight along the bank rather than
+	at the goal (unless velocity is already on the goal bearing). Only a hop of TURN_INTO_FLIGHT_MIN_DIST
+	or less is flown backwards or sideways with the nose left where it is; a turn that has started
+	inside a longer move carries on until the helicopter is over its goal. A helicopter fighting with
+	a gun that reaches its target without the nose turns into the flight only while the goal is more
+	than FIGHTING_TURN_SECONDS out at full speed and FIGHTING_TURN_MIN_DIST away, so a short pull-back
+	or slide keeps its nose and its missiles on the target; faceTarget and that short fighting case
+	keep the nose on the target even while the path banks.
 */
 #define HELICOPTER_STOP_EASE_FRAMES ((Real)(ConvertRetailFrames(6.0f)))	// the planned braking fades out over about this many frames
 #define HELICOPTER_YAW_EASE_FRAMES ((Real)(ConvertRetailFrames(10.0f)))	// frames for the nose to wind up to TurnRate, or back down from it
@@ -2868,6 +2957,10 @@ void Locomotor::moveTowardsPositionHover(Object* obj, PhysicsBehavior *physics, 
 #define HELICOPTER_VELOCITY_FRAMES ((Real)(ConvertRetailFrames(4.0f)))	// a velocity error is asked back over about this many frames
 // the stop is planned this many frames of travel early, for the braking to build up in
 #define HELICOPTER_STOP_LEAD_FRAMES ((Real)(HELICOPTER_ACCEL_EASE_FRAMES * 0.5f + HELICOPTER_VELOCITY_FRAMES))
+#define HELICOPTER_BANK_NEAR_STILL_SHARE 0.5f	// below half of maxSpeed the path steers straight at the goal; no mid-flight bank
+#define HELICOPTER_BANK_YAW_SHARE 0.35f	// share of TurnRate for mid-flight path banking; curve radius scales with speed
+#define HELICOPTER_NOSE_ON_GOAL_HEADING 0.05f	// below this heading error mid-flight banking may point the nose at the goal
+#define HELICOPTER_NOSE_ALONG_BANK_DIST 100.0f	// how far ahead of the helicopter the nose-into-flight point sits
 
 Real Locomotor::getHelicopterStopDecel(BodyDamageType condition) const
 {
@@ -2893,27 +2986,6 @@ void Locomotor::moveTowardsPositionHelicopter(Object* obj, PhysicsBehavior *phys
 	const Coord3D *pos = obj->getPosition();
 	const Coord3D *vel = physics->getVelocity();
 	Real speed = sqrt(sqr(vel->x) + sqr(vel->y));
-	const Coord3D *noseToward = NULL;
-	Real rateShare = 1.0f;
-	if (faceTarget)
-	{
-		if (fabs(faceTarget->x - pos->x) > TOO_CLOSE_TO_AIM || fabs(faceTarget->y - pos->y) > TOO_CLOSE_TO_AIM)
-			noseToward = faceTarget;
-	}
-	else if (fighting ? onPathDistToGoal > maxSpeed * LOGICFRAMES_PER_GAME_SECOND * FIGHTING_TURN_SECONDS && onPathDistToGoal > FIGHTING_TURN_MIN_DIST
-					 : onPathDistToGoal > TURN_INTO_FLIGHT_MIN_DIST
-						 || (m_yawRate != 0.0f && (fabs(goalPos.x - pos->x) > TOO_CLOSE_TO_AIM || fabs(goalPos.y - pos->y) > TOO_CLOSE_TO_AIM)))
-	{
-		/* The nose comes round as the speed builds, at TURN_INTO_FLIGHT_FROM_HOVER of TurnRate from
-			 a hover and all of it at full speed. At full TurnRate a Comanche swings 180 degrees before
-			 it has gone 30, and the turn reads as done on the spot. A nose still turning when the goal
-			 comes within TURN_INTO_FLIGHT_MIN_DIST keeps turning, or a hop a little longer than that
-			 would stop its turn halfway and come in sideways. */
-		noseToward = &goalPos;
-		if (speed < maxSpeed)
-			rateShare = TURN_INTO_FLIGHT_FROM_HOVER + (1.0f - TURN_INTO_FLIGHT_FROM_HOVER) * speed / maxSpeed;
-	}
-	physics->setTurning(turnHelicopter(obj, noseToward, rateShare));
 
 	Real goalSpeed = desiredSpeed;
 	if (!getFlag(NO_SLOW_DOWN_AS_APPROACHING_DEST))
@@ -2933,18 +3005,105 @@ void Locomotor::moveTowardsPositionHelicopter(Object* obj, PhysicsBehavior *phys
 			goalSpeed = stopSpeed;
 	}
 
-	Real wantX = 0.0f;
-	Real wantY = 0.0f;
 	Real dx = goalPos.x - pos->x;
 	Real dy = goalPos.y - pos->y;
 	Real dist = sqrt(dx*dx + dy*dy);
+	Real wantX = 0.0f;
+	Real wantY = 0.0f;
+	Real bankAngle = 0.0f;
+	Bool midFlightBank = FALSE;
 	if (dist > 0.001f)
 	{
 		wantX = dx * goalSpeed / dist;
 		wantY = dy * goalSpeed / dist;
+		if (speed > maxSpeed * HELICOPTER_BANK_NEAR_STILL_SHARE)
+		{
+			Real velAngle = ATan2(vel->y, vel->x);
+			Real goalAngle = ATan2(dy, dx);
+			Real turn = stdAngleDiff(goalAngle, velAngle);
+			Real maxBank = getMaxTurnRate(bdt) * HELICOPTER_BANK_YAW_SHARE;
+			if (turn > maxBank)
+				turn = maxBank;
+			else if (turn < -maxBank)
+				turn = -maxBank;
+			bankAngle = velAngle + turn;
+			midFlightBank = TRUE;
+		}
 	}
 
-	steerHelicopter(obj, physics, wantX, wantY);
+	const Coord3D *noseToward = NULL;
+	Coord3D noseFlight;
+	Real rateShare = 1.0f;
+	const Bool shortFightingKeepNose = fighting
+		&& !(onPathDistToGoal > maxSpeed * LOGICFRAMES_PER_GAME_SECOND * FIGHTING_TURN_SECONDS
+			 && onPathDistToGoal > FIGHTING_TURN_MIN_DIST);
+	if (faceTarget)
+	{
+		if (fabs(faceTarget->x - pos->x) > TOO_CLOSE_TO_AIM || fabs(faceTarget->y - pos->y) > TOO_CLOSE_TO_AIM)
+			noseToward = faceTarget;
+	}
+	else if (shortFightingKeepNose)
+	{
+		// nose stays where it is so missiles stay on the target through a short pull-back or slide
+	}
+	else if (midFlightBank)
+	{
+		Real velAngle = ATan2(vel->y, vel->x);
+		Real goalAngle = ATan2(dy, dx);
+		if (fabs(stdAngleDiff(goalAngle, velAngle)) < HELICOPTER_NOSE_ON_GOAL_HEADING)
+			noseToward = &goalPos;
+		else
+		{
+			noseFlight.x = pos->x + Cos(bankAngle) * HELICOPTER_NOSE_ALONG_BANK_DIST;
+			noseFlight.y = pos->y + Sin(bankAngle) * HELICOPTER_NOSE_ALONG_BANK_DIST;
+			noseFlight.z = pos->z;
+			noseToward = &noseFlight;
+		}
+		if (noseToward && speed < maxSpeed)
+			rateShare = TURN_INTO_FLIGHT_FROM_HOVER + (1.0f - TURN_INTO_FLIGHT_FROM_HOVER) * speed / maxSpeed;
+	}
+	else if (fighting ? onPathDistToGoal > maxSpeed * LOGICFRAMES_PER_GAME_SECOND * FIGHTING_TURN_SECONDS && onPathDistToGoal > FIGHTING_TURN_MIN_DIST
+					 : onPathDistToGoal > TURN_INTO_FLIGHT_MIN_DIST
+						 || (m_yawRate != 0.0f && (fabs(goalPos.x - pos->x) > TOO_CLOSE_TO_AIM || fabs(goalPos.y - pos->y) > TOO_CLOSE_TO_AIM)))
+	{
+		/* The nose comes round as the speed builds, at TURN_INTO_FLIGHT_FROM_HOVER of TurnRate from
+			 a hover and all of it at full speed. At full TurnRate a Comanche swings 180 degrees before
+			 it has gone 30, and the turn reads as done on the spot. A nose still turning when the goal
+			 comes within TURN_INTO_FLIGHT_MIN_DIST keeps turning, or a hop a little longer than that
+			 would stop its turn halfway and come in sideways. */
+		noseToward = &goalPos;
+		if (speed < maxSpeed)
+			rateShare = TURN_INTO_FLIGHT_FROM_HOVER + (1.0f - TURN_INTO_FLIGHT_FROM_HOVER) * speed / maxSpeed;
+	}
+	physics->setTurning(turnHelicopter(obj, noseToward, rateShare));
+
+	if (midFlightBank)
+	{
+		Real newSpeed = speed;
+		if (goalSpeed > speed)
+		{
+			newSpeed += getMaxAcceleration(bdt);
+			if (newSpeed > goalSpeed)
+				newSpeed = goalSpeed;
+		}
+		else
+		{
+			newSpeed -= getHelicopterStopDecel(bdt);
+			if (newSpeed < goalSpeed)
+				newSpeed = goalSpeed;
+		}
+
+		Real mass = physics->getMass();
+		Coord3D force;
+		force.x = mass * (Cos(bankAngle) * newSpeed - vel->x);
+		force.y = mass * (Sin(bankAngle) * newSpeed - vel->y);
+		force.z = 0.0f;
+		m_driveAccelX = 0.0f;
+		m_driveAccelY = 0.0f;
+		physics->applyMotiveForce(&force);
+	}
+	else
+		steerHelicopter(obj, physics, wantX, wantY);
 }
 
 //-------------------------------------------------------------------------------------------------

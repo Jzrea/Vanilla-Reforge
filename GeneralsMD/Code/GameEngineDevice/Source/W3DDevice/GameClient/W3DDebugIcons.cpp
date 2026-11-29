@@ -55,7 +55,7 @@
 #include "Common/MapObject.h"
 #include "WW3D2/dx8wrapper.h"
 
-#if defined _DEBUG || defined _INTERNAL
+#if 1 // TEMP formation-slot debug — remove later
 
 // Texturing, no zbuffer, disabled zbuffer write, primary gradient, alpha blending
 #define SC_OPAQUE ( SHADE_CNST(ShaderClass::PASS_ALWAYS, ShaderClass::DEPTH_WRITE_DISABLE, ShaderClass::COLOR_WRITE_ENABLE, ShaderClass::SRCBLEND_ONE, \
@@ -323,4 +323,4 @@ void W3DDebugIcons::Render(RenderInfoClass & rinfo)
 	}
 }
 
-#endif // _DEBUG or _INTERNAL
+#endif // TEMP formation-slot debug — remove later

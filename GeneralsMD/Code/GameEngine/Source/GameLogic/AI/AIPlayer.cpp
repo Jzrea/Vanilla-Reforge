@@ -3371,6 +3371,8 @@ Object *AIPlayer::findFactoryOnList(const ThingTemplate *thing, Bool busyOK)
 // ------------------------------------------------------------------------------------------------
 static Bool sideCanNeverField( const Player *player, const ThingTemplate *thing )
 {
+	if( AIModMap::isNativeSide( player, thing->getDefaultOwningSide() ) )
+		return FALSE;
 	const AsciiString &side = player->getSide();
 	return thing->getDefaultOwningSide() != side && TheThingFactory->sideBorrowsTemplates( side ) &&
 		TheThingFactory->findSideReskin( thing, side ) == NULL;
@@ -12483,7 +12485,9 @@ static void doctrineRoster( const AsciiString &side, Int mod, std::vector<const 
 {
 	for( const ThingTemplate *building = TheThingFactory->firstTemplate(); building; building = building->friend_getNextTemplate() )
 	{
-		if( !building->isKindOf( KINDOF_STRUCTURE ) || building->getModIndex() != mod || building->getDefaultOwningSide() != side )
+		const AsciiString &owningSide = building->getDefaultOwningSide();
+		if( !building->isKindOf( KINDOF_STRUCTURE ) || building->getModIndex() != mod ||
+				(owningSide != side && !AIModMap::isNativeSideForPlayerSide( side, owningSide )) )
 			continue;
 		const CommandSet *commandSet = TheCommandStore->findCommandSet( building->friend_getCommandSetString() );
 		for( Int i = 0; commandSet && i < MAX_COMMANDS_PER_SET; ++i )
@@ -24740,6 +24744,8 @@ Bool AIPlayer::isForeignTemplate( const ThingTemplate *tmpl ) const
 		return FALSE;
 	const AsciiString &side = tmpl->getDefaultOwningSide();
 	if( side.isEmpty() )
+		return FALSE;
+	if( AIModMap::isNativeSide( m_player, side ) )
 		return FALSE;
 	AsciiString base = side;
 	for( Int i = 0; i < ThePlayerTemplateStore->getPlayerTemplateCount(); ++i )

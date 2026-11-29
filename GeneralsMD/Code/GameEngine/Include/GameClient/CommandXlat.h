@@ -77,7 +77,7 @@ private:
 	Bool m_formationFacingDragRight;	///< which button finishes the facing drag
 	ICoord2D m_facingDragAnchor;
 
-	// Timed move gesture on the order-drag button: early drag pans; hold 0.25s then facing drag.
+	// Timed move gesture on the order-drag button: early drag pans; hold 0.2s then facing drag.
 	Bool m_moveGestureArmed;
 	Bool m_moveGestureRight;
 	ICoord2D m_moveGestureAnchor;
@@ -177,7 +177,7 @@ extern Bool Command_suppressRightPanForFacing( Bool orderDragButton, Bool wantsD
 /** armFormationDrag facing branch: wants facing, movable selection, no GUI command waiting. */
 extern Bool Command_formationFacingDragArmed( Bool wantsFacing, Bool haveMovable, Bool guiPending );
 
-/** Timed move gesture: 0.25s hold on the order-drag button before facing arms (wall ms at press). */
+/** Timed move gesture: 0.2s hold on the order-drag button before facing arms (wall ms at press). */
 extern const UnsignedInt MOVE_FACING_HOLD_MS;
 
 enum MoveGestureMode

@@ -661,7 +661,7 @@ Bool W3DTerrainVisual::load( AsciiString filename )
 	// add our terrain render object to the scene
 	W3DDisplay::m_3DScene->Add_Render_Object( m_terrainRenderObject );
 
-#if defined _DEBUG || defined _INTERNAL
+#if 1 // TEMP formation-slot debug — remove later
 	// Icon drawing utility object for pathfinding.
 	W3DDebugIcons *icons = NEW W3DDebugIcons;
  	W3DDisplay::m_3DScene->Add_Render_Object( icons );

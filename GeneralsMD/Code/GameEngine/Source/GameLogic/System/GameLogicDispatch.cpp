@@ -1539,15 +1539,20 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 		{
 			Coord3D dest = msg->getArgument( 0 )->location;
 			Real angle = msg->getArgument( 1 )->real;
+			Real width = 0.0f;
+			Real depth = PATHFIND_CELL_SIZE_F;
+			if (msg->getArgumentCount() > 2)
+				width = msg->getArgument( 2 )->real;
+			if (msg->getArgumentCount() > 3)
+				depth = msg->getArgument( 3 )->real;
 
 			if (currentlySelectedGroup == NULL)
 				break;
 
 			currentlySelectedGroup->releaseWeaponLockForGroup( LOCKED_TEMPORARILY );
 
-			std::vector<FormationID> formationIds;
+			std::vector<Object *> movers;
 			const VecObjectID& ids = currentlySelectedGroup->getAllIDs();
-			formationIds.reserve( ids.size() );
 			for (VecObjectID::const_iterator it = ids.begin(); it != ids.end(); ++it)
 			{
 				Object *obj = TheGameLogic->findObjectByID( *it );
@@ -1559,33 +1564,130 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 					continue;
 				if (obj->isDisabledByType( DISABLED_HELD ))
 					continue;
+				movers.push_back( obj );
+			}
+
+			if (movers.empty())
+				break;
+
+			const Int count = (Int)movers.size();
+			std::vector<Coord3D> positions( count );
+			std::vector<Real> baselineFacings( count );
+			std::vector<FormationID> formationIds;
+			formationIds.reserve( count );
+			std::vector<Int> unformedIndices;
+			unformedIndices.reserve( count );
+			for (Int i = 0; i < count; ++i)
+			{
+				Object *obj = movers[ i ];
+				positions[ i ] = *obj->getPosition();
+				baselineFacings[ i ] = obj->getFormationFacing();
 				formationIds.push_back( obj->getFormationID() );
+				if (obj->getFormationID() == NO_FORMATION_ID)
+					unformedIndices.push_back( i );
+			}
+
+			const Int unformedCount = (Int)unformedIndices.size();
+			std::vector< Object * > unformedMoverPtrs;
+			std::vector< Coord3D > unformedPackGoals;
+			if (unformedCount >= 2)
+			{
+				unformedMoverPtrs.reserve( unformedCount );
+				unformedPackGoals.resize( unformedCount );
+				for (Int j = 0; j < unformedCount; ++j)
+					unformedMoverPtrs.push_back( movers[ unformedIndices[ j ] ] );
+				AI_facingDragAutoFormationPackForMovers( &dest, angle, width, &unformedMoverPtrs.front(), unformedCount,
+																								 &unformedPackGoals.front() );
 			}
 
 			const FormationID sharedFormation = AI_sharedFormationID(
-				formationIds.empty() ? NULL : &formationIds.front(), (Int)formationIds.size() );
+				formationIds.empty() ? NULL : &formationIds.front(), count );
 
 			if (sharedFormation != NO_FORMATION_ID)
 				AI_applyFormationFacingToID( sharedFormation, thisPlayer, angle );
 			else
 			{
-				for (VecObjectID::const_iterator it = ids.begin(); it != ids.end(); ++it)
+				std::vector<FormationID> appliedFormationIds;
+				appliedFormationIds.reserve( count );
+				for (Int i = 0; i < count; ++i)
 				{
-					Object *obj = TheGameLogic->findObjectByID( *it );
-					if (!obj || obj->getControllingPlayer() != thisPlayer)
-						continue;
-					if (obj->isKindOf( KINDOF_IMMOBILE ))
-						continue;
-					AIUpdateInterface *ai = obj->getAIUpdateInterface();
-					if (ai == NULL)
-						continue;
-					if (obj->isDisabledByType( DISABLED_HELD ))
-						continue;
-					ai->setPendingFormationFacing( angle );
+					Object *obj = movers[ i ];
+					const FormationID moverFormation = obj->getFormationID();
+					if (moverFormation != NO_FORMATION_ID)
+					{
+						Bool alreadyApplied = FALSE;
+						for (size_t k = 0; k < appliedFormationIds.size(); ++k)
+						{
+							if (appliedFormationIds[ k ] == moverFormation)
+							{
+								alreadyApplied = TRUE;
+								break;
+							}
+						}
+						if (!alreadyApplied)
+						{
+							appliedFormationIds.push_back( moverFormation );
+							AI_applyFormationFacingToID( moverFormation, thisPlayer, angle );
+						}
+					}
+					else
+					{
+						AIUpdateInterface *ai = obj->getAIUpdateInterface();
+						if (ai)
+						{
+							const Bool alreadyMoving = ai->isMoving() || ai->isWaitingForPath();
+							AI_armFormationMoveFacingPending( obj, ai, angle, alreadyMoving );
+						}
+					}
 				}
 			}
 
-			currentlySelectedGroup->groupMoveToPosition( &dest, false, CMD_FROM_PLAYER );
+			for (Int i = 0; i < count; ++i)
+			{
+				Object *obj = movers[ i ];
+				AIUpdateInterface *ai = obj->getAIUpdateInterface();
+				if (ai == NULL)
+					continue;
+
+				TheAI->pathfinder()->removeGoal( obj );
+
+				Coord3D goal;
+				if (obj->getFormationID() != NO_FORMATION_ID)
+				{
+					Coord2D storedOffset;
+					obj->getFormationOffset( &storedOffset );
+					AI_facingDragGoalFromFormationOffset( &dest, angle, &storedOffset, obj->getFormationFacing(), &goal );
+				}
+				else if (unformedCount >= 2)
+				{
+					Int packIndex = 0;
+					for (; packIndex < unformedCount; ++packIndex)
+					{
+						if (unformedIndices[ packIndex ] == i)
+							break;
+					}
+					if (packIndex < unformedCount)
+						goal = unformedPackGoals[ packIndex ];
+					else
+						goal = dest;
+				}
+				else
+					goal = dest;
+				goal.z = AI_formationAirborneDestZ( obj, TheTerrainLogic->getGroundHeight( goal.x, goal.y ) );
+
+				TheAI->pathfinder()->adjustDestination( obj, ai->getLocomotorSet(), &goal, NULL );
+				const Bool alreadyMoving = ai->isMoving() || ai->isWaitingForPath();
+				if (obj->getFormationID() != NO_FORMATION_ID)
+					AI_issueFormationGroundMove( obj, ai, &goal, NULL, 0, CMD_FROM_PLAYER, alreadyMoving );
+				else
+				{
+					ai->aiMoveToPosition( &goal, CMD_FROM_PLAYER );
+					AI_armFormationMoveFacingPending( obj, ai, angle, alreadyMoving );
+				}
+			}
+
+			if (unformedCount >= 2 && !unformedMoverPtrs.empty())
+				AI_facingDragApplyUnformedMovePace( &unformedMoverPtrs.front(), unformedCount );
 			break;
 		}
 

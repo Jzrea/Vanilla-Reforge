@@ -555,6 +555,23 @@ public:
 	Bool hasPendingFormationFacing( void ) const { return m_hasPendingFormationFacing; }
 	Real getPendingFormationFacing( void ) const { return m_pendingFormationFacing; }
 
+	/** Formation depart-facing: face travel heading before marching (from still). */
+	void setPendingFormationDepartFacing( Real facing )
+		{ m_pendingFormationDepartFacing = facing; m_hasPendingFormationDepartFacing = TRUE; }
+	void clearPendingFormationDepartFacing( void ) { m_hasPendingFormationDepartFacing = FALSE; }
+	Bool hasPendingFormationDepartFacing( void ) const { return m_hasPendingFormationDepartFacing; }
+	Real getPendingFormationDepartFacing( void ) const { return m_pendingFormationDepartFacing; }
+	Bool isFormationDepartFacing( void ) const { return m_hasPendingFormationDepartFacing; }
+
+	/** From-still pivot-then-translate: march goal deferred until pack is pivot-ready. */
+	void clearFormationPivotTranslate( void );
+	void setFormationPivotTranslate( const Coord3D *translateDest, const Coord3D *path, Int pathCount );
+	Bool hasFormationPivotTranslatePending( void ) const { return m_hasFormationPivotTranslateDest; }
+	Bool isFormationPivotPhase( void ) const { return m_hasFormationPivotTranslateDest; }
+	const Coord3D &getFormationPivotTranslateDest( void ) const { return m_formationPivotTranslateDest; }
+	Int getFormationPivotTranslatePathCount( void ) const { return m_formationPivotTranslatePathCount; }
+	const Coord3D *getFormationPivotTranslatePath( void ) const { return m_formationPivotTranslatePath; }
+
 	/** Continuous formation escort while a leader attacks, moves, or guards (Create Formation). */
 	void startFormationEscort( ObjectID leaderID,
 			FormationEscortKind kind = FORMATION_ESCORT_ATTACK,
@@ -937,6 +954,12 @@ private:
 	Bool				m_hasPendingLane;						///< False when nobody handed us one and we have to measure our own.
 	Real				m_pendingFormationFacing;		///< Heading to take up when a formation move ends.
 	Bool				m_hasPendingFormationFacing;///< Cleared when the arrive-facing step completes.
+	Real				m_pendingFormationDepartFacing;	///< Heading to face before a from-still formation march.
+	Bool				m_hasPendingFormationDepartFacing;///< Cleared when depart-facing completes.
+	Coord3D			m_formationPivotTranslateDest;	///< Click-phase destination after pivot (world).
+	Bool				m_hasFormationPivotTranslateDest;///< From-still pivot-then-go flow is active.
+	Int					m_formationPivotTranslatePathCount;///< Follow-path waypoint count (0 = point move).
+	Coord3D			m_formationPivotTranslatePath[ MAX_WAYPOINTS ];///< Waypoints for translate after pivot.
 	ObjectID			m_formationEscortLeaderID;	///< Leader for continuous formation escort.
 	UnsignedInt		m_formationEscortNextUpdate;///< Next frame to retarget escort slot goal.
 	FormationEscortKind	m_formationEscortKind;		///< Attack, move, or guard escort behavior.

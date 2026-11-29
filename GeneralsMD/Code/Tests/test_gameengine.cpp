@@ -68,6 +68,7 @@
 #include "Common/RandomValue.h"
 #include "Common/GameCommon.h"
 #include "GameLogic/Damage.h"
+#include "GameLogic/FormationController.h"
 #include "GameLogic/Locomotor.h"
 #include "GameNetwork/RankPointValue.h"
 #include "GameClient/ChromaKeyboard.h"
@@ -3167,26 +3168,119 @@ TEST(a_formation_line_carries_the_armed_order)
 /* AIGroup.cpp: groupSetFormationFacing rotates each offset by the delta before it moves the group. */
 extern void AI_rotateFormationOffset( Coord2D *offset, Real deltaRadians );
 extern Real AI_averageFormationFacing( const Real *angles, Int count );
+extern Bool AI_facingDragSelectionCenter( const Coord3D *positions, Int count, Coord3D *centerOut );
+extern void AI_facingDragGoalFromSelection( const Coord3D *dest, Real newFacing, const Coord3D *positions,
+																										const Real *baselineFacings, Int count, Int index, Coord3D *goalOut );
+extern Real AI_facingDragWorldDragLength( const Coord3D *dest, const Coord3D *cursorWorld );
+extern void AI_facingDragWidthDepthFromDelta( const Coord3D *dest, const Coord3D *cursorWorld, Real facing,
+																										Real *widthOut, Real *depthOut );
+extern Real AI_facingDragAutoFormationSpacing( const Real *radiiMajor, Int count, Real padding );
+extern Int AI_facingDragAutoFormationCols( Real widthEnvelope, Real spacing, Int count );
+extern Int AI_facingDragAutoFormationRows( Int count, Int cols );
+extern Int AI_facingDragAutoFormationRoleWeightValue( Int roleWeight );
+extern void AI_facingDragAutoFormationSortOrder( const Real *weaponRanges, const Int *roleWeights, Int count,
+																									 Int orderOut[] );
+extern void AI_facingDragAutoFormationSlotGoal( const Coord3D *dest, Real facing, Real spacing, Int cols, Int row, Int col,
+																									 Coord3D *goalOut );
+extern Bool AI_facingDragAutoFormationPackGoals( const Coord3D *dest, Real facing, Real widthEnvelope,
+																									 const Coord3D *positions, const Real *weaponRanges, const Int *roleWeights,
+																									 const Real *majorRadii, Int count, Coord3D *goalsOut );
+extern Int AI_facingDragAutoFormationColsLegacy( Real width, Real depth, Int count, Real spacing );
+extern void AI_facingDragAutoFormationGoal( const Coord3D *dest, Real facing, Real width, Real depth, Int count,
+																										Int rankIndex, Coord3D *goalOut );
+extern void AI_facingDragAutoLineGoal( const Coord3D *dest, Real facing, Real width, Int count, Int rankIndex,
+																										Coord3D *goalOut );
+extern void AI_facingDragRankByLateral( const Coord3D *positions, Int count, Real facing, Int rankOut[] );
+extern void AI_facingDragGoalFromFormationOffset( const Coord3D *dest, Real newFacing, const Coord2D *storedOffset,
+																										Real baselineFacing, Coord3D *goalOut );
+extern Real AI_formationTravelFacing( const Coord3D *from, const Coord3D *to );
+extern Bool AI_formationTravelFacingLongEnough( Real distSqr );
 extern FormationID AI_sharedFormationID( const FormationID *ids, Int count );
 extern void AI_formationEscortSlotPos( const Coord3D *leaderPos, const Coord2D *leaderOffset, const Coord2D *mateOffset,
 																										Real formationFacing, Coord3D *goalOut );
 extern Real AI_formationEscortAheadSpeedFactor( const Coord3D *matePos, const Coord3D *slotPos, Real formationFacing,
 																							Real mateHeading );
+extern Real AI_formationEscortDesiredSpeed( Real leaderSpeed, Real alongSlot, Real aheadFactor );
+extern Real AI_formationAssembleSpeedFactor( const Coord3D *matePos, const Coord3D *slotPos, Real formationFacing );
 extern void AI_formationWorldSlot( const Coord3D *center, const Coord2D *unitOffset, Coord3D *slotOut );
 extern Bool AI_formationNeedsMatePass( const Coord3D *myPos, const Coord3D *myGoal, const Coord3D *otherPos,
 																			const Coord3D *otherGoal );
+extern Bool AI_formationReformingMatePass( const Coord3D *myPos, const Coord3D *myGoal, Bool myPivotPhase,
+	Bool myOffSlot, const Coord3D *otherPos, const Coord3D *otherGoal, Bool otherPivotPhase, Bool otherOffSlot );
 extern void AI_formationDestFromPrimary( const Coord3D *click, const Coord2D *primaryOffset, const Coord2D *mateOffset,
 																	Real formationFacing, Coord3D *mateDestOut );
+extern Real AI_formationSlotSlack( void );
+extern Bool AI_formationWithinSlotSlack( const Coord3D *matePos, const Coord3D *slotPos );
+extern Bool AI_formationSkipCrowdThrottle( const Coord3D *myPos, const Coord3D *myGoal, const Coord3D *otherPos,
+																					const Coord3D *otherGoal );
 extern Real AI_formationAirborneDestZ( const Object *unit, Real groundZAtDest );
 extern Real AI_formationAirborneSlotZ( const Object *unit, const Object *leader, Real groundZAtSlot );
 extern void AI_refreshFormationMovePace( Object *obj, AIUpdateInterface *ai );
+extern Real AI_formationLivingPaceFromSpeeds( const Real *speeds, Int count );
+extern Real AI_formationMateAlongRelativeSlot( const Coord3D *matePos, const Coord3D *slotPos, Real formationFacing );
+extern Real AI_formationPrimaryWaitFactor( const Real *mateAlongValues, Int count );
+extern Real AI_formationPackRemainXY( const Coord3D *pos, const Coord3D *goal );
+extern Real AI_formationPackMedianRemain( const Real *remains, Int count );
+extern Real AI_formationPackProgressSpeedFactor( Real remain, Real medianRemain );
 extern Real AI_airborneFormationSpacing( void );
 extern Int AI_airborneFormationLayoutCount( void );
+extern Int AI_airborneFormationHeliLayoutCount( void );
 extern UnsignedByte AI_airborneFormationLayoutCycle( UnsignedByte layout );
+extern UnsignedByte AI_airborneFormationLayoutCycle( UnsignedByte layout, Bool includeNone );
 extern const char *AI_airborneFormationLayoutName( UnsignedByte layout );
+extern Bool AI_airborneFormationLayoutIsNone( UnsignedByte layout );
 extern void AI_airborneFormationOffset( UnsignedByte layout, Int slotIndex, Int count, Real spacing,
 																	Coord2D *offsetOut );
+extern void AI_airborneFormationNoneOffset( const Coord3D *pos, const Coord3D *center, Coord2D *offsetOut );
+extern void Formation_rotateLocalOffset( const Coord2D *localOffset, Real heading, Coord2D *worldOffsetOut );
+extern void Formation_slotWorldPosition( const FormationReference *reference, const Coord2D *localOffset,
+																			 Coord3D *positionOut );
+extern void Formation_slotWorldVelocity( const FormationReference *reference, const Coord2D *localOffset,
+																			 Coord3D *velocityOut );
+extern Real Formation_slotSpeedOnOrbit( Real orbitRadius, Real referenceSpeed, FormationOrbitDirection direction,
+																			 const Coord2D *localOffset );
+extern Bool Formation_memberReadyAtSlot( const FormationMemberPose *member, const FormationSlotTarget *slot,
+																			 const FormationReadinessTolerances *tolerances );
+extern Coord3D Formation_guidanceDesiredVelocity( const Coord3D *currentPos, const FormationSlotTarget *slot,
+																								Real positionGain );
+extern FormationReference Formation_sampleOrbitReference( const FormationOrbit *orbit, Real speed, Real lookaheadSeconds );
 extern Bool AI_objectQualifiesForAirborneFormation( const Object *obj );
+extern Bool AI_formationJetLeaderKeepsMoveEscort( const Object *leader );
+extern Bool AI_formationHeliLeaderKeepsMoveEscort( const Object *leader );
+extern Bool AI_formationEscortHoldStationAllowed( Bool airborneMoveEscort, Bool leaderStillGoing,
+																									Bool withinSlotSlack, Bool jetOrbitHold );
+extern Bool AI_formationIdleLeaderHoldMoveEscort( Bool jetKeeps, Bool heliKeeps );
+extern Bool AI_formationJetOrbitHoldNeedsHardRetarget( Bool jetOrbitHold, Bool effectivelyMoving );
+extern Real AI_formationJetOrbitHoldDesiredSpeed( Real cruiseSpeed, Real alongSlot, Real escortSlack,
+																									Real minSpeed );
+extern Real AI_formationJetOrbitHoldRadiusLimit( Real leaderOrbitRadius, Real mateMinTurnRadius,
+																								 Real formationExtent );
+extern void AI_formationJetOrbitHoldParallelCenter( const Coord3D *orbitCenter, const Coord2D *leaderOffset,
+																									const Coord2D *mateOffset, Real formationFacing, Coord3D *mateCenterOut );
+extern void AI_formationJetOrbitHoldSharedStation( const Coord3D *orbitCenter, Real packRadius, const Coord3D *leaderPos,
+																								const Coord2D *leaderOffset, const Coord2D *mateOffset, Real formationFacing,
+																								Coord3D *stationOut );
+extern void AI_formationJetOrbitHoldStationGoal( const Coord3D *orbitCenter, Real packRadius, Real stationAngle,
+																								Coord3D *goalOut );
+extern void AI_formationJetOrbitHoldPackGoal( const Coord3D *matePos, const Coord3D *mateCenter, Real packRadius,
+																						 Coord3D *goalOut );
+extern void AI_formationJetOrbitHoldClampGoal( const Coord3D *orbitCenter, Real orbitRadiusLimit,
+																						 Coord3D *goalInOut );
+extern Real AI_formationJetOrbitHoldSteerTurnRadius( Real instTurnRadius, Real orbitRadiusLimit );
+extern void AI_formationJetSlotSteerGoal( const Coord3D *matePos, const Coord3D *slotPos, Real unitForward,
+																					Real turnRadius, Coord3D *goalOut );
+extern Bool AI_formationEscortNeedsHardRetarget( const Coord3D *currentGoal, const Coord3D *newSlot );
+extern Bool AI_formationTravelFacingDeltaNeedsDefer( Real oldFacing, Real newFacing );
+extern Bool AI_formationDepartFacingNeeded( Real unitOrient, Real formationFacing );
+extern Bool AI_formationShouldBankNotDepartFace( Bool alreadyMoving );
+extern Bool AI_formationTrackedPreferReverse( Real goalCos );
+extern Bool AI_trackedShouldReverseToGoal( Real goalCos, Real goalSin, Real dist, Real turnRate, Real maxSpeed );
+extern Int AI_formationPivotDepartFaceMode( Bool onPivotSlot, Bool canTurnInPlace );
+extern Real AI_formationPivotSlotCenterSlack( void );
+extern Bool AI_formationWithinPivotSlotCenter( const Coord3D *matePos, const Coord3D *slotPos );
+extern Bool AI_formationPivotAlignDriveReady( const Coord3D *unitPos, const Coord3D *slot,
+	Real unitForward, Real departFacing, Real slotSlack );
+extern Bool AI_formationSlotApproachShouldSlowNotReverse( Real unitForward, const Coord2D *toSlot, Bool mateAhead );
 extern Bool AI_shouldCreateAirborneFormationOnCycle( FormationID sharedId, Int airborneSelectionCount,
 																										Bool allAirborne );
 
@@ -3241,6 +3335,322 @@ TEST(formation_create_averages_member_orientations)
 {
 	const Real angles[2] = { 0.0f, PI / 2.0f };
 	CHECK_NEAR( AI_averageFormationFacing( angles, 2 ), PI / 4.0f, 0.0001f );
+}
+
+TEST(formation_travel_facing_west_to_east_is_zero)
+{
+	Coord3D from;
+	from.x = 0.0f;
+	from.y = 0.0f;
+	from.z = 0.0f;
+	Coord3D to;
+	to.x = 100.0f;
+	to.y = 0.0f;
+	to.z = 0.0f;
+	CHECK_NEAR( AI_formationTravelFacing( &from, &to ), 0.0f, 0.0001f );
+}
+
+TEST(formation_travel_facing_south_to_north_is_half_pi)
+{
+	Coord3D from;
+	from.x = 0.0f;
+	from.y = 0.0f;
+	from.z = 0.0f;
+	Coord3D to;
+	to.x = 0.0f;
+	to.y = 100.0f;
+	to.z = 0.0f;
+	CHECK_NEAR( AI_formationTravelFacing( &from, &to ), PI / 2.0f, 0.0001f );
+}
+
+TEST(formation_travel_facing_near_zero_displacement_not_long_enough)
+{
+	CHECK( !AI_formationTravelFacingLongEnough( 0.0f ) );
+	CHECK( !AI_formationTravelFacingLongEnough( 1.0f ) );
+}
+
+/* AIGroup.cpp: hold-to-direct goals from selection centroid, not formation-center placement. */
+TEST(facing_drag_single_unit_goal_is_dest)
+{
+	Coord3D pos;
+	pos.x = 10.0f;
+	pos.y = 20.0f;
+	pos.z = 0.0f;
+	Coord3D dest;
+	dest.x = 100.0f;
+	dest.y = 200.0f;
+	dest.z = 5.0f;
+	const Real baselines[1] = { PI / 3.0f };
+	Coord3D goal;
+	AI_facingDragGoalFromSelection( &dest, PI / 2.0f, &pos, baselines, 1, 0, &goal );
+	CHECK_NEAR( goal.x, dest.x, 0.0001f );
+	CHECK_NEAR( goal.y, dest.y, 0.0001f );
+	CHECK_NEAR( goal.z, dest.z, 0.0001f );
+}
+
+TEST(facing_drag_selection_center_two_unit_midpoint)
+{
+	Coord3D positions[2];
+	positions[0].x = 0.0f;
+	positions[0].y = 0.0f;
+	positions[0].z = 0.0f;
+	positions[1].x = 20.0f;
+	positions[1].y = 0.0f;
+	positions[1].z = 0.0f;
+	Coord3D center;
+	CHECK( AI_facingDragSelectionCenter( positions, 2, &center ) );
+	CHECK_NEAR( center.x, 10.0f, 0.0001f );
+	CHECK_NEAR( center.y, 0.0f, 0.0001f );
+	CHECK_NEAR( center.z, 0.0f, 0.0001f );
+}
+
+TEST(facing_drag_two_units_centroid_to_dest)
+{
+	Coord3D positions[2];
+	positions[0].x = 0.0f;
+	positions[0].y = 0.0f;
+	positions[0].z = 0.0f;
+	positions[1].x = 20.0f;
+	positions[1].y = 0.0f;
+	positions[1].z = 0.0f;
+	const Real baselines[2] = { 0.0f, 0.0f };
+	Coord3D dest;
+	dest.x = 100.0f;
+	dest.y = 0.0f;
+	dest.z = 0.0f;
+	Coord3D goal0;
+	Coord3D goal1;
+	AI_facingDragGoalFromSelection( &dest, 0.0f, positions, baselines, 2, 0, &goal0 );
+	AI_facingDragGoalFromSelection( &dest, 0.0f, positions, baselines, 2, 1, &goal1 );
+	CHECK_NEAR( goal0.x, 90.0f, 0.0001f );
+	CHECK_NEAR( goal0.y, 0.0f, 0.0001f );
+	CHECK_NEAR( goal1.x, 110.0f, 0.0001f );
+	CHECK_NEAR( goal1.y, 0.0f, 0.0001f );
+}
+
+TEST(facing_drag_two_units_rotate_90)
+{
+	Coord3D positions[2];
+	positions[0].x = 0.0f;
+	positions[0].y = 0.0f;
+	positions[0].z = 0.0f;
+	positions[1].x = 20.0f;
+	positions[1].y = 0.0f;
+	positions[1].z = 0.0f;
+	const Real baselines[2] = { 0.0f, 0.0f };
+	Coord3D dest;
+	dest.x = 100.0f;
+	dest.y = 0.0f;
+	dest.z = 0.0f;
+	Coord3D goal0;
+	Coord3D goal1;
+	AI_facingDragGoalFromSelection( &dest, PI / 2.0f, positions, baselines, 2, 0, &goal0 );
+	AI_facingDragGoalFromSelection( &dest, PI / 2.0f, positions, baselines, 2, 1, &goal1 );
+	CHECK_NEAR( goal0.x, 100.0f, 0.0001f );
+	CHECK_NEAR( goal0.y, -10.0f, 0.0001f );
+	CHECK_NEAR( goal1.x, 100.0f, 0.0001f );
+	CHECK_NEAR( goal1.y, 10.0f, 0.0001f );
+}
+
+TEST(facing_drag_world_drag_length_xy)
+{
+	Coord3D dest;
+	dest.x = 100.0f;
+	dest.y = 50.0f;
+	dest.z = 0.0f;
+	Coord3D cursor;
+	cursor.x = 100.0f;
+	cursor.y = 90.0f;
+	cursor.z = 0.0f;
+	CHECK_NEAR( AI_facingDragWorldDragLength( &dest, &cursor ), 40.0f, 0.0001f );
+}
+
+TEST(facing_drag_width_depth_from_delta_axes)
+{
+	Coord3D dest;
+	dest.x = 0.0f;
+	dest.y = 0.0f;
+	dest.z = 0.0f;
+	Coord3D cursor;
+	cursor.x = 30.0f;
+	cursor.y = 25.0f;
+	cursor.z = 0.0f;
+	Real width = 0.0f;
+	Real depth = 0.0f;
+	AI_facingDragWidthDepthFromDelta( &dest, &cursor, 0.0f, &width, &depth );
+	CHECK_NEAR( width, 50.0f, 0.0001f );
+	CHECK_NEAR( depth, 60.0f, 0.0001f );
+}
+
+TEST(facing_drag_width_depth_min_clamp)
+{
+	Coord3D dest;
+	dest.x = 0.0f;
+	dest.y = 0.0f;
+	dest.z = 0.0f;
+	Coord3D cursor;
+	cursor.x = 2.0f;
+	cursor.y = 2.0f;
+	cursor.z = 0.0f;
+	Real width = 0.0f;
+	Real depth = 0.0f;
+	AI_facingDragWidthDepthFromDelta( &dest, &cursor, 0.0f, &width, &depth );
+	CHECK_NEAR( width, PATHFIND_CELL_SIZE_F, 0.0001f );
+	CHECK_NEAR( depth, PATHFIND_CELL_SIZE_F, 0.0001f );
+}
+
+TEST(facing_drag_auto_formation_spacing_from_max_radius)
+{
+	const Real radii[3] = { 5.0f, 12.0f, 8.0f };
+	const Real S = AI_facingDragAutoFormationSpacing( radii, 3, -1.0f );
+	const Real expectedBody = 2.0f * 12.0f;
+	const Real expectedPadding = 0.15f * expectedBody;
+	CHECK_NEAR( S, expectedBody + expectedPadding, 0.0001f );
+	CHECK( S != 20.0f / 2.0f ); /* not width/(N-1) */
+}
+
+TEST(facing_drag_auto_formation_cols_wider_envelope_more_columns)
+{
+	const Real radii[1] = { 5.0f };
+	const Real S = AI_facingDragAutoFormationSpacing( radii, 1, 0.0f );
+	const Int colsNarrow = AI_facingDragAutoFormationCols( S * 1.5f, S, 6 );
+	const Int colsWide = AI_facingDragAutoFormationCols( S * 4.0f, S, 6 );
+	CHECK( colsWide > colsNarrow );
+	CHECK( colsNarrow >= 1 );
+}
+
+TEST(facing_drag_auto_formation_rows_narrow_envelope_multi_row)
+{
+	const Real radii[1] = { 5.0f };
+	const Real S = AI_facingDragAutoFormationSpacing( radii, 1, 0.0f );
+	const Int cols = AI_facingDragAutoFormationCols( S * 1.2f, S, 6 );
+	const Int rows = AI_facingDragAutoFormationRows( 6, cols );
+	CHECK( rows > 1 );
+}
+
+TEST(facing_drag_auto_formation_sort_range_then_role)
+{
+	const Real ranges[4] = { 100.0f, 50.0f, 50.0f, 200.0f };
+	const Int roles[4] = { 50, 100, 10, 90 };
+	Int order[4];
+	AI_facingDragAutoFormationSortOrder( ranges, roles, 4, order );
+	CHECK( order[0] == 2 );
+	CHECK( order[1] == 1 );
+	CHECK( order[2] == 0 );
+	CHECK( order[3] == 3 );
+}
+
+TEST(facing_drag_auto_formation_slot_offsets_row_zero_front)
+{
+	Coord3D dest;
+	dest.x = 100.0f;
+	dest.y = 50.0f;
+	dest.z = 0.0f;
+	const Real S = 20.0f;
+	const Int cols = 3;
+	Coord3D left;
+	Coord3D mid;
+	Coord3D right;
+	AI_facingDragAutoFormationSlotGoal( &dest, 0.0f, S, cols, 0, 0, &left );
+	AI_facingDragAutoFormationSlotGoal( &dest, 0.0f, S, cols, 0, 1, &mid );
+	AI_facingDragAutoFormationSlotGoal( &dest, 0.0f, S, cols, 0, 2, &right );
+	CHECK_NEAR( mid.x, dest.x, 0.0001f );
+	CHECK_NEAR( mid.y, dest.y, 0.0001f );
+	CHECK_NEAR( left.y, mid.y - S, 0.0001f );
+	CHECK_NEAR( right.y, mid.y + S, 0.0001f );
+}
+
+TEST(facing_drag_auto_formation_pack_lateral_anti_crossover)
+{
+	Coord3D dest;
+	dest.x = 0.0f;
+	dest.y = 0.0f;
+	dest.z = 0.0f;
+	const Int count = 3;
+	Coord3D positions[3];
+	positions[0].x = -30.0f;
+	positions[0].y = 0.0f;
+	positions[0].z = 0.0f;
+	positions[1].x = 30.0f;
+	positions[1].y = 0.0f;
+	positions[1].z = 0.0f;
+	positions[2].x = 0.0f;
+	positions[2].y = 0.0f;
+	positions[2].z = 0.0f;
+	const Real ranges[3] = { 10.0f, 10.0f, 10.0f };
+	const Int roles[3] = { 50, 50, 50 };
+	const Real radii[3] = { 5.0f, 5.0f, 5.0f };
+	const Real S = AI_facingDragAutoFormationSpacing( radii, count, 0.0f );
+	Coord3D goals[3];
+	CHECK( AI_facingDragAutoFormationPackGoals( &dest, 0.0f, S * 3.0f, positions, ranges, roles, radii, count, goals ) );
+	CHECK( goals[0].y <= goals[1].y );
+	CHECK( goals[1].y <= goals[2].y );
+	CHECK_NEAR( goals[1].x, dest.x, 0.0001f );
+}
+
+TEST(facing_drag_auto_line_centered_spacing_vs_width)
+{
+	Coord3D dest;
+	dest.x = 0.0f;
+	dest.y = 0.0f;
+	dest.z = 0.0f;
+	const Real width = 20.0f;
+	const Int count = 3;
+	Coord3D goals[3];
+	for( Int i = 0; i < count; ++i )
+		AI_facingDragAutoLineGoal( &dest, 0.0f, width, count, i, &goals[ i ] );
+	CHECK_NEAR( goals[0].x, 0.0f, 0.0001f );
+	CHECK_NEAR( goals[0].y, -10.0f, 0.0001f );
+	CHECK_NEAR( goals[1].y, 0.0f, 0.0001f );
+	CHECK_NEAR( goals[2].y, 10.0f, 0.0001f );
+}
+
+TEST(facing_drag_auto_line_min_spacing_clamp)
+{
+	Coord3D dest;
+	dest.x = 0.0f;
+	dest.y = 0.0f;
+	dest.z = 0.0f;
+	Coord3D goal0;
+	Coord3D goal1;
+	AI_facingDragAutoLineGoal( &dest, 0.0f, 0.0f, 2, 0, &goal0 );
+	AI_facingDragAutoLineGoal( &dest, 0.0f, 0.0f, 2, 1, &goal1 );
+	CHECK_NEAR( goal0.y, -5.0f, 0.0001f );
+	CHECK_NEAR( goal1.y, 5.0f, 0.0001f );
+}
+
+TEST(facing_drag_rank_by_lateral_order)
+{
+	Coord3D positions[3];
+	positions[0].x = 0.0f;
+	positions[0].y = 30.0f;
+	positions[0].z = 0.0f;
+	positions[1].x = 0.0f;
+	positions[1].y = 10.0f;
+	positions[1].z = 0.0f;
+	positions[2].x = 0.0f;
+	positions[2].y = 20.0f;
+	positions[2].z = 0.0f;
+	Int ranks[3];
+	AI_facingDragRankByLateral( positions, 3, 0.0f, ranks );
+	CHECK( ranks[1] == 0 );
+	CHECK( ranks[2] == 1 );
+	CHECK( ranks[0] == 2 );
+}
+
+TEST(facing_drag_goal_from_formation_offset_rotate)
+{
+	Coord3D dest;
+	dest.x = 100.0f;
+	dest.y = 100.0f;
+	dest.z = 0.0f;
+	Coord2D offset;
+	offset.x = 10.0f;
+	offset.y = 0.0f;
+	Coord3D goal;
+	AI_facingDragGoalFromFormationOffset( &dest, PI / 2.0f, &offset, 0.0f, &goal );
+	CHECK_NEAR( goal.x, 100.0f, 0.0001f );
+	CHECK_NEAR( goal.y, 110.0f, 0.0001f );
 }
 
 TEST(formation_escort_slot_world_delta_not_re_rotated)
@@ -3315,6 +3725,194 @@ TEST(formation_dest_from_primary_shifted_leader_offset)
 	CHECK_NEAR( dest.y, 125.0f, 0.0001f );
 }
 
+TEST(formation_escort_needs_hard_retarget_null_goal)
+{
+	Coord3D slot;
+	slot.x = 10.0f;
+	slot.y = 0.0f;
+	slot.z = 0.0f;
+	CHECK( AI_formationEscortNeedsHardRetarget( NULL, &slot ) );
+	CHECK( AI_formationEscortNeedsHardRetarget( &slot, NULL ) );
+}
+
+TEST(formation_escort_needs_hard_retarget_within_one_cell)
+{
+	Coord3D current;
+	current.x = 0.0f;
+	current.y = 0.0f;
+	current.z = 0.0f;
+	Coord3D slot;
+	slot.x = PATHFIND_CELL_SIZE_F * 0.5f;
+	slot.y = 0.0f;
+	slot.z = 0.0f;
+	CHECK( !AI_formationEscortNeedsHardRetarget( &current, &slot ) );
+}
+
+TEST(formation_escort_needs_hard_retarget_beyond_one_cell)
+{
+	Coord3D current;
+	current.x = 0.0f;
+	current.y = 0.0f;
+	current.z = 0.0f;
+	Coord3D slot;
+	slot.x = PATHFIND_CELL_SIZE_F * 1.5f;
+	slot.y = 0.0f;
+	slot.z = 0.0f;
+	CHECK( AI_formationEscortNeedsHardRetarget( &current, &slot ) );
+}
+
+TEST(formation_travel_facing_delta_needs_defer_small)
+{
+	CHECK( !AI_formationTravelFacingDeltaNeedsDefer( 0.0f, PI / 16.0f ) );
+	CHECK( !AI_formationTravelFacingDeltaNeedsDefer( PI, PI + PI / 16.0f ) );
+}
+
+TEST(formation_travel_facing_delta_needs_defer_large)
+{
+	CHECK( AI_formationTravelFacingDeltaNeedsDefer( 0.0f, PI / 2.0f ) );
+	CHECK( AI_formationTravelFacingDeltaNeedsDefer( 0.0f, -PI / 2.0f ) );
+}
+
+TEST(formation_slot_approach_slow_not_reverse_behind_with_mate)
+{
+	Coord2D toSlot;
+	toSlot.x = -10.0f;
+	toSlot.y = 0.0f;
+	CHECK( AI_formationSlotApproachShouldSlowNotReverse( 0.0f, &toSlot, TRUE ) );
+}
+
+TEST(formation_slot_approach_slow_not_reverse_ahead)
+{
+	Coord2D toSlot;
+	toSlot.x = 10.0f;
+	toSlot.y = 0.0f;
+	CHECK( !AI_formationSlotApproachShouldSlowNotReverse( 0.0f, &toSlot, TRUE ) );
+}
+
+TEST(formation_slot_approach_slow_not_reverse_no_mate)
+{
+	Coord2D toSlot;
+	toSlot.x = -10.0f;
+	toSlot.y = 0.0f;
+	CHECK( !AI_formationSlotApproachShouldSlowNotReverse( 0.0f, &toSlot, FALSE ) );
+	CHECK( !AI_formationSlotApproachShouldSlowNotReverse( 0.0f, NULL, TRUE ) );
+}
+
+TEST(formation_depart_facing_needed_within_threshold)
+{
+	CHECK( !AI_formationDepartFacingNeeded( 0.0f, 0.02f ) );
+	CHECK( !AI_formationDepartFacingNeeded( PI, PI + 0.02f ) );
+}
+
+TEST(formation_depart_facing_needed_outside_threshold)
+{
+	CHECK( AI_formationDepartFacingNeeded( 0.0f, PI / 4.0f ) );
+	CHECK( AI_formationDepartFacingNeeded( 0.0f, -PI / 4.0f ) );
+}
+
+TEST(formation_should_bank_not_depart_face_while_moving)
+{
+	CHECK( AI_formationShouldBankNotDepartFace( TRUE ) );
+	CHECK( !AI_formationShouldBankNotDepartFace( FALSE ) );
+}
+
+TEST(formation_tracked_prefer_reverse_behind_cos)
+{
+	CHECK( AI_formationTrackedPreferReverse( -0.5f ) );
+	CHECK( !AI_formationTrackedPreferReverse( 0.0f ) );
+	CHECK( !AI_formationTrackedPreferReverse( -0.34f ) );
+}
+
+TEST(tracked_should_reverse_short_dead_behind)
+{
+	/* Crusader-like per-frame rates at 30 Hz: Speed 34.5, TurnRate 120. */
+	const Real turnRate = 120.0f * ( PI / 180.0f ) / 30.0f;
+	const Real maxSpeed = 34.5f / 30.0f;
+	CHECK( AI_trackedShouldReverseToGoal( -1.0f, 0.0f, 20.0f, turnRate, maxSpeed ) );
+}
+
+TEST(tracked_should_reverse_short_just_behind_beam)
+{
+	/* ~96 deg off the nose — old VEHICLE_REVERSE_COS (-0.34) rejected this and forced a pivot. */
+	const Real turnRate = 120.0f * ( PI / 180.0f ) / 30.0f;
+	const Real maxSpeed = 34.5f / 30.0f;
+	const Real goalCos = -0.1f;
+	const Real goalSin = sqrtf( 1.0f - goalCos * goalCos );
+	CHECK( AI_trackedShouldReverseToGoal( goalCos, goalSin, 20.0f, turnRate, maxSpeed ) );
+}
+
+TEST(tracked_should_not_reverse_long_dead_behind)
+{
+	const Real turnRate = 120.0f * ( PI / 180.0f ) / 30.0f;
+	const Real maxSpeed = 34.5f / 30.0f;
+	CHECK( !AI_trackedShouldReverseToGoal( -1.0f, 0.0f, 200.0f, turnRate, maxSpeed ) );
+}
+
+TEST(tracked_should_not_reverse_ahead)
+{
+	const Real turnRate = 120.0f * ( PI / 180.0f ) / 30.0f;
+	const Real maxSpeed = 34.5f / 30.0f;
+	CHECK( !AI_trackedShouldReverseToGoal( 0.5f, 0.866f, 20.0f, turnRate, maxSpeed ) );
+}
+
+TEST(tracked_should_reverse_when_unable_to_turn)
+{
+	CHECK( AI_trackedShouldReverseToGoal( -1.0f, 0.0f, 200.0f, 0.0f, 1.0f ) );
+}
+
+TEST(formation_pivot_depart_face_mode_off_slot_defers)
+{
+	CHECK( AI_formationPivotDepartFaceMode( FALSE, FALSE ) == FORMATION_PIVOT_DEPART_DEFER_FACE );
+	CHECK( AI_formationPivotDepartFaceMode( FALSE, TRUE ) == FORMATION_PIVOT_DEPART_DEFER_FACE );
+}
+
+TEST(formation_pivot_depart_face_mode_on_slot_tracked_align_drive)
+{
+	CHECK( AI_formationPivotDepartFaceMode( TRUE, TRUE ) == FORMATION_PIVOT_DEPART_ALIGN_DRIVE );
+}
+
+TEST(formation_pivot_depart_face_mode_on_slot_wheeled_align_drive)
+{
+	CHECK( AI_formationPivotDepartFaceMode( TRUE, FALSE ) == FORMATION_PIVOT_DEPART_ALIGN_DRIVE );
+}
+
+TEST(formation_pivot_slot_center_is_tighter_than_slot_slack)
+{
+	Coord3D slot;
+	slot.x = 0.0f;
+	slot.y = 0.0f;
+	slot.z = 0.0f;
+
+	Coord3D outerSlackOnly;
+	outerSlackOnly.x = 1.5f * PATHFIND_CELL_SIZE_F;
+	outerSlackOnly.y = 0.0f;
+	outerSlackOnly.z = 0.0f;
+	CHECK( AI_formationWithinSlotSlack( &outerSlackOnly, &slot ) );
+	CHECK( !AI_formationWithinPivotSlotCenter( &outerSlackOnly, &slot ) );
+}
+
+TEST(formation_pivot_align_drive_ready_accepts_forward_and_reverse_endpoints)
+{
+	Coord3D slot;
+	slot.x = 0.0f;
+	slot.y = 0.0f;
+	slot.z = 0.0f;
+
+	Coord3D forwardEndpoint;
+	forwardEndpoint.x = 2.0f * PATHFIND_CELL_SIZE_F;
+	forwardEndpoint.y = 0.0f;
+	forwardEndpoint.z = 0.0f;
+	CHECK( AI_formationPivotAlignDriveReady( &forwardEndpoint, &slot, 0.0f, 0.0f,
+		AI_formationPivotSlotCenterSlack() ) );
+
+	Coord3D reverseEndpoint;
+	reverseEndpoint.x = -2.0f * PATHFIND_CELL_SIZE_F;
+	reverseEndpoint.y = 0.0f;
+	reverseEndpoint.z = 0.0f;
+	CHECK( AI_formationPivotAlignDriveReady( &reverseEndpoint, &slot, 0.0f, 0.0f,
+		AI_formationPivotSlotCenterSlack() ) );
+}
+
 TEST(formation_escort_ahead_of_slot_slows)
 {
 	Coord3D slot;
@@ -3344,6 +3942,211 @@ TEST(formation_escort_on_slot_near_full_speed)
 	CHECK_NEAR( factor, 1.0f, 0.0001f );
 }
 
+TEST(formation_escort_ahead_within_slack_full_factor)
+{
+	Coord3D slot;
+	slot.x = 0.0f;
+	slot.y = 0.0f;
+	slot.z = 0.0f;
+	Coord3D mate;
+	mate.x = AI_formationSlotSlack() * 0.5f;
+	mate.y = 0.0f;
+	mate.z = 0.0f;
+	const Real factor = AI_formationEscortAheadSpeedFactor( &mate, &slot, 0.0f, 0.0f );
+	CHECK_NEAR( factor, 1.0f, 0.0001f );
+}
+
+TEST(formation_slot_slack_is_two_pathfind_cells)
+{
+	CHECK_NEAR( AI_formationSlotSlack(), PATHFIND_CELL_SIZE_F * 2.0f, 0.0001f );
+}
+
+TEST(formation_within_slot_slack_xy_at_boundary)
+{
+	Coord3D slot;
+	slot.x = 0.0f;
+	slot.y = 0.0f;
+	slot.z = 0.0f;
+	Coord3D mate;
+	mate.x = AI_formationSlotSlack();
+	mate.y = 0.0f;
+	mate.z = 0.0f;
+	CHECK( AI_formationWithinSlotSlack( &mate, &slot ) );
+	mate.x = AI_formationSlotSlack() + 0.01f;
+	CHECK( !AI_formationWithinSlotSlack( &mate, &slot ) );
+}
+
+TEST(formation_skip_crowd_throttle_both_on_slot)
+{
+	Coord3D myPos, myGoal, otherPos, otherGoal;
+	myPos.x = 0.0f;
+	myPos.y = 0.0f;
+	myPos.z = 0.0f;
+	myGoal = myPos;
+	otherPos.x = 50.0f;
+	otherPos.y = 0.0f;
+	otherPos.z = 0.0f;
+	otherGoal = otherPos;
+	CHECK( AI_formationSkipCrowdThrottle( &myPos, &myGoal, &otherPos, &otherGoal ) );
+}
+
+TEST(formation_skip_crowd_throttle_one_off_slot)
+{
+	Coord3D myPos, myGoal, otherPos, otherGoal;
+	myPos.x = 0.0f;
+	myPos.y = 0.0f;
+	myPos.z = 0.0f;
+	myGoal = myPos;
+	otherPos.x = 50.0f;
+	otherPos.y = 0.0f;
+	otherPos.z = 0.0f;
+	otherGoal = otherPos;
+	otherGoal.x += AI_formationSlotSlack() + 1.0f;
+	CHECK( !AI_formationSkipCrowdThrottle( &myPos, &myGoal, &otherPos, &otherGoal ) );
+}
+
+TEST(formation_skip_crowd_throttle_null_args)
+{
+	Coord3D p;
+	p.x = 0.0f;
+	p.y = 0.0f;
+	p.z = 0.0f;
+	CHECK( !AI_formationSkipCrowdThrottle( NULL, &p, &p, &p ) );
+	CHECK( !AI_formationSkipCrowdThrottle( &p, NULL, &p, &p ) );
+	CHECK( !AI_formationSkipCrowdThrottle( &p, &p, NULL, &p ) );
+	CHECK( !AI_formationSkipCrowdThrottle( &p, &p, &p, NULL ) );
+}
+
+TEST(formation_escort_slightly_behind_within_slack_matches_leader)
+{
+	const Real leaderSpeed = 50.0f;
+	const Real slack = AI_formationSlotSlack();
+	const Real along = -slack * 0.5f;
+	const Real speed = AI_formationEscortDesiredSpeed( leaderSpeed, along, 1.0f );
+	CHECK_NEAR( speed, leaderSpeed, 0.0001f );
+}
+
+TEST(formation_escort_behind_slot_catch_up_speed)
+{
+	const Real leaderSpeed = 50.0f;
+	const Real along = -AI_formationSlotSlack() * 2.0f;
+	const Real speed = AI_formationEscortDesiredSpeed( leaderSpeed, along, 1.0f );
+	CHECK( speed > leaderSpeed * 10.0f );
+}
+
+/* Shared ground + airborne MOVE escort (non-orbit): updateFormationEscort catch-up uses this table,
+   not AI_formationJetOrbitHoldDesiredSpeed. */
+TEST(formation_escort_desired_speed_move_catch_up_fast_as_possible)
+{
+	const Real leaderSpeed = 73.0f;
+	const Real slack = AI_formationSlotSlack();
+	const Real alongPastSlack = -( slack + 0.01f );
+	const Real catchUp = AI_formationEscortDesiredSpeed( leaderSpeed, alongPastSlack, 1.0f );
+	CHECK_NEAR( catchUp, 999999.0f, 0.0001f ); /* FAST_AS_POSSIBLE (AIUpdate.h) */
+
+	const Real alongWithinSlack = -( slack - 0.01f );
+	const Real onPace = AI_formationEscortDesiredSpeed( leaderSpeed, alongWithinSlack, 1.0f );
+	CHECK_NEAR( onPace, leaderSpeed, 0.0001f );
+}
+
+TEST(formation_escort_on_slot_matches_leader_pace)
+{
+	const Real leaderSpeed = 42.0f;
+	const Real along = PATHFIND_CELL_SIZE_F * 0.25f;
+	const Real speed = AI_formationEscortDesiredSpeed( leaderSpeed, along, 1.0f );
+	CHECK_NEAR( speed, leaderSpeed, 0.0001f );
+}
+
+TEST(formation_escort_ahead_damps_desired_speed)
+{
+	Coord3D slot;
+	slot.x = 0.0f;
+	slot.y = 0.0f;
+	slot.z = 0.0f;
+	Coord3D mate;
+	mate.x = PATHFIND_CELL_SIZE_F * 5.0f;
+	mate.y = 0.0f;
+	mate.z = 0.0f;
+	const Real leaderSpeed = 100.0f;
+	const Real along = PATHFIND_CELL_SIZE_F * 5.0f;
+	const Real factor = AI_formationEscortAheadSpeedFactor( &mate, &slot, 0.0f, 0.0f );
+	const Real speed = AI_formationEscortDesiredSpeed( leaderSpeed, along, factor );
+	CHECK( speed < leaderSpeed );
+	CHECK( speed >= leaderSpeed * 0.35f );
+}
+
+TEST(formation_assemble_ahead_of_slot_slows)
+{
+	Coord3D slot;
+	slot.x = 0.0f;
+	slot.y = 0.0f;
+	slot.z = 0.0f;
+	Coord3D mate;
+	mate.x = PATHFIND_CELL_SIZE_F * 5.0f;
+	mate.y = 0.0f;
+	mate.z = 0.0f;
+	const Real factor = AI_formationAssembleSpeedFactor( &mate, &slot, 0.0f );
+	CHECK( factor < 1.0f );
+	CHECK( factor >= 0.35f );
+}
+
+TEST(formation_assemble_on_slot_near_full_speed)
+{
+	Coord3D slot;
+	slot.x = 0.0f;
+	slot.y = 0.0f;
+	slot.z = 0.0f;
+	Coord3D mate;
+	mate.x = PATHFIND_CELL_SIZE_F * 0.25f;
+	mate.y = 0.0f;
+	mate.z = 0.0f;
+	const Real factor = AI_formationAssembleSpeedFactor( &mate, &slot, 0.0f );
+	CHECK_NEAR( factor, 1.0f, 0.0001f );
+}
+
+TEST(formation_assemble_ahead_within_slack_full_factor)
+{
+	Coord3D slot;
+	slot.x = 0.0f;
+	slot.y = 0.0f;
+	slot.z = 0.0f;
+	Coord3D mate;
+	mate.x = AI_formationSlotSlack() * 0.5f;
+	mate.y = 0.0f;
+	mate.z = 0.0f;
+	const Real factor = AI_formationAssembleSpeedFactor( &mate, &slot, 0.0f );
+	CHECK_NEAR( factor, 1.0f, 0.0001f );
+}
+
+TEST(formation_assemble_behind_slot_full_speed)
+{
+	Coord3D slot;
+	slot.x = 0.0f;
+	slot.y = 0.0f;
+	slot.z = 0.0f;
+	Coord3D mate;
+	mate.x = -PATHFIND_CELL_SIZE_F * 5.0f;
+	mate.y = 0.0f;
+	mate.z = 0.0f;
+	const Real factor = AI_formationAssembleSpeedFactor( &mate, &slot, 0.0f );
+	CHECK_NEAR( factor, 1.0f, 0.0001f );
+}
+
+TEST(formation_assemble_null_args_return_one)
+{
+	CHECK_NEAR( AI_formationAssembleSpeedFactor( NULL, NULL, 0.0f ), 1.0f, 0.0001f );
+	Coord3D slot;
+	slot.x = 0.0f;
+	slot.y = 0.0f;
+	slot.z = 0.0f;
+	CHECK_NEAR( AI_formationAssembleSpeedFactor( NULL, &slot, 0.0f ), 1.0f, 0.0001f );
+	Coord3D mate;
+	mate.x = 0.0f;
+	mate.y = 0.0f;
+	mate.z = 0.0f;
+	CHECK_NEAR( AI_formationAssembleSpeedFactor( &mate, NULL, 0.0f ), 1.0f, 0.0001f );
+}
+
 TEST(formation_airborne_dest_z_null_unit_passes_ground)
 {
 	CHECK_NEAR( AI_formationAirborneDestZ( NULL, 42.0f ), 42.0f, 0.0001f );
@@ -3357,6 +4160,120 @@ TEST(formation_airborne_slot_z_null_unit_passes_ground)
 TEST(formation_refresh_move_pace_null_args_are_no_op)
 {
 	AI_refreshFormationMovePace( NULL, NULL );
+}
+
+TEST(formation_living_pace_from_speeds_is_minimum)
+{
+	const Real speeds[3] = { 120.0f, 55.0f, 88.0f };
+	CHECK_NEAR( AI_formationLivingPaceFromSpeeds( speeds, 3 ), 55.0f, 0.0001f );
+}
+
+TEST(formation_living_pace_empty_or_null_is_huge)
+{
+	CHECK( AI_formationLivingPaceFromSpeeds( NULL, 0 ) > 1.0e8f );
+}
+
+TEST(formation_primary_wait_all_ahead_or_on_slot_is_one)
+{
+	const Real alongs[2] = { 0.0f, PATHFIND_CELL_SIZE_F * 2.0f };
+	CHECK_NEAR( AI_formationPrimaryWaitFactor( alongs, 2 ), 1.0f, 0.0001f );
+}
+
+TEST(formation_primary_wait_slight_behind_within_slack_is_one)
+{
+	const Real alongs[1] = { -AI_formationSlotSlack() * 0.5f };
+	CHECK_NEAR( AI_formationPrimaryWaitFactor( alongs, 1 ), 1.0f, 0.0001f );
+}
+
+TEST(formation_primary_wait_mate_behind_damps)
+{
+	const Real alongs[1] = { -PATHFIND_CELL_SIZE_F * 5.0f };
+	const Real factor = AI_formationPrimaryWaitFactor( alongs, 1 );
+	CHECK( factor < 1.0f );
+	CHECK( factor >= 0.35f );
+}
+
+TEST(formation_primary_wait_worse_when_farther_behind)
+{
+	const Real nearBehind[1] = { -AI_formationSlotSlack() * 1.5f };
+	const Real farBehind[1] = { -PATHFIND_CELL_SIZE_F * 8.0f };
+	const Real nearFactor = AI_formationPrimaryWaitFactor( nearBehind, 1 );
+	const Real farFactor = AI_formationPrimaryWaitFactor( farBehind, 1 );
+	CHECK( farFactor < nearFactor );
+	CHECK( farFactor < 1.0f );
+}
+
+TEST(formation_primary_wait_no_mates_is_one)
+{
+	CHECK_NEAR( AI_formationPrimaryWaitFactor( NULL, 0 ), 1.0f, 0.0001f );
+}
+
+TEST(formation_pack_progress_remain_xy_null_is_zero)
+{
+	CHECK_NEAR( AI_formationPackRemainXY( NULL, NULL ), 0.0f, 0.0001f );
+}
+
+TEST(formation_pack_progress_remain_xy_distance)
+{
+	Coord3D pos;
+	pos.x = 0.0f;
+	pos.y = 0.0f;
+	pos.z = 0.0f;
+	Coord3D goal;
+	goal.x = PATHFIND_CELL_SIZE_F * 3.0f;
+	goal.y = 0.0f;
+	goal.z = 0.0f;
+	CHECK_NEAR( AI_formationPackRemainXY( &pos, &goal ), PATHFIND_CELL_SIZE_F * 3.0f, 0.0001f );
+}
+
+TEST(formation_pack_progress_median_empty_is_zero)
+{
+	CHECK_NEAR( AI_formationPackMedianRemain( NULL, 0 ), 0.0f, 0.0001f );
+}
+
+TEST(formation_pack_progress_median_odd_and_even)
+{
+	const Real odd[3] = { 30.0f, 10.0f, 20.0f };
+	CHECK_NEAR( AI_formationPackMedianRemain( odd, 3 ), 20.0f, 0.0001f );
+	const Real even[4] = { 40.0f, 10.0f, 20.0f, 30.0f };
+	CHECK_NEAR( AI_formationPackMedianRemain( even, 4 ), 30.0f, 0.0001f );
+}
+
+TEST(formation_pack_progress_near_pack_factor_is_one)
+{
+	const Real median = PATHFIND_CELL_SIZE_F * 10.0f;
+	const Real remain = median + AI_formationSlotSlack() * 0.5f;
+	CHECK_NEAR( AI_formationPackProgressSpeedFactor( remain, median ), 1.0f, 0.0001f );
+}
+
+TEST(formation_pack_progress_ahead_damps)
+{
+	const Real median = PATHFIND_CELL_SIZE_F * 10.0f;
+	const Real remain = median - AI_formationSlotSlack() - PATHFIND_CELL_SIZE_F * 4.0f;
+	const Real factor = AI_formationPackProgressSpeedFactor( remain, median );
+	CHECK( factor < 1.0f );
+	CHECK( factor >= 0.35f );
+}
+
+TEST(formation_pack_progress_behind_factor_is_one)
+{
+	const Real median = PATHFIND_CELL_SIZE_F * 10.0f;
+	const Real remain = median + AI_formationSlotSlack() + PATHFIND_CELL_SIZE_F * 5.0f;
+	CHECK_NEAR( AI_formationPackProgressSpeedFactor( remain, median ), 1.0f, 0.0001f );
+}
+
+TEST(formation_mate_along_relative_slot_behind_is_negative)
+{
+	Coord3D slot;
+	slot.x = 0.0f;
+	slot.y = 0.0f;
+	slot.z = 0.0f;
+	Coord3D mate;
+	mate.x = -PATHFIND_CELL_SIZE_F * 3.0f;
+	mate.y = 0.0f;
+	mate.z = 0.0f;
+	const Real along = AI_formationMateAlongRelativeSlot( &mate, &slot, 0.0f );
+	CHECK( along < 0.0f );
 }
 
 TEST(formation_world_slot_adds_stored_offset)
@@ -3375,13 +4292,50 @@ TEST(formation_world_slot_adds_stored_offset)
 	CHECK_NEAR( slot.z, 0.0f, 0.0001f );
 }
 
+TEST(airborne_formation_spacing_is_four_pathfind_cells)
+{
+	CHECK_NEAR( AI_airborneFormationSpacing(), PATHFIND_CELL_SIZE_F * 4.0f, 0.0001f );
+}
+
 TEST(airborne_formation_layout_count_and_cycle_wrap)
 {
 	CHECK_EQ( AI_airborneFormationLayoutCount(), 8 );
+	CHECK_EQ( AI_airborneFormationHeliLayoutCount(), 9 );
 	CHECK_EQ( (Int)AI_airborneFormationLayoutCycle( 7 ), 0 );
 	CHECK_EQ( (Int)AI_airborneFormationLayoutCycle( 3 ), 4 );
 	CHECK( strcmp( AI_airborneFormationLayoutName( 0 ), "Finger-Four" ) == 0 );
 	CHECK( strcmp( AI_airborneFormationLayoutName( 7 ), "Fluid Four" ) == 0 );
+	CHECK( strcmp( AI_airborneFormationLayoutName( 8 ), "None" ) == 0 );
+	CHECK( AI_airborneFormationLayoutIsNone( 8 ) );
+	CHECK( !AI_airborneFormationLayoutIsNone( 0 ) );
+}
+
+TEST(airborne_formation_heli_cycle_includes_none)
+{
+	CHECK_EQ( (Int)AI_airborneFormationLayoutCycle( 7, TRUE ), 8 );
+	CHECK_EQ( (Int)AI_airborneFormationLayoutCycle( 8, TRUE ), 0 );
+	CHECK_EQ( (Int)AI_airborneFormationLayoutCycle( 7, FALSE ), 0 );
+	CHECK_EQ( (Int)AI_airborneFormationLayoutCycle( 8, FALSE ), 0 );
+}
+
+TEST(airborne_formation_none_uses_current_positions)
+{
+	Coord3D pos;
+	pos.x = 40.0f;
+	pos.y = 15.0f;
+	pos.z = 0.0f;
+	Coord3D center;
+	center.x = 10.0f;
+	center.y = 5.0f;
+	center.z = 0.0f;
+	Coord2D offset;
+	AI_airborneFormationNoneOffset( &pos, &center, &offset );
+	CHECK_NEAR( offset.x, 30.0f, 0.0001f );
+	CHECK_NEAR( offset.y, 10.0f, 0.0001f );
+
+	AI_airborneFormationOffset( 8, 1, 2, 10.0f, &offset );
+	CHECK_NEAR( offset.x, 0.0f, 0.0001f );
+	CHECK_NEAR( offset.y, 0.0f, 0.0001f );
 }
 
 TEST(airborne_formation_offset_finger_four_and_vic_fallback)
@@ -3439,9 +4393,912 @@ TEST(airborne_formation_offsets_two_three_four_across_layouts)
 	CHECK_NEAR( o.y, -7.5f, 0.0001f );
 }
 
+TEST(formation_rotate_local_offset_right_positive)
+{
+	Coord2D world;
+	Coord2D localRight;
+	localRight.x = 10.0f;
+	localRight.y = 0.0f;
+	Formation_rotateLocalOffset( &localRight, PI / 2.0f, &world );
+	CHECK_NEAR( world.x, 10.0f, 0.0001f );
+	CHECK_NEAR( world.y, 0.0f, 0.0001f );
+
+	Coord2D localForward;
+	localForward.x = 0.0f;
+	localForward.y = 10.0f;
+	Formation_rotateLocalOffset( &localForward, PI / 2.0f, &world );
+	CHECK_NEAR( world.x, 0.0f, 0.0001f );
+	CHECK_NEAR( world.y, 10.0f, 0.0001f );
+}
+
+TEST(formation_slot_speed_orbit_inner_vs_outer)
+{
+	const Real orbitRadius = 150.0f;
+	const Real referenceSpeed = 60.0f;
+	Coord2D inner;
+	inner.x = -30.0f;
+	inner.y = 0.0f;
+	Coord2D outer;
+	outer.x = 30.0f;
+	outer.y = 0.0f;
+	CHECK_NEAR( Formation_slotSpeedOnOrbit( orbitRadius, referenceSpeed, FORMATION_ORBIT_COUNTER_CLOCKWISE, &inner ),
+							48.0f, 0.01f );
+	CHECK_NEAR( Formation_slotSpeedOnOrbit( orbitRadius, referenceSpeed, FORMATION_ORBIT_COUNTER_CLOCKWISE, &outer ),
+							72.0f, 0.01f );
+}
+
+TEST(formation_slot_velocity_on_shared_orbit)
+{
+	FormationOrbit orbit;
+	memset( &orbit, 0, sizeof( orbit ) );
+	orbit.center.x = 0.0f;
+	orbit.center.y = 0.0f;
+	orbit.center.z = 0.0f;
+	orbit.radius = 150.0f;
+	orbit.phase = 0.0f;
+	orbit.direction = FORMATION_ORBIT_COUNTER_CLOCKWISE;
+	orbit.active = TRUE;
+
+	const FormationReference ref = Formation_sampleOrbitReference( &orbit, 60.0f, 0.0f );
+	Coord2D inner;
+	inner.x = -30.0f;
+	inner.y = 0.0f;
+	Coord3D vel;
+	Formation_slotWorldVelocity( &ref, &inner, &vel );
+	const Real speed = (Real)sqrt( (double)vel.x * vel.x + (double)vel.y * vel.y );
+	CHECK_NEAR( speed, 48.0f, 0.05f );
+}
+
+TEST(formation_slot_speed_orbit_clockwise_swaps_inner_outer)
+{
+	const Real orbitRadius = 150.0f;
+	const Real referenceSpeed = 60.0f;
+	Coord2D inner;
+	inner.x = -30.0f;
+	inner.y = 0.0f;
+	Coord2D outer;
+	outer.x = 30.0f;
+	outer.y = 0.0f;
+	CHECK_NEAR( Formation_slotSpeedOnOrbit( orbitRadius, referenceSpeed, FORMATION_ORBIT_CLOCKWISE, &inner ),
+							72.0f, 0.01f );
+	CHECK_NEAR( Formation_slotSpeedOnOrbit( orbitRadius, referenceSpeed, FORMATION_ORBIT_CLOCKWISE, &outer ),
+							48.0f, 0.01f );
+}
+
+TEST(formation_slot_velocity_clockwise_tangential_sign)
+{
+	FormationOrbit orbit;
+	memset( &orbit, 0, sizeof( orbit ) );
+	orbit.center.x = 0.0f;
+	orbit.center.y = 0.0f;
+	orbit.radius = 150.0f;
+	orbit.phase = 0.0f;
+	orbit.direction = FORMATION_ORBIT_CLOCKWISE;
+	orbit.active = TRUE;
+
+	const FormationReference ref = Formation_sampleOrbitReference( &orbit, 60.0f, 0.0f );
+	Coord2D onCenterline;
+	onCenterline.x = 0.0f;
+	onCenterline.y = 0.0f;
+	Coord3D vel;
+	Formation_slotWorldVelocity( &ref, &onCenterline, &vel );
+	CHECK( vel.y < 0.0f );
+	CHECK_NEAR( vel.x, 0.0f, 0.05f );
+
+	orbit.direction = FORMATION_ORBIT_COUNTER_CLOCKWISE;
+	const FormationReference refCcw = Formation_sampleOrbitReference( &orbit, 60.0f, 0.0f );
+	Formation_slotWorldVelocity( &refCcw, &onCenterline, &vel );
+	CHECK( vel.y > 0.0f );
+}
+
+TEST(formation_member_readiness_at_slot)
+{
+	FormationMemberPose member;
+	memset( &member, 0, sizeof( member ) );
+	member.position.x = 100.0f;
+	member.position.y = 50.0f;
+	member.velocity.x = 10.0f;
+	member.velocity.y = 0.0f;
+	member.heading = 0.0f;
+	member.speed = 10.0f;
+
+	FormationSlotTarget slot;
+	memset( &slot, 0, sizeof( slot ) );
+	slot.position.x = 101.0f;
+	slot.position.y = 50.0f;
+	slot.velocity.x = 10.0f;
+	slot.velocity.y = 0.0f;
+	slot.heading = 0.0f;
+	slot.speed = 10.0f;
+
+	FormationReadinessTolerances tolerances;
+	tolerances.position = 5.0f;
+	tolerances.heading = 0.2f;
+	tolerances.velocity = 2.0f;
+	CHECK( Formation_memberReadyAtSlot( &member, &slot, &tolerances ) );
+
+	slot.heading = PI / 2.0f;
+	CHECK( !Formation_memberReadyAtSlot( &member, &slot, &tolerances ) );
+}
+
+TEST(formation_member_readiness_heli_skip_heading_when_hover)
+{
+	FormationMemberPose member;
+	memset( &member, 0, sizeof( member ) );
+	member.helicopterHover = TRUE;
+	member.speed = 0.0f;
+	member.heading = 0.0f;
+
+	FormationSlotTarget slot;
+	memset( &slot, 0, sizeof( slot ) );
+	slot.heading = PI;
+	slot.speed = 0.0f;
+
+	FormationReadinessTolerances tolerances;
+	tolerances.position = 5.0f;
+	tolerances.heading = 0.01f;
+	tolerances.velocity = 1.0f;
+	CHECK( Formation_memberReadyAtSlot( &member, &slot, &tolerances ) );
+}
+
+TEST(formation_controller_assign_geometric_slot_uses_helpers)
+{
+	FormationController ctrl( (FormationID)42 );
+	Coord2D o;
+	const Real S = AI_airborneFormationSpacing();
+	CHECK( ctrl.assignGeometricSlot( 1, 4, 0, &o ) );
+	CHECK_NEAR( o.x, -S, 0.0001f );
+	CHECK_NEAR( o.y, -0.7f * S, 0.0001f );
+}
+
+static void formation_controller_snap_member_pose_to_slot( FormationController &ctrl, ObjectID unitId )
+{
+	FormationSlotTarget slot;
+	if( !ctrl.getSlotTargetForObject( unitId, &slot ) )
+		return;
+	FormationMemberPose pose;
+	memset( &pose, 0, sizeof( pose ) );
+	pose.position = slot.position;
+	pose.velocity = slot.velocity;
+	pose.heading = slot.heading;
+	pose.speed = slot.speed;
+	ctrl.setMemberPose( unitId, &pose );
+}
+
+TEST(formation_controller_idle_jet_advances_orbit_phase)
+{
+	FormationController ctrl( (FormationID)77 );
+	ctrl.setPackIsFixedWing( TRUE );
+	ctrl.setState( FORMATION_STATE_IDLE );
+	FormationOrbit *orbit = ctrl.getOrbitMutable();
+	memset( orbit, 0, sizeof( *orbit ) );
+	orbit->center.x = 0.0f;
+	orbit->center.y = 0.0f;
+	orbit->radius = 150.0f;
+	orbit->phase = 0.0f;
+	orbit->direction = FORMATION_ORBIT_COUNTER_CLOCKWISE;
+	orbit->active = TRUE;
+	FormationReference *ref = ctrl.getReferenceMutable();
+	ref->currentSpeed = 60.0f;
+	Formation_advanceOrbitReference( orbit, ref, 60.0f, 0.0f );
+	const Real phase0 = orbit->phase;
+	ctrl.update( 0.1f );
+	CHECK( orbit->phase != phase0 );
+}
+
+TEST(formation_controller_idle_heli_reference_stationary)
+{
+	FormationController ctrl( (FormationID)78 );
+	ctrl.setPackIsFixedWing( FALSE );
+	ctrl.setState( FORMATION_STATE_IDLE );
+	ctrl.getReferenceMutable()->currentSpeed = 55.0f;
+	ctrl.update( 0.05f );
+	CHECK_NEAR( ctrl.getReference()->currentSpeed, 0.0f, 0.0001f );
+	CHECK_NEAR( ctrl.getReference()->velocity.x, 0.0f, 0.0001f );
+	CHECK_NEAR( ctrl.getReference()->velocity.y, 0.0f, 0.0001f );
+}
+
+TEST(formation_controller_rendezvous_holds_until_ready_duration)
+{
+	FormationController ctrl( (FormationID)79 );
+	ctrl.setPackIsFixedWing( TRUE );
+	ctrl.setGroupSpeedNominals( 30.0f, 100.0f );
+	FormationOrbit *orbit = ctrl.getOrbitMutable();
+	memset( orbit, 0, sizeof( *orbit ) );
+	orbit->center.x = 0.0f;
+	orbit->center.y = 0.0f;
+	orbit->radius = 150.0f;
+	orbit->phase = 0.0f;
+	orbit->direction = FORMATION_ORBIT_COUNTER_CLOCKWISE;
+	orbit->active = TRUE;
+	FormationReference *ref = ctrl.getReferenceMutable();
+	ref->currentSpeed = 60.0f;
+	Formation_advanceOrbitReference( orbit, ref, 60.0f, 0.0f );
+
+	Coord2D leadOffset;
+	leadOffset.x = 0.0f;
+	leadOffset.y = 0.0f;
+	const ObjectID leadId = (ObjectID)9001;
+	ctrl.setMemberSlot( leadId, &leadOffset );
+
+	Coord3D dest;
+	dest.x = 8000.0f;
+	dest.y = 0.0f;
+	dest.z = 0.0f;
+	ctrl.requestMove( &dest );
+	CHECK_EQ( (Int)ctrl.getState(), (Int)FORMATION_STATE_RENDEZVOUS );
+
+	for( Int tick = 0; tick < 4; ++tick )
+	{
+		ctrl.update( 0.1f );
+		formation_controller_snap_member_pose_to_slot( ctrl, leadId );
+		CHECK( ctrl.getReference()->currentSpeed < 100.0f * 0.45f );
+		CHECK_EQ( (Int)ctrl.getState(), (Int)FORMATION_STATE_RENDEZVOUS );
+	}
+
+	for( Int tick = 0; tick < 6; ++tick )
+	{
+		ctrl.update( 0.1f );
+		formation_controller_snap_member_pose_to_slot( ctrl, leadId );
+	}
+	CHECK( ctrl.getAllReadyDuration() >= 0.5f );
+	CHECK_EQ( (Int)ctrl.getState(), (Int)FORMATION_STATE_DEPARTURE );
+}
+
+TEST(formation_controller_departure_ramps_speed)
+{
+	FormationController ctrl( (FormationID)80 );
+	ctrl.setPackIsFixedWing( TRUE );
+	ctrl.setGroupSpeedNominals( 30.0f, 100.0f );
+	ctrl.setState( FORMATION_STATE_DEPARTURE );
+	Coord3D dest;
+	dest.x = 5000.0f;
+	dest.y = 0.0f;
+	dest.z = 0.0f;
+	ctrl.setDestination( &dest );
+	ctrl.getOrbitMutable()->active = FALSE;
+	FormationReference *ref = ctrl.getReferenceMutable();
+	ref->currentSpeed = 25.0f;
+	ref->heading = 0.0f;
+	ref->position.x = 0.0f;
+	ref->position.y = 0.0f;
+	const Real speed0 = ref->currentSpeed;
+	ctrl.update( 0.25f );
+	CHECK( ctrl.getReference()->currentSpeed > speed0 );
+}
+
+TEST(formation_controller_arrival_jet_activates_orbit_at_dest)
+{
+	FormationController ctrl( (FormationID)81 );
+	ctrl.setPackIsFixedWing( TRUE );
+	ctrl.setGroupSpeedNominals( 30.0f, 100.0f );
+	Coord3D dest;
+	dest.x = 250.0f;
+	dest.y = -120.0f;
+	dest.z = 0.0f;
+	ctrl.setDestination( &dest );
+	ctrl.setState( FORMATION_STATE_ARRIVAL );
+	ctrl.getReferenceMutable()->position.x = 240.0f;
+	ctrl.getReferenceMutable()->position.y = -110.0f;
+	ctrl.update( 0.2f );
+	CHECK( ctrl.getOrbit()->active );
+	CHECK_NEAR( ctrl.getOrbit()->center.x, dest.x, 0.01f );
+	CHECK_NEAR( ctrl.getOrbit()->center.y, dest.y, 0.01f );
+}
+
+TEST(formation_controller_cruise_regroup_hysteresis)
+{
+	FormationController ctrl( (FormationID)82 );
+	ctrl.setPackIsFixedWing( TRUE );
+	ctrl.setGroupSpeedNominals( 30.0f, 100.0f );
+	Coord3D dest;
+	dest.x = 9000.0f;
+	dest.y = 0.0f;
+	dest.z = 0.0f;
+	ctrl.setDestination( &dest );
+	ctrl.setState( FORMATION_STATE_CRUISE );
+
+	Coord2D off;
+	off.x = 0.0f;
+	off.y = 0.0f;
+	const ObjectID wingId = (ObjectID)9002;
+	ctrl.setMemberSlot( wingId, &off );
+	ctrl.getReferenceMutable()->position.x = 0.0f;
+	ctrl.getReferenceMutable()->position.y = 0.0f;
+	ctrl.getReferenceMutable()->heading = 0.0f;
+	ctrl.getReferenceMutable()->currentSpeed = 90.0f;
+	ctrl.getReferenceMutable()->velocity.x = 90.0f;
+	ctrl.getReferenceMutable()->velocity.y = 0.0f;
+
+	FormationMemberPose farPose;
+	memset( &farPose, 0, sizeof( farPose ) );
+	farPose.position.x = 500.0f;
+	farPose.position.y = 0.0f;
+	farPose.speed = 90.0f;
+	ctrl.setMemberPose( wingId, &farPose );
+
+	ctrl.update( 0.2f );
+	CHECK_EQ( (Int)ctrl.getState(), (Int)FORMATION_STATE_CRUISE );
+
+	farPose.position.x = 40.0f;
+	ctrl.setMemberPose( wingId, &farPose );
+	for( Int tick = 0; tick < 8; ++tick )
+		ctrl.update( 0.2f );
+	CHECK_EQ( (Int)ctrl.getState(), (Int)FORMATION_STATE_CRUISE );
+
+	farPose.position.x = 500.0f;
+	ctrl.setMemberPose( wingId, &farPose );
+	for( Int tick = 0; tick < 8; ++tick )
+		ctrl.update( 0.2f );
+	CHECK_EQ( (Int)ctrl.getState(), (Int)FORMATION_STATE_REGROUP );
+}
+
+TEST(formation_controller_none_translate_no_rotate_on_heading_change)
+{
+	FormationController ctrl( (FormationID)83 );
+	ctrl.setLayout( 8 );
+	ctrl.setPackIsFixedWing( FALSE );
+
+	Coord2D worldOff;
+	worldOff.x = 30.0f;
+	worldOff.y = 10.0f;
+	const ObjectID heliId = (ObjectID)9100;
+	ctrl.setMemberSlot( heliId, &worldOff );
+	ctrl.setNoneWorldOffset( heliId, &worldOff );
+
+	ctrl.getReferenceMutable()->position.x = 0.0f;
+	ctrl.getReferenceMutable()->position.y = 0.0f;
+	ctrl.getReferenceMutable()->heading = 0.0f;
+	ctrl.publishSlotTargets();
+
+	FormationSlotTarget slot0;
+	CHECK( ctrl.getSlotTargetForObject( heliId, &slot0 ) );
+	CHECK_NEAR( slot0.position.x, 30.0f, 0.0001f );
+	CHECK_NEAR( slot0.position.y, 10.0f, 0.0001f );
+
+	ctrl.getReferenceMutable()->position.x = 100.0f;
+	ctrl.getReferenceMutable()->position.y = 50.0f;
+	ctrl.getReferenceMutable()->heading = PI / 2.0f;
+	ctrl.publishSlotTargets();
+
+	FormationSlotTarget slot1;
+	CHECK( ctrl.getSlotTargetForObject( heliId, &slot1 ) );
+	CHECK_NEAR( slot1.position.x, 130.0f, 0.0001f );
+	CHECK_NEAR( slot1.position.y, 60.0f, 0.0001f );
+}
+
+TEST(formation_controller_registry_destroy_leaves_other_pack)
+{
+	FormationControllerRegistry *reg = FormationControllerRegistry::getInstance();
+	const FormationID idA = (FormationID)88001;
+	const FormationID idB = (FormationID)88002;
+	CHECK( reg->getOrCreate( idA ) != NULL );
+	CHECK( reg->getOrCreate( idB ) != NULL );
+	reg->destroy( idA );
+	CHECK( reg->get( idA ) == NULL );
+	CHECK( reg->get( idB ) != NULL );
+	reg->destroy( idB );
+	CHECK( reg->get( idB ) == NULL );
+}
+
+TEST(formation_controller_lead_death_reference_keeps_orbit)
+{
+	FormationController ctrl( (FormationID)84 );
+	ctrl.setPackIsFixedWing( TRUE );
+	ctrl.setState( FORMATION_STATE_IDLE );
+	FormationOrbit *orbit = ctrl.getOrbitMutable();
+	memset( orbit, 0, sizeof( *orbit ) );
+	orbit->center.x = 0.0f;
+	orbit->center.y = 0.0f;
+	orbit->radius = 150.0f;
+	orbit->phase = 0.0f;
+	orbit->direction = FORMATION_ORBIT_COUNTER_CLOCKWISE;
+	orbit->active = TRUE;
+	ctrl.getReferenceMutable()->currentSpeed = 60.0f;
+	Formation_advanceOrbitReference( orbit, ctrl.getReferenceMutable(), 60.0f, 0.0f );
+
+	Coord2D leadOff;
+	leadOff.x = 0.0f;
+	leadOff.y = 0.0f;
+	Coord2D wingOff;
+	wingOff.x = -10.0f;
+	wingOff.y = 0.0f;
+	const ObjectID leadId = (ObjectID)9200;
+	const ObjectID wingId = (ObjectID)9201;
+	ctrl.setMemberSlot( leadId, &leadOff );
+	ctrl.setMemberSlot( wingId, &wingOff );
+
+	FormationMemberPose wingPose;
+	memset( &wingPose, 0, sizeof( wingPose ) );
+	wingPose.position.x = -10.0f;
+	wingPose.speed = 60.0f;
+	ctrl.setMemberPose( wingId, &wingPose );
+
+	FormationMemberPose leadPose = wingPose;
+	leadPose.position.x = 0.0f;
+	ctrl.setMemberPose( leadId, &leadPose );
+
+	const Real phase0 = ctrl.getOrbit()->phase;
+	ctrl.update( 0.1f );
+	CHECK( ctrl.getOrbit()->active );
+
+	ctrl.clearMemberPoses();
+	ctrl.setMemberPose( wingId, &wingPose );
+	for( Int tick = 0; tick < 3; ++tick )
+		ctrl.update( 0.1f );
+	CHECK( ctrl.getOrbit()->active );
+	CHECK( ctrl.getOrbit()->phase != phase0 );
+	CHECK( ctrl.getReference()->currentSpeed > 0.0f );
+}
+
+TEST(formation_guidance_desired_velocity_feedforward)
+{
+	Coord3D current;
+	current.x = 0.0f;
+	current.y = 0.0f;
+	current.z = 0.0f;
+	FormationSlotTarget slot;
+	memset( &slot, 0, sizeof( slot ) );
+	slot.position.x = 10.0f;
+	slot.velocity.x = 20.0f;
+	slot.velocity.y = 0.0f;
+	const Coord3D desired = Formation_guidanceDesiredVelocity( &current, &slot, 0.5f );
+	CHECK_NEAR( desired.x, 25.0f, 0.0001f );
+	CHECK_NEAR( desired.y, 0.0f, 0.0001f );
+}
+
 TEST(airborne_formation_filter_null_is_false)
 {
 	CHECK( !AI_objectQualifiesForAirborneFormation( NULL ) );
+}
+
+TEST(formation_jet_leader_keeps_move_escort_null_is_false)
+{
+	CHECK( !AI_formationJetLeaderKeepsMoveEscort( NULL ) );
+}
+
+TEST(formation_escort_hold_station_disallowed_when_jet_orbit_hold)
+{
+	CHECK( !AI_formationEscortHoldStationAllowed( TRUE, FALSE, TRUE, TRUE ) );
+}
+
+TEST(formation_escort_hold_station_allowed_when_gates_pass)
+{
+	CHECK( AI_formationEscortHoldStationAllowed( TRUE, FALSE, TRUE, FALSE ) );
+	CHECK( !AI_formationEscortHoldStationAllowed( FALSE, FALSE, TRUE, FALSE ) );
+	CHECK( !AI_formationEscortHoldStationAllowed( TRUE, TRUE, TRUE, FALSE ) );
+	CHECK( !AI_formationEscortHoldStationAllowed( TRUE, FALSE, FALSE, FALSE ) );
+}
+
+TEST(formation_idle_leader_hold_move_escort_jet_or_heli)
+{
+	CHECK( AI_formationIdleLeaderHoldMoveEscort( TRUE, FALSE ) );
+	CHECK( AI_formationIdleLeaderHoldMoveEscort( FALSE, TRUE ) );
+	CHECK( AI_formationIdleLeaderHoldMoveEscort( TRUE, TRUE ) );
+	CHECK( !AI_formationIdleLeaderHoldMoveEscort( FALSE, FALSE ) );
+}
+
+TEST(formation_jet_orbit_hold_needs_hard_retarget_when_idle_jet_orbit)
+{
+	CHECK( AI_formationJetOrbitHoldNeedsHardRetarget( TRUE, FALSE ) );
+}
+
+TEST(formation_jet_slot_steer_outside_is_identity)
+{
+	Coord3D mate;
+	mate.x = 0.0f;
+	mate.y = 0.0f;
+	mate.z = 100.0f;
+	Coord3D slot;
+	slot.x = 200.0f;
+	slot.y = 0.0f;
+	slot.z = 100.0f;
+	Coord3D goal;
+	AI_formationJetSlotSteerGoal( &mate, &slot, 0.0f, 50.0f, &goal );
+	CHECK_NEAR( goal.x, slot.x, 0.0001f );
+	CHECK_NEAR( goal.y, slot.y, 0.0001f );
+	CHECK_NEAR( goal.z, slot.z, 0.0001f );
+}
+
+TEST(formation_jet_slot_steer_inside_ahead_at_least_radius)
+{
+	Coord3D mate;
+	mate.x = 0.0f;
+	mate.y = 0.0f;
+	mate.z = 100.0f;
+	Coord3D slot;
+	slot.x = 10.0f;
+	slot.y = 20.0f;
+	slot.z = 100.0f;
+	const Real radius = 50.0f;
+	Coord3D goal;
+	AI_formationJetSlotSteerGoal( &mate, &slot, 0.0f, radius, &goal );
+	const Real ahead = goal.x - mate.x;
+	CHECK( ahead >= radius - 0.0001f );
+	CHECK_NEAR( goal.y, slot.y, 0.0001f );
+	CHECK_NEAR( goal.z, slot.z, 0.0001f );
+}
+
+TEST(formation_jet_slot_steer_null_safe)
+{
+	Coord3D slot;
+	slot.x = 1.0f;
+	slot.y = 2.0f;
+	slot.z = 3.0f;
+	Coord3D goal;
+	goal.zero();
+	AI_formationJetSlotSteerGoal( NULL, &slot, 0.0f, 10.0f, &goal );
+	CHECK_NEAR( goal.x, 1.0f, 0.0001f );
+	CHECK_NEAR( goal.y, 2.0f, 0.0001f );
+	CHECK_NEAR( goal.z, 3.0f, 0.0001f );
+	AI_formationJetSlotSteerGoal( &slot, NULL, 0.0f, 10.0f, NULL );
+}
+
+TEST(formation_jet_orbit_hold_needs_hard_retarget_false_when_moving_or_not_orbit)
+{
+	CHECK( !AI_formationJetOrbitHoldNeedsHardRetarget( TRUE, TRUE ) );
+	CHECK( !AI_formationJetOrbitHoldNeedsHardRetarget( FALSE, FALSE ) );
+	CHECK( !AI_formationJetOrbitHoldNeedsHardRetarget( FALSE, TRUE ) );
+}
+
+TEST(formation_jet_orbit_hold_desired_speed_floors_min)
+{
+	const Real slack = AI_formationSlotSlack();
+	const Real minSpeed = 30.0f;
+	const Real cruise = 12.0f;
+	const Real along = 0.0f;
+	const Real speed = AI_formationJetOrbitHoldDesiredSpeed( cruise, along, slack, minSpeed );
+	CHECK_NEAR( speed, minSpeed, 0.0001f );
+}
+
+TEST(formation_jet_orbit_hold_desired_speed_on_slot_at_min_cruise)
+{
+	const Real slack = AI_formationSlotSlack();
+	const Real minSpeed = 30.0f;
+	const Real cruise = minSpeed;
+	const Real along = 0.0f;
+	const Real speed = AI_formationJetOrbitHoldDesiredSpeed( cruise, along, slack, minSpeed );
+	CHECK_NEAR( speed, minSpeed, 0.0001f );
+	CHECK( speed < 200.0f );
+}
+
+TEST(formation_jet_orbit_hold_desired_speed_catch_up_behind_slack)
+{
+	const Real slack = AI_formationSlotSlack();
+	const Real along = -slack * 2.0f;
+	const Real speed = AI_formationJetOrbitHoldDesiredSpeed( 50.0f, along, slack, 30.0f );
+	CHECK( speed > 50.0f * 10.0f );
+}
+
+TEST(formation_jet_orbit_hold_radius_limit_tight_mate_large_leader)
+{
+	const Real leaderOrbitRadius = 200.0f;
+	const Real mateMinTurnRadius = 50.0f;
+	const Real formationExtent = 80.0f;
+	const Real limit = AI_formationJetOrbitHoldRadiusLimit( leaderOrbitRadius, mateMinTurnRadius, formationExtent );
+	CHECK_NEAR( limit, leaderOrbitRadius + formationExtent, 0.0001f );
+}
+
+TEST(formation_jet_orbit_hold_radius_limit_sluggish_mate_small_leader)
+{
+	const Real leaderOrbitRadius = 80.0f;
+	const Real mateMinTurnRadius = 150.0f;
+	const Real formationExtent = 80.0f;
+	const Real limit = AI_formationJetOrbitHoldRadiusLimit( leaderOrbitRadius, mateMinTurnRadius, formationExtent );
+	CHECK_NEAR( limit, leaderOrbitRadius + formationExtent, 0.0001f );
+	CHECK( limit != mateMinTurnRadius );
+}
+
+TEST(formation_jet_orbit_hold_radius_limit_equal_radii)
+{
+	const Real radius = 100.0f;
+	const Real formationExtent = 80.0f;
+	const Real limit = AI_formationJetOrbitHoldRadiusLimit( radius, radius, formationExtent );
+	CHECK_NEAR( limit, radius + formationExtent, 0.0001f );
+}
+
+/* AI_formationJetOrbitHoldParallelCenter — object-free helper unit tests only.
+   Jet orbit escort maintain (remediae #8) uses leader orbitCenter for every mate;
+   ParallelCenter is not the escort contract. */
+
+TEST(formation_jet_orbit_hold_parallel_center_zero_facing)
+{
+	Coord3D orbitCenter;
+	orbitCenter.x = 100.0f;
+	orbitCenter.y = 200.0f;
+	orbitCenter.z = 50.0f;
+	Coord2D leaderOffset;
+	leaderOffset.x = 0.0f;
+	leaderOffset.y = 0.0f;
+	Coord2D mateOffset;
+	mateOffset.x = 20.0f;
+	mateOffset.y = 10.0f;
+	Coord3D mateCenter;
+	AI_formationJetOrbitHoldParallelCenter( &orbitCenter, &leaderOffset, &mateOffset, 0.0f, &mateCenter );
+	CHECK_NEAR( mateCenter.x, 120.0f, 0.0001f );
+	CHECK_NEAR( mateCenter.y, 210.0f, 0.0001f );
+	CHECK_NEAR( mateCenter.z, 50.0f, 0.0001f );
+}
+
+TEST(formation_jet_orbit_hold_parallel_center_facing_ninety)
+{
+	Coord3D orbitCenter;
+	orbitCenter.x = 100.0f;
+	orbitCenter.y = 200.0f;
+	orbitCenter.z = 50.0f;
+	Coord2D leaderOffset;
+	leaderOffset.x = 0.0f;
+	leaderOffset.y = 0.0f;
+	Coord2D mateOffset;
+	mateOffset.x = 20.0f;
+	mateOffset.y = 10.0f;
+	Coord3D mateCenter;
+	AI_formationJetOrbitHoldParallelCenter( &orbitCenter, &leaderOffset, &mateOffset, PI / 2.0f, &mateCenter );
+	CHECK_NEAR( mateCenter.x, 90.0f, 0.0001f );
+	CHECK_NEAR( mateCenter.y, 220.0f, 0.0001f );
+	CHECK_NEAR( mateCenter.z, 50.0f, 0.0001f );
+}
+
+TEST(formation_jet_orbit_hold_parallel_center_null_safe)
+{
+	Coord3D orbitCenter;
+	orbitCenter.x = 1.0f;
+	orbitCenter.y = 2.0f;
+	orbitCenter.z = 3.0f;
+	Coord2D leaderOffset;
+	leaderOffset.x = 0.0f;
+	leaderOffset.y = 0.0f;
+	Coord2D mateOffset;
+	mateOffset.x = 0.0f;
+	mateOffset.y = 0.0f;
+	Coord3D mateCenter;
+	mateCenter.x = 99.0f;
+	mateCenter.y = 88.0f;
+	mateCenter.z = 77.0f;
+	AI_formationJetOrbitHoldParallelCenter( NULL, &leaderOffset, &mateOffset, 0.0f, &mateCenter );
+	CHECK_NEAR( mateCenter.x, 99.0f, 0.0001f );
+	AI_formationJetOrbitHoldParallelCenter( &orbitCenter, NULL, &mateOffset, 0.0f, &mateCenter );
+	CHECK_NEAR( mateCenter.x, 99.0f, 0.0001f );
+	AI_formationJetOrbitHoldParallelCenter( &orbitCenter, &leaderOffset, NULL, 0.0f, &mateCenter );
+	CHECK_NEAR( mateCenter.x, 99.0f, 0.0001f );
+	AI_formationJetOrbitHoldParallelCenter( &orbitCenter, &leaderOffset, &mateOffset, 0.0f, NULL );
+}
+
+/* Jet orbit escort: shared leader orbitCenter + R_shared (no AIUpdate tests here).
+   PackGoal mateCenter is leader center, not ParallelCenter output. */
+
+TEST(formation_jet_orbit_hold_shared_station_leader_east_wing_offset)
+{
+	Coord3D orbitCenter;
+	orbitCenter.x = 0.0f;
+	orbitCenter.y = 0.0f;
+	orbitCenter.z = 100.0f;
+	Coord3D leaderPos;
+	leaderPos.x = 100.0f;
+	leaderPos.y = 0.0f;
+	leaderPos.z = 100.0f;
+	Coord2D leaderOffset;
+	leaderOffset.x = 0.0f;
+	leaderOffset.y = 0.0f;
+	Coord2D mateOffset;
+	mateOffset.x = 0.0f;
+	mateOffset.y = 50.0f;
+	const Real packRadius = 100.0f;
+	Coord3D station;
+	AI_formationJetOrbitHoldSharedStation( &orbitCenter, packRadius, &leaderPos, &leaderOffset, &mateOffset, 0.0f,
+			&station );
+	const Real leaderAngle = 0.0f;
+	const Real lateral = 50.0f;
+	const Real phaseDelta = ATan2( lateral, packRadius );
+	const Real stationAngle = leaderAngle + phaseDelta;
+	CHECK_NEAR( station.x, orbitCenter.x + Cos( stationAngle ) * packRadius, 0.0001f );
+	CHECK_NEAR( station.y, orbitCenter.y + Sin( stationAngle ) * packRadius, 0.0001f );
+	CHECK_NEAR( station.z, leaderPos.z, 0.0001f );
+}
+
+TEST(formation_jet_orbit_hold_shared_station_null_safe)
+{
+	Coord3D orbitCenter;
+	orbitCenter.x = 0.0f;
+	orbitCenter.y = 0.0f;
+	orbitCenter.z = 0.0f;
+	Coord3D leaderPos;
+	leaderPos.x = 100.0f;
+	leaderPos.y = 0.0f;
+	leaderPos.z = 50.0f;
+	Coord2D leaderOffset;
+	leaderOffset.x = 0.0f;
+	leaderOffset.y = 0.0f;
+	Coord2D mateOffset;
+	mateOffset.x = 0.0f;
+	mateOffset.y = 0.0f;
+	Coord3D station;
+	station.x = 1.0f;
+	station.y = 2.0f;
+	station.z = 3.0f;
+	AI_formationJetOrbitHoldSharedStation( NULL, 100.0f, &leaderPos, &leaderOffset, &mateOffset, 0.0f, &station );
+	CHECK_NEAR( station.x, 1.0f, 0.0001f );
+	AI_formationJetOrbitHoldSharedStation( &orbitCenter, 0.0f, &leaderPos, &leaderOffset, &mateOffset, 0.0f,
+			&station );
+	CHECK_NEAR( station.x, 1.0f, 0.0001f );
+	AI_formationJetOrbitHoldSharedStation( &orbitCenter, 100.0f, NULL, &leaderOffset, &mateOffset, 0.0f, &station );
+	CHECK_NEAR( station.x, 1.0f, 0.0001f );
+	AI_formationJetOrbitHoldSharedStation( &orbitCenter, 100.0f, &leaderPos, NULL, &mateOffset, 0.0f, &station );
+	CHECK_NEAR( station.x, 1.0f, 0.0001f );
+	AI_formationJetOrbitHoldSharedStation( &orbitCenter, 100.0f, &leaderPos, &leaderOffset, NULL, 0.0f, &station );
+	CHECK_NEAR( station.x, 1.0f, 0.0001f );
+	AI_formationJetOrbitHoldSharedStation( &orbitCenter, 100.0f, &leaderPos, &leaderOffset, &mateOffset, 0.0f,
+			NULL );
+}
+
+TEST(formation_jet_orbit_hold_station_goal_ahead_on_shared_circle)
+{
+	Coord3D orbitCenter;
+	orbitCenter.x = 0.0f;
+	orbitCenter.y = 0.0f;
+	orbitCenter.z = 80.0f;
+	const Real packRadius = 100.0f;
+	const Real stationAngle = 0.0f;
+	Coord3D goal;
+	AI_formationJetOrbitHoldStationGoal( &orbitCenter, packRadius, stationAngle, &goal );
+	const Real angle = stationAngle - PI / 8.0f;
+	CHECK_NEAR( goal.x, orbitCenter.x + Cos( angle ) * packRadius, 0.0001f );
+	CHECK_NEAR( goal.y, orbitCenter.y + Sin( angle ) * packRadius, 0.0001f );
+	CHECK_NEAR( goal.z, orbitCenter.z, 0.0001f );
+}
+
+TEST(formation_jet_orbit_hold_station_goal_null_safe)
+{
+	Coord3D orbitCenter;
+	orbitCenter.x = 0.0f;
+	orbitCenter.y = 0.0f;
+	orbitCenter.z = 0.0f;
+	Coord3D goal;
+	goal.x = 5.0f;
+	goal.y = 6.0f;
+	goal.z = 7.0f;
+	AI_formationJetOrbitHoldStationGoal( NULL, 100.0f, 0.0f, &goal );
+	CHECK_NEAR( goal.x, 5.0f, 0.0001f );
+	AI_formationJetOrbitHoldStationGoal( &orbitCenter, 0.0f, 0.0f, &goal );
+	CHECK_NEAR( goal.x, 5.0f, 0.0001f );
+	AI_formationJetOrbitHoldStationGoal( &orbitCenter, 100.0f, 0.0f, NULL );
+}
+
+TEST(formation_jet_orbit_hold_pack_goal_east_of_center)
+{
+	Coord3D mateCenter;
+	mateCenter.x = 0.0f;
+	mateCenter.y = 0.0f;
+	mateCenter.z = 100.0f;
+	Coord3D matePos;
+	matePos.x = 50.0f;
+	matePos.y = 0.0f;
+	matePos.z = 100.0f;
+	const Real packRadius = 100.0f;
+	Coord3D goal;
+	AI_formationJetOrbitHoldPackGoal( &matePos, &mateCenter, packRadius, &goal );
+	const Real angle = -PI / 8.0f;
+	CHECK_NEAR( goal.x, mateCenter.x + Cos( angle ) * packRadius, 0.0001f );
+	CHECK_NEAR( goal.y, mateCenter.y + Sin( angle ) * packRadius, 0.0001f );
+	CHECK_NEAR( goal.z, matePos.z, 0.0001f );
+}
+
+TEST(formation_jet_orbit_hold_pack_goal_shared_leader_center)
+{
+	Coord3D leaderOrbitCenter;
+	leaderOrbitCenter.x = 100.0f;
+	leaderOrbitCenter.y = 200.0f;
+	leaderOrbitCenter.z = 50.0f;
+	Coord3D matePos;
+	matePos.x = 200.0f;
+	matePos.y = 200.0f;
+	matePos.z = 50.0f;
+	const Real rShared = 100.0f;
+	Coord3D goal;
+	AI_formationJetOrbitHoldPackGoal( &matePos, &leaderOrbitCenter, rShared, &goal );
+	const Real angle = -PI / 8.0f;
+	CHECK_NEAR( goal.x, leaderOrbitCenter.x + Cos( angle ) * rShared, 0.0001f );
+	CHECK_NEAR( goal.y, leaderOrbitCenter.y + Sin( angle ) * rShared, 0.0001f );
+	CHECK_NEAR( goal.z, matePos.z, 0.0001f );
+}
+
+TEST(formation_jet_orbit_hold_pack_goal_null_safe)
+{
+	Coord3D mateCenter;
+	mateCenter.x = 0.0f;
+	mateCenter.y = 0.0f;
+	mateCenter.z = 0.0f;
+	Coord3D matePos;
+	matePos.x = 10.0f;
+	matePos.y = 0.0f;
+	matePos.z = 5.0f;
+	Coord3D goal;
+	goal.x = 1.0f;
+	goal.y = 2.0f;
+	goal.z = 3.0f;
+	AI_formationJetOrbitHoldPackGoal( NULL, &mateCenter, 50.0f, &goal );
+	CHECK_NEAR( goal.x, 1.0f, 0.0001f );
+	AI_formationJetOrbitHoldPackGoal( &matePos, NULL, 50.0f, &goal );
+	CHECK_NEAR( goal.x, 1.0f, 0.0001f );
+	AI_formationJetOrbitHoldPackGoal( &matePos, &mateCenter, 50.0f, NULL );
+	AI_formationJetOrbitHoldPackGoal( &matePos, &mateCenter, 0.0f, &goal );
+	CHECK_NEAR( goal.x, 1.0f, 0.0001f );
+	AI_formationJetOrbitHoldPackGoal( &matePos, &mateCenter, -10.0f, &goal );
+	CHECK_NEAR( goal.x, 1.0f, 0.0001f );
+}
+
+TEST(formation_jet_orbit_hold_clamp_goal_outside_pulled_onto_circle)
+{
+	Coord3D center;
+	center.x = 0.0f;
+	center.y = 0.0f;
+	center.z = 100.0f;
+	Coord3D goal;
+	goal.x = 300.0f;
+	goal.y = 0.0f;
+	goal.z = 120.0f;
+	const Real orbitLimit = 150.0f;
+	AI_formationJetOrbitHoldClampGoal( &center, orbitLimit, &goal );
+	CHECK_NEAR( goal.x, orbitLimit, 0.0001f );
+	CHECK_NEAR( goal.y, 0.0f, 0.0001f );
+	CHECK_NEAR( goal.z, 120.0f, 0.0001f );
+}
+
+TEST(formation_jet_orbit_hold_clamp_goal_inside_unchanged)
+{
+	Coord3D center;
+	center.x = 0.0f;
+	center.y = 0.0f;
+	center.z = 100.0f;
+	Coord3D goal;
+	goal.x = 80.0f;
+	goal.y = 60.0f;
+	goal.z = 100.0f;
+	const Real orbitLimit = 150.0f;
+	AI_formationJetOrbitHoldClampGoal( &center, orbitLimit, &goal );
+	CHECK_NEAR( goal.x, 80.0f, 0.0001f );
+	CHECK_NEAR( goal.y, 60.0f, 0.0001f );
+	CHECK_NEAR( goal.z, 100.0f, 0.0001f );
+}
+
+TEST(formation_jet_orbit_hold_clamp_goal_null_safe)
+{
+	Coord3D center;
+	center.x = 0.0f;
+	center.y = 0.0f;
+	center.z = 0.0f;
+	Coord3D goal;
+	goal.x = 10.0f;
+	goal.y = 20.0f;
+	goal.z = 30.0f;
+	AI_formationJetOrbitHoldClampGoal( NULL, 50.0f, &goal );
+	CHECK_NEAR( goal.x, 10.0f, 0.0001f );
+	CHECK_NEAR( goal.y, 20.0f, 0.0001f );
+	CHECK_NEAR( goal.z, 30.0f, 0.0001f );
+	AI_formationJetOrbitHoldClampGoal( &center, 50.0f, NULL );
+	AI_formationJetOrbitHoldClampGoal( &center, 0.0f, &goal );
+	CHECK_NEAR( goal.x, 10.0f, 0.0001f );
+	CHECK_NEAR( goal.y, 20.0f, 0.0001f );
+	CHECK_NEAR( goal.z, 30.0f, 0.0001f );
+}
+
+TEST(formation_jet_orbit_hold_steer_turn_radius_min_when_both_positive)
+{
+	CHECK_NEAR( AI_formationJetOrbitHoldSteerTurnRadius( 120.0f, 75.0f ), 75.0f, 0.0001f );
+	CHECK_NEAR( AI_formationJetOrbitHoldSteerTurnRadius( 40.0f, 100.0f ), 40.0f, 0.0001f );
+}
+
+TEST(formation_jet_orbit_hold_steer_turn_radius_non_positive_passthrough)
+{
+	CHECK_NEAR( AI_formationJetOrbitHoldSteerTurnRadius( 0.0f, 50.0f ), 0.0f, 0.0001f );
+	CHECK_NEAR( AI_formationJetOrbitHoldSteerTurnRadius( -10.0f, 50.0f ), -10.0f, 0.0001f );
+	CHECK_NEAR( AI_formationJetOrbitHoldSteerTurnRadius( 80.0f, 0.0f ), 80.0f, 0.0001f );
+	CHECK_NEAR( AI_formationJetOrbitHoldSteerTurnRadius( 80.0f, -5.0f ), 80.0f, 0.0001f );
+}
+
+TEST(formation_heli_leader_keeps_move_escort_null_is_false)
+{
+	CHECK( !AI_formationHeliLeaderKeepsMoveEscort( NULL ) );
 }
 
 /* groupCycleAirborneFormation uses this instead of returning when sharedId is NO_FORMATION_ID. */
@@ -3521,6 +5378,44 @@ TEST(formation_need_pass_same_corridor_march)
 	otherGoal.y = 0.0f;
 	otherGoal.z = 0.0f;
 	CHECK( !AI_formationNeedsMatePass( &myPos, &myGoal, &otherPos, &otherGoal ) );
+}
+
+TEST(formation_reforming_mate_pass_off_slot)
+{
+	Coord3D myPos = { 0.0f, 0.0f, 0.0f };
+	Coord3D otherPos = { 0.0f, PATHFIND_CELL_SIZE_F, 0.0f };
+	Coord3D myGoal = { 100.0f, 0.0f, 0.0f };
+	Coord3D otherGoal = { 100.0f, 0.0f, 0.0f };
+	CHECK( !AI_formationNeedsMatePass( &myPos, &myGoal, &otherPos, &otherGoal ) );
+	myGoal.x = myPos.x;
+	myGoal.y = myPos.y;
+	CHECK( AI_formationReformingMatePass( &myPos, &myGoal, FALSE, TRUE, &otherPos, &otherGoal, FALSE, FALSE ) );
+}
+
+TEST(formation_reforming_mate_pass_pivot_phase)
+{
+	Coord3D myPos = { 0.0f, 0.0f, 0.0f };
+	Coord3D otherPos = { 0.0f, PATHFIND_CELL_SIZE_F, 0.0f };
+	Coord3D myGoal = { 100.0f, 0.0f, 0.0f };
+	Coord3D otherGoal = { 100.0f, 0.0f, 0.0f };
+	CHECK( !AI_formationNeedsMatePass( &myPos, &myGoal, &otherPos, &otherGoal ) );
+	CHECK( AI_formationReformingMatePass( &myPos, &myGoal, TRUE, FALSE, &otherPos, &otherGoal, FALSE, FALSE ) );
+}
+
+TEST(formation_pivot_world_slot_at_center)
+{
+	Coord3D center = { 50.0f, 60.0f, 0.0f };
+	Coord2D offset;
+	offset.x = 10.0f;
+	offset.y = -5.0f;
+	Coord3D slot;
+	AI_formationWorldSlot( &center, &offset, &slot );
+	CHECK_NEAR( 60.0f, slot.x, 0.01f );
+	CHECK_NEAR( 55.0f, slot.y, 0.01f );
+	Coord3D onSlot = slot;
+	CHECK( AI_formationWithinSlotSlack( &onSlot, &slot ) );
+	onSlot.x += AI_formationSlotSlack() * 1.1f;
+	CHECK( !AI_formationWithinSlotSlack( &onSlot, &slot ) );
 }
 
 TEST(formation_need_pass_overtake_past_mate)
@@ -3621,25 +5516,25 @@ TEST(move_gesture_pan_while_pan_is_latched)
 
 TEST(move_gesture_pan_before_hold_when_cursor_moved)
 {
-	CHECK( Command_moveGestureMode( true, false, true, 200, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_PAN );
-	CHECK( Command_moveGestureMode( true, false, true, 249, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_PAN );
+	CHECK( Command_moveGestureMode( true, false, true, 199, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_PAN );
+	CHECK( Command_moveGestureMode( true, false, true, 199, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_PAN );
 }
 
 TEST(move_gesture_facing_after_hold_without_pan_latch)
 {
-	CHECK( Command_moveGestureMode( true, false, true, 250, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_FACING );
+	CHECK( Command_moveGestureMode( true, false, true, 200, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_FACING );
 	CHECK( Command_moveGestureMode( true, false, false, 275, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_FACING );
 }
 
 TEST(move_gesture_pan_after_pan_latch_once_hold_elapsed)
 {
-	CHECK( Command_moveGestureMode( true, true, true, 250, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_PAN );
+	CHECK( Command_moveGestureMode( true, true, true, 200, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_PAN );
 	CHECK( Command_moveGestureMode( true, true, false, 300, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_PAN );
 }
 
 TEST(move_gesture_none_while_holding_still_before_hold)
 {
-	CHECK( Command_moveGestureMode( true, false, false, 200, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_NONE );
+	CHECK( Command_moveGestureMode( true, false, false, 199, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_NONE );
 	CHECK( Command_moveGestureMode( false, false, false, 2000, MOVE_FACING_HOLD_MS ) == MOVE_GESTURE_NONE );
 }
 
@@ -7104,6 +8999,24 @@ TEST(hotkeys_one_keystroke_does_one_thing)
 	CHECK( !HotKeyManager::barHoldsKey( W, 0 ) );
 	CHECK( !HotKeyManager::strokeToBar( -1 ) );
 	CHECK( HotKeyManager::strokePressesBar( 4096 ) );
+}
+
+/* Bare R and Shift+R are different controls: a showing bar letter steals only Modifiers = NONE. */
+TEST(hotkeys_bar_does_not_block_shift_chord)
+{
+	CHECK( Hotkeys_barBlocksCommandMap( TRUE, 0 ) );					// NONE: bar steals bare R
+	CHECK( !Hotkeys_barBlocksCommandMap( FALSE, 0 ) );
+	CHECK( !Hotkeys_barBlocksCommandMap( TRUE, KEY_STATE_LSHIFT ) );	// Shift+R: CommandMap keeps it
+	CHECK( !Hotkeys_barBlocksCommandMap( TRUE, KEY_STATE_LCONTROL ) );
+	CHECK( !Hotkeys_barBlocksCommandMap( TRUE, KEY_STATE_LALT ) );
+	CHECK( !Hotkeys_barBlocksCommandMap( TRUE, KEY_STATE_LSHIFT | KEY_STATE_LCONTROL ) );
+
+	// Shift+R with a bar letter on R: CommandMap takes the stroke, release presses no button
+	enum { R = 0x13 };
+	HotKeyManager::strokeDown( R, TRUE );
+	CHECK( HotKeyManager::strokeToBar( R ) );
+	HotKeyManager::strokeToCommand( R );
+	CHECK( !HotKeyManager::strokePressesBar( R ) );
 }
 
 TEST(metamap_format_chord_names_the_hold)
@@ -29306,6 +31219,139 @@ struct AimodMapTestFixture
 	}
 };
 
+// AIModMap: PlayerTemplate.Side differs from StartingBuilding / unit object Side (synthetic only).
+struct AimodMapArmySideTestFixture
+{
+	GlobalData *savedGlobals;
+	std::vector<AsciiString> savedMods;
+	Bool savedModFactions;
+	AI *savedAI;
+	AI *testAI;
+	ThingFactory *savedThingFactory;
+	ThingFactory *testThingFactory;
+	ModuleFactory *savedModuleFactory;
+	Bool createdModuleFactory;
+	PlayerTemplateStore *savedPlayerTemplateStore;
+	PlayerTemplateStore *testStore;
+	Bool modReplace;
+
+	AimodMapArmySideTestFixture( Bool enableModReplace )
+		: savedGlobals( NULL ),
+			savedModFactions( FALSE ),
+			savedAI( NULL ),
+			testAI( NULL ),
+			savedThingFactory( NULL ),
+			testThingFactory( NULL ),
+			savedModuleFactory( NULL ),
+			createdModuleFactory( FALSE ),
+			savedPlayerTemplateStore( NULL ),
+			testStore( NULL ),
+			modReplace( enableModReplace )
+	{
+		AIModMap::reset();
+		savedGlobals = TheWritableGlobalData;
+		if( savedGlobals != NULL )
+		{
+			savedMods = savedGlobals->m_mods;
+			savedModFactions = savedGlobals->m_modFactions;
+		}
+		if( savedGlobals == NULL )
+			TheWritableGlobalData = NEW GlobalData;
+		TheWritableGlobalData->m_mods.clear();
+		TheWritableGlobalData->m_modFactions = FALSE;
+
+		savedAI = TheAI;
+		testAI = NEW AI;
+		TheAI = testAI;
+
+		savedModuleFactory = TheModuleFactory;
+		if( TheModuleFactory == NULL )
+		{
+			TheModuleFactory = NEW ModuleFactory;
+			TheModuleFactory->init();
+			createdModuleFactory = TRUE;
+		}
+
+		savedThingFactory = TheThingFactory;
+		testThingFactory = NEW ThingFactory;
+		TheThingFactory = testThingFactory;
+
+		savedPlayerTemplateStore = ThePlayerTemplateStore;
+		testStore = NEW PlayerTemplateStore;
+		testStore->init();
+		ThePlayerTemplateStore = testStore;
+
+		writeFile( TEST_INI,
+			"PlayerTemplate FactionAliasGeneral\n"
+			"  Side = AliasGeneral\n"
+			"  PlayableSide = Yes\n"
+			"  StartingBuilding = AimodMapRealArmyCC\n"
+			"End\n"
+			"Object AimodMapRealArmyCC\n"
+			"  Side = RealArmy\n"
+			"  BuildCost = 3000\n"
+			"  KindOf = STRUCTURE COMMANDCENTER\n"
+			"  Body = ActiveBody ModuleTag_01\n"
+			"    MaxHealth = 5000.0\n"
+			"    InitialHealth = 5000.0\n"
+			"  End\n"
+			"End\n"
+			"Object AimodMapRealArmyGun\n"
+			"  Side = RealArmy\n"
+			"  BuildCost = 1200\n"
+			"  AcquiresBeyondVision = Yes\n"
+			"  KindOf = VEHICLE\n"
+			"  Body = ActiveBody ModuleTag_01\n"
+			"    MaxHealth = 100.0\n"
+			"    InitialHealth = 100.0\n"
+			"  End\n"
+			"End\n"
+			"Object AimodMapRealArmyBaseDefense\n"
+			"  Side = RealArmy\n"
+			"  BuildCost = 900\n"
+			"  KindOf = STRUCTURE FS_BASE_DEFENSE\n"
+			"  Body = ActiveBody ModuleTag_01\n"
+			"    MaxHealth = 100.0\n"
+			"    InitialHealth = 100.0\n"
+			"  End\n"
+			"End\n" );
+		CHECK( loadIni( TEST_INI ) );
+	}
+
+	void enableModReplace()
+	{
+		if( !modReplace )
+			return;
+		TheWritableGlobalData->m_mods.clear();
+		TheWritableGlobalData->m_modFactions = FALSE;
+		TheWritableGlobalData->m_mods.push_back( AsciiString( "Mods\\TestMod\\" ) );
+	}
+
+	~AimodMapArmySideTestFixture()
+	{
+		remove( TEST_INI );
+		AIModMap::reset();
+		ThePlayerTemplateStore = savedPlayerTemplateStore;
+		delete testStore;
+		TheThingFactory = savedThingFactory;
+		delete testThingFactory;
+		TheAI = savedAI;
+		delete testAI;
+		if( !createdModuleFactory )
+			TheModuleFactory = savedModuleFactory;
+		if( savedGlobals == NULL )
+		{
+			delete TheWritableGlobalData;
+			TheWritableGlobalData = NULL;
+		}
+		else
+		{
+			TheWritableGlobalData->m_mods = savedMods;
+			TheWritableGlobalData->m_modFactions = savedModFactions;
+		}
+	}
+};
+
 // -mod: KindOf discovery fills empty Artillery and BaseDefenseStructure1 for a playable side.
 TEST(aimodmap_bootstrap_autofills_roles_under_mod_replace)
 {
@@ -29384,6 +31430,43 @@ TEST(aimodmap_bootstrap_noop_without_mod_replace)
 
 	CHECK( info->m_artillery.empty() );
 	CHECK( info->m_baseDefenseStructure1.isEmpty() );
+}
+
+// -mod: bootstrap fills AISideInfo when PT Side differs from object army Side.
+TEST(aimodmap_bootstrap_fills_when_object_side_differs_from_pt_side)
+{
+	CHECK( bootOnce() );
+	AimodMapArmySideTestFixture fixture( TRUE );
+	fixture.enableModReplace();
+	CHECK( TheGlobalData->modReplacesRetail() );
+
+	AIModMap::bootstrap();
+
+	const AISideInfo *info = TheAI->getAiData()->findSideInfo( AsciiString( "AliasGeneral" ), -1 );
+	CHECK( info != NULL );
+	CHECK( !info->m_artillery.empty() );
+	CHECK_STR( info->m_artillery[ 0 ].str(), "AimodMapRealArmyGun" );
+	CHECK_STR( info->m_baseDefenseStructure1.str(), "AimodMapRealArmyBaseDefense" );
+}
+
+// Army-side cache: native object Side for PT; false without mod replace or unrelated Side.
+TEST(aimodmap_is_native_side_for_army_object_side)
+{
+	CHECK( bootOnce() );
+	{
+		AimodMapArmySideTestFixture fixture( TRUE );
+		fixture.enableModReplace();
+		CHECK( TheGlobalData->modReplacesRetail() );
+		AIModMap::bootstrap();
+		CHECK( AIModMap::isNativeSideForPlayerSide( AsciiString( "AliasGeneral" ), AsciiString( "RealArmy" ) ) );
+		CHECK( !AIModMap::isNativeSideForPlayerSide( AsciiString( "AliasGeneral" ), AsciiString( "UnrelatedSide" ) ) );
+	}
+	{
+		AimodMapArmySideTestFixture fixture( FALSE );
+		CHECK( !TheGlobalData->modReplacesRetail() );
+		AIModMap::bootstrap();
+		CHECK( !AIModMap::isNativeSideForPlayerSide( AsciiString( "AliasGeneral" ), AsciiString( "RealArmy" ) ) );
+	}
 }
 
 // A plain Random stays with retail's armies under any mod: a mod's faction plays only when it is picked

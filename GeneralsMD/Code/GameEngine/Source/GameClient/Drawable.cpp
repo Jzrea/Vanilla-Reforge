@@ -6999,18 +6999,38 @@ void Drawable::setCaptionText( const UnicodeString& captionText )
 		UnicodeString sanitizedString = captionText;
 		TheLanguageFilter->filterLine(sanitizedString);
 
+#if 1 // TEMP formation-slot debug — remove later
+		const Bool formationDebugCaption = ( sanitizedString.getLength() >= 3
+			&& sanitizedString.getCharAt( 0 ) == L'['
+			&& sanitizedString.getCharAt( 1 ) == L'F'
+			&& sanitizedString.getCharAt( 2 ) == L']' );
+		const Int pointSize = formationDebugCaption
+			? max( 6, TheInGameUI->getDrawableCaptionPointSize() - 4 )
+			: TheInGameUI->getDrawableCaptionPointSize();
+#else
+		const Int pointSize = TheInGameUI->getDrawableCaptionPointSize();
+#endif
+
 		if( m_captionDisplayString == NULL )
 		{
 			m_captionDisplayString = TheDisplayStringManager->newDisplayString();
 			GameFont *font = TheFontLibrary->getFont(
 				TheInGameUI->getDrawableCaptionFontName(),
-				TheGlobalLanguageData->adjustFontSize(TheInGameUI->getDrawableCaptionPointSize()),
+				TheGlobalLanguageData->adjustFontSize( pointSize ),
 				TheInGameUI->isDrawableCaptionBold() );
 			m_captionDisplayString->setFont( font );
 			m_captionDisplayString->setText( sanitizedString );
 		}
 		else
 		{
+#if 1 // TEMP formation-slot debug — remove later
+			GameFont *font = TheFontLibrary->getFont(
+				TheInGameUI->getDrawableCaptionFontName(),
+				TheGlobalLanguageData->adjustFontSize( pointSize ),
+				TheInGameUI->isDrawableCaptionBold() );
+			if( font != NULL )
+				m_captionDisplayString->setFont( font );
+#endif
 			// set the string if the value has changed
 			if( m_captionDisplayString->getText().compare(sanitizedString) != 0 )
 			{

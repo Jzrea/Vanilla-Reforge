@@ -360,6 +360,9 @@ void AI::update( void )
 		ThePlayerList->UPDATE();
 	}
 
+#if 1 // TEMP formation-slot debug — remove later
+	AI_debugDrawFormationSlotIcons();
+#endif
 }
 
 /**

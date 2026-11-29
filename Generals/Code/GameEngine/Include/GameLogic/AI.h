@@ -995,27 +995,149 @@ enum FormationEscortKind
 FormationID AI_sharedFormationID( const FormationID *ids, Int count );
 void AI_rotateFormationOffset( Coord2D *offset, Real deltaRadians );
 Real AI_averageFormationFacing( const Real *angles, Int count );
+/** Direction from formation origin toward move goal (object-free). */
+Real AI_formationTravelFacing( const Coord3D *from, const Coord3D *to );
+/** True when center→goal distance² is at least one pathfind cell. */
+Bool AI_formationTravelFacingLongEnough( Real distSqr );
 void AI_formationEscortSlotPos( const Coord3D *leaderPos, const Coord2D *leaderOffset, const Coord2D *mateOffset,
 																Real formationFacing, Coord3D *goalOut );
 /** Mate destination when click anchors the primary's formation slot. */
 void AI_formationDestFromPrimary( const Coord3D *click, const Coord2D *primaryOffset, const Coord2D *mateOffset,
 																	Real formationFacing, Coord3D *mateDestOut );
+/** Formation slot XY slack (2 pathfind cells); deadband for wait/ahead damp and escort catch-up. */
+Real AI_formationSlotSlack( void );
+/** True when mate is within slot slack in XY (object-free). */
+Bool AI_formationWithinSlotSlack( const Coord3D *matePos, const Coord3D *slotPos );
+/** True when both mates are on slot — skip same-formation 0.55 crowd throttle (object-free). */
+Bool AI_formationSkipCrowdThrottle( const Coord3D *myPos, const Coord3D *myGoal, const Coord3D *otherPos,
+																		const Coord3D *otherGoal );
 Real AI_formationEscortAheadSpeedFactor( const Coord3D *matePos, const Coord3D *slotPos, Real formationFacing,
 																					Real mateHeading );
+/** Escort desired speed: catch-up only when behind slot by more than slack; else leader pace * aheadFactor. */
+Real AI_formationEscortDesiredSpeed( Real leaderSpeed, Real alongSlot, Real aheadFactor );
+/** Airborne MOVE hold-station predicate (object-free); false when jet orbit hold is active. */
+Bool AI_formationEscortHoldStationAllowed( Bool airborneMoveEscort, Bool leaderStillGoing, Bool withinSlotSlack,
+																						Bool jetOrbitHold );
+/** Jet orbit hold: idle mate must hard-retarget (not soft-only own circle). */
+Bool AI_formationJetOrbitHoldNeedsHardRetarget( Bool jetOrbitHold, Bool effectivelyMoving );
+/** Jet orbit-hold mate desired speed: FAST_AS_POSSIBLE past slack; else max(cruise, minSpeed). */
+Real AI_formationJetOrbitHoldDesiredSpeed( Real cruiseSpeed, Real alongSlot, Real escortSlack, Real minSpeed );
+/** Jet formation slot steer: identity when slot outside turn circle; else ahead ≥ radius with lateral bias. */
+void AI_formationJetSlotSteerGoal( const Coord3D *matePos, const Coord3D *slotPos, Real unitForward,
+																	 Real turnRadius, Coord3D *goalOut );
+/** Jet orbit hold: steer/goal radius limit (formation pack vs mate min turn). */
+Real AI_formationJetOrbitHoldRadiusLimit( Real leaderOrbitRadius, Real mateMinTurnRadius, Real formationExtent );
+/** Jet orbit hold: mate parallel orbit center (leader center + rotated slot offset). */
+void AI_formationJetOrbitHoldParallelCenter( const Coord3D *orbitCenter, const Coord2D *leaderOffset,
+																						const Coord2D *mateOffset, Real formationFacing, Coord3D *mateCenterOut );
+/** Jet orbit hold: angular station on shared orbit (leader angle + formation phase). */
+void AI_formationJetOrbitHoldSharedStation( const Coord3D *orbitCenter, Real packRadius, const Coord3D *leaderPos,
+																					 const Coord2D *leaderOffset, const Coord2D *mateOffset, Real formationFacing,
+																					 Coord3D *stationOut );
+/** Jet orbit hold: escort goal on shared circle at stationAngle − PI/8. */
+void AI_formationJetOrbitHoldStationGoal( const Coord3D *orbitCenter, Real packRadius, Real stationAngle,
+																				Coord3D *goalOut );
+/** Jet orbit hold: pack goal on mate orbit circle ahead clockwise (maintain-pos wings convention). */
+void AI_formationJetOrbitHoldPackGoal( const Coord3D *matePos, const Coord3D *mateCenter, Real packRadius,
+																			 Coord3D *goalOut );
+/** Jet orbit hold: pull goal onto leader orbit circle when outside orbitRadiusLimit (z preserved). */
+void AI_formationJetOrbitHoldClampGoal( const Coord3D *orbitCenter, Real orbitRadiusLimit, Coord3D *goalInOut );
+/** Jet orbit hold: cap steer turn radius to orbit envelope. */
+Real AI_formationJetOrbitHoldSteerTurnRadius( Real instTurnRadius, Real orbitRadiusLimit );
+/** Ahead-of-slot assemble damp for formation moves (no heading term; min 0.35). */
+Real AI_formationAssembleSpeedFactor( const Coord3D *matePos, const Coord3D *slotPos, Real formationFacing );
+/** Min locomotor speed across speed samples (object-free living formation pace). */
+Real AI_formationLivingPaceFromSpeeds( const Real *speeds, Int count );
+/** Min healthy locomotor speed across living members sharing FormationID. */
+Real AI_formationLivingPace( FormationID id, const Player *owner );
+/** Mate displacement along formation forward vs slot (positive = ahead). */
+Real AI_formationMateAlongRelativeSlot( const Coord3D *matePos, const Coord3D *slotPos, Real formationFacing );
+/** Primary wait damp when any mate is behind live slot (1.0 = no wait; min 0.35). */
+Real AI_formationPrimaryWaitFactor( const Real *mateAlongValues, Int count );
+/** XY remaining distance from pos to goal (object-free pack-progress). */
+Real AI_formationPackRemainXY( const Coord3D *pos, const Coord3D *goal );
+/** Median of remain samples (sorted mid element); 0 if empty/null. */
+Real AI_formationPackMedianRemain( const Real *remains, Int count );
+/** Ahead-of-pack damp vs median remain (1.0 near/behind; min 0.35 when ahead past slack). */
+Real AI_formationPackProgressSpeedFactor( Real remain, Real medianRemain );
 /** Generals has no stored formation-facing; API parity for shared helpers (no-op). */
 void AI_applyFormationFacingToID( FormationID id, const Player *owner, Real newFacing );
+/** True when escort must hard-retarget (no current goal or slot drifted more than ~1 pathfind cell). */
+Bool AI_formationEscortNeedsHardRetarget( const Coord3D *currentGoal, const Coord3D *newSlot );
+/** True when travel-facing change is large enough to defer offset rotate (~PI/8). */
+Bool AI_formationTravelFacingDeltaNeedsDefer( Real oldFacing, Real newFacing );
+/** True when body orientation must face before a from-still formation march (~2 degrees). */
+Bool AI_formationDepartFacingNeeded( Real unitOrient, Real formationFacing );
+/** True when formation is already moving — bank onto heading, skip depart-face stop. */
+Bool AI_formationShouldBankNotDepartFace( Bool alreadyMoving );
+/** True when tracked depart-face should prefer backing (goalCos behind VEHICLE_REVERSE_COS). */
+Bool AI_formationTrackedPreferReverse( Real goalCos );
+/** True when a tracked vehicle should reverse to a goal (rear hemisphere and reverse is quicker than pivot). */
+Bool AI_trackedShouldReverseToGoal( Real goalCos, Real goalSin, Real dist, Real turnRate, Real maxSpeed );
+/** Pivot-then-go depart-face branch while translate is pending (object-free). */
+enum FormationPivotDepartFaceMode
+{
+	FORMATION_PIVOT_DEPART_DEFER_FACE = 0,
+	FORMATION_PIVOT_DEPART_ANGLE = 1,
+	FORMATION_PIVOT_DEPART_ALIGN_DRIVE = 2,
+};
+Int AI_formationPivotDepartFaceMode( Bool onPivotSlot, Bool canTurnInPlace );
+/** Tighter pivot-center tolerance than general slot slack: entering the orange ring is not enough. */
+Real AI_formationPivotSlotCenterSlack( void );
+/** True when a member has reached the tighter red-box pivot center target. */
+Bool AI_formationWithinPivotSlotCenter( const Coord3D *matePos, const Coord3D *slotPos );
+/** True when a wheeled pivot member is within slot slack of either short align-drive endpoint. */
+Bool AI_formationPivotAlignDriveReady( const Coord3D *unitPos, const Coord3D *slot,
+	Real unitForward, Real departFacing, Real slotSlack );
+/** True when slot is behind unit forward and a mate is ahead — slow, do not U-turn (object-free). */
+Bool AI_formationSlotApproachShouldSlowNotReverse( Real unitForward, const Coord2D *toSlot, Bool mateAhead );
 /** Implied formation center: average of (world position − stored offset) over living members. */
 Bool AI_formationImpliedCenter( FormationID id, const Player *owner, Coord3D *centerOut );
 /** World slot for one member from implied center and stored offset. */
 void AI_formationWorldSlot( const Coord3D *center, const Coord2D *unitOffset, Coord3D *slotOut );
+#if 1 // TEMP formation-slot debug — remove later
+/** Record one slot for client screen-space red box + slack circle. */
+void AI_debugDrawFormationSlotAt( const Coord3D *slot );
+/** Record shared jet orbit center + radius for client ring (same style as slot indicators). */
+void AI_debugDrawFormationOrbitAt( const Coord3D *center, Real radius );
+/** Collect slots + per-unit captions for every living Create Formation member. */
+void AI_debugDrawFormationSlotIcons( void );
+/** Client readback: how many slots were recorded this logic frame. */
+Int AI_debugFormationSlotDebugCount( void );
+/** Client readback: slot center and slack radius for index. */
+Bool AI_debugFormationSlotDebugGet( Int index, Coord3D *slotOut, Real *slackOut );
+/** Client readback: how many shared jet orbit rings were recorded this logic frame. */
+Int AI_debugFormationOrbitDebugCount( void );
+/** Client readback: orbit center and radius for index. */
+Bool AI_debugFormationOrbitDebugGet( Int index, Coord3D *centerOut, Real *radiusOut );
+#endif
 /** True when a formation mate must pass another body to reach its station goal (object-free). */
 Bool AI_formationNeedsMatePass( const Coord3D *myPos, const Coord3D *myGoal, const Coord3D *otherPos,
 																const Coord3D *otherGoal );
+/** Mate pass-through or reforming off-slot / pivot phase (object-free positions). */
+Bool AI_formationReformingMatePass( const Coord3D *myPos, const Coord3D *myGoal, Bool myPivotPhase,
+	Bool myOffSlot, const Coord3D *otherPos, const Coord3D *otherGoal, Bool otherPivotPhase, Bool otherOffSlot );
 /** Flight-layer z for a formation goal at groundZ (preferred height or current z when airborne). */
 Real AI_formationAirborneDestZ( const Object *unit, Real groundZAtDest );
 /** Escort / slot z for airborne mates (leader altitude when leader is airborne). */
 Real AI_formationAirborneSlotZ( const Object *unit, const Object *leader, Real groundZAtSlot );
-/** Clamp airborne formation desired speed to the group's slowest healthy member. */
+/** Cap move-primary desired speed to living formation pace and mate catch-up wait (not escorts). */
 void AI_refreshFormationMovePace( Object *obj, AIUpdateInterface *ai );
+Bool AI_objectQualifiesForAirborneFormation( const Object *obj );
+Real AI_airborneFormationSpacing( void );
+/** Formation jet for arrive-facing skip (minSpeed > 0, Create Formation id set). */
+Bool AI_formationMemberIsFormationJet( const Object *obj );
+/** In-flight formation jet leader idle: keep mates on FORMATION_ESCORT_MOVE (not airfield ops). */
+Bool AI_formationJetLeaderKeepsMoveEscort( const Object *leader );
+/** Formed helicopter leader idle in the air: keep mates on live-slot escort (hover hold). */
+Bool AI_formationHeliLeaderKeepsMoveEscort( const Object *leader );
+/** Object-free: true when idle jet and/or heli leader should keep FORMATION_ESCORT_MOVE. */
+Bool AI_formationIdleLeaderHoldMoveEscort( Bool jetKeeps, Bool heliKeeps );
+/** Start or refresh mate escort for same-type airborne packs after create nudge / cycle. */
+void AI_startAirborneFormationHoldEscortForMates( const std::vector< Object * > &members );
+/** When a mate is idle after an airborne arrive, restart hold escort if the leader qualifies. */
+void AI_tryRestartAirborneFormationHoldEscort( Object *mate );
+/** Rotate stored offset when pack heading changes (Generals: no stored formation-facing). */
+void AI_syncFormationFacingToHeading( Object *obj, Real heading );
 
 #endif // _AI_H_

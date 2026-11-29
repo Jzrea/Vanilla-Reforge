@@ -348,6 +348,8 @@ void W3DTankDraw::onRenderObjRecreated(void)
 //-------------------------------------------------------------------------------------------------
 void W3DTankDraw::doDrawModule(const Matrix3D* transformMtx)
 {
+	W3DModelDraw::doDrawModule(transformMtx);
+
 	const Real DEBRIS_THRESHOLD = ConvertRetailPerFrameSquared(0.00001f);
 
  	Bool frozen = TheTacticalView->isTimeFrozen() && !TheTacticalView->isCameraMovementFinished();
@@ -450,8 +452,6 @@ void W3DTankDraw::doDrawModule(const Matrix3D* transformMtx)
 			robj->Control_Bone(wheel.m_bone, wheelXfrm);
 		}
 	}
-
-	W3DModelDraw::doDrawModule(transformMtx);
 }
 
 // ------------------------------------------------------------------------------------------------

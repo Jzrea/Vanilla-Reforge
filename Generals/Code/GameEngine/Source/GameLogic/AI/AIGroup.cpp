@@ -47,11 +47,15 @@
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
+#include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Module/ContainModule.h"
+#include "GameLogic/TerrainLogic.h"
+#include "GameClient/InGameUI.h"
 #include "GameLogic/Module/OverchargeBehavior.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/SpawnBehavior.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
+#include "GameLogic/Module/JetAIUpdate.h"
 #include "GameLogic/Module/StealthUpdate.h"
 #include "GameLogic/ObjectIter.h"
 
@@ -995,6 +999,119 @@ Bool AIGroup::friend_moveInfantryToPos( const Coord3D *pos, CommandSourceType cm
 	return true;
 }
 
+Bool AI_objectQualifiesForAirborneFormation( const Object *obj )
+{
+	if( obj == NULL )
+		return FALSE;
+	if( obj->isUsingAirborneLocomotor() )
+		return TRUE;
+	if( obj->isKindOf( KINDOF_AIRCRAFT ) )
+		return TRUE;
+	if( obj->isKindOf( KINDOF_PRODUCED_AT_HELIPAD ) )
+		return TRUE;
+	return FALSE;
+}
+
+static Bool AI_formationMoveMemberAirborneType( const Object *obj, Bool *isJetOut, Bool *isHeliOut )
+{
+	if( isJetOut )
+		*isJetOut = FALSE;
+	if( isHeliOut )
+		*isHeliOut = FALSE;
+	if( obj == NULL || obj->isDisabledByType( DISABLED_HELD ) )
+		return FALSE;
+	if( obj->getFormationID() == NO_FORMATION_ID )
+		return FALSE;
+	if( !AI_objectQualifiesForAirborneFormation( obj ) )
+		return FALSE;
+	const AIUpdateInterface *ai = obj->getAIUpdateInterface();
+	if( ai == NULL )
+		return FALSE;
+	const Locomotor *loco = ai->getCurLocomotor();
+	if( loco == NULL )
+		return FALSE;
+	if( loco->isJet( obj ) )
+	{
+		if( isJetOut )
+			*isJetOut = TRUE;
+		return TRUE;
+	}
+	if( loco->isHelicopter( obj ) )
+	{
+		if( isHeliOut )
+			*isHeliOut = TRUE;
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static Object *AI_pickFormationMoveLeaderNearCenter( const std::vector< Object * > &members, const Coord3D *center )
+{
+	if( members.empty() )
+		return NULL;
+	if( center == NULL )
+		return members.front();
+
+	Object *best = members.front();
+	Real bestDistSqr = 1.0e30f;
+	for( size_t i = 0; i < members.size(); ++i )
+	{
+		const Coord3D *pos = members[ i ]->getPosition();
+		const Real dx = pos->x - center->x;
+		const Real dy = pos->y - center->y;
+		const Real distSqr = dx * dx + dy * dy;
+		if( distSqr < bestDistSqr )
+		{
+			bestDistSqr = distSqr;
+			best = members[ i ];
+		}
+	}
+	return best;
+}
+
+// Homogeneous jet/heli formation move: pick one leader so mates use the shared MOVE escort
+// core (offsets, escort pace, soft retarget) via startFormationEscort — not a parallel system.
+static Bool AI_tryPickAirborneBankEscortLeader( const std::list< Object * > &members, const Coord3D *center,
+	Object **leaderOut )
+{
+	if( leaderOut )
+		*leaderOut = NULL;
+
+	Int moverCount = 0;
+	Int airborneCount = 0;
+	Bool sawJet = FALSE;
+	Bool sawHeli = FALSE;
+	std::vector< Object * > airborneMembers;
+	for( std::list< Object * >::const_iterator gi = members.begin(); gi != members.end(); ++gi )
+	{
+		Object *obj = *gi;
+		if( obj->isDisabledByType( DISABLED_HELD ) )
+			continue;
+		if( obj->getAIUpdateInterface() == NULL )
+			continue;
+
+		++moverCount;
+		Bool isJet = FALSE;
+		Bool isHeli = FALSE;
+		if( !AI_formationMoveMemberAirborneType( obj, &isJet, &isHeli ) )
+			return FALSE;
+
+		++airborneCount;
+		airborneMembers.push_back( obj );
+		if( isJet )
+			sawJet = TRUE;
+		if( isHeli )
+			sawHeli = TRUE;
+	}
+
+	if( airborneCount < 2 || moverCount != airborneCount || sawJet == sawHeli )
+		return FALSE;
+
+	if( leaderOut )
+		*leaderOut = AI_pickFormationMoveLeaderNearCenter( airborneMembers, center );
+	return leaderOut != NULL && *leaderOut != NULL;
+}
+
 /**
  * Move to given position(s)
  */
@@ -1044,19 +1161,31 @@ void AIGroup::friend_moveFormationToPos( const Coord3D *pos, CommandSourceType c
 		}
 	}
 
-	
-	// Move.
+	// Homogeneous jet/heli MOVE: mates use shared FORMATION_ESCORT_MOVE (live slots + facing sync).
+	// Ground / mixed packs keep parallel offset waypoints (waypoint-pace).
+	Object *airborneBankEscortLeader = NULL;
+	const Bool useAirborneBankEscort = AI_tryPickAirborneBankEscortLeader( m_memberList, &center,
+		&airborneBankEscortLeader );
+
 	std::list<Object *>::iterator i;
 	for( i = m_memberList.begin(); i != m_memberList.end(); ++i )	
 	{
-		if ((*i)->isDisabledByType( DISABLED_HELD ) ) 
-		{
+		Object *theUnit = *i;
+		if( theUnit == NULL || theUnit->isEffectivelyDead() )
+			continue;
+		if( theUnit->isDisabledByType( DISABLED_HELD ) )
 			continue; // don't bother telling the occupants to move.
-		}
-		Object *theUnit = (*i);
 		AIUpdateInterface *ai = theUnit->getAIUpdateInterface();
 		if (ai == NULL)
 			continue;
+
+		// Airborne bank escort: FORMATION_ESCORT_MOVE on shared updateFormationEscort path.
+		if( useAirborneBankEscort && theUnit != airborneBankEscortLeader )
+		{
+			ai->startFormationEscort( airborneBankEscortLeader->getID(), FORMATION_ESCORT_MOVE, GUARDMODE_NORMAL );
+			continue;
+		}
+
 		Bool isDifferentFormation = false;
 		Coord2D offset;
 		if (isDifferentFormation) {
@@ -1482,6 +1611,10 @@ Bool AIGroup::friend_moveVehicleToPos( const Coord3D *pos, CommandSourceType cmd
 
 struct PlayerFormationContext;
 static Bool buildPlayerFormationContext( const std::list<Object *> &members, PlayerFormationContext *out );
+static Object *pickFormationPrimaryNearClick( const std::list<Object *> &members, FormationID sharedId,
+	const Coord3D *click );
+static void issueLivingFormationMembersWaypointAppend( FormationID sharedId, Player *owner, const Coord3D *click,
+	Object *primary, CommandSourceType cmdSource );
 static Bool issuePartialFormationPlayerOrder( AIGroup *group, std::list<Object *> &members,
 	const Coord3D *click, CommandSourceType cmdSource, Bool attackMove, Int maxShotsToFire, Bool asGuard,
 	GuardMode guardMode );
@@ -1503,6 +1636,20 @@ void AIGroup::groupMoveToPosition( const Coord3D *pos, Bool addWaypoint, Command
 	Bool tightenGroup = FALSE;
 	Bool forceFormationMove = FALSE;
 
+	if( cmdSource == CMD_FROM_PLAYER && addWaypoint )
+	{
+		PlayerFormationContext pfCtx;
+		if( buildPlayerFormationContext( m_memberList, &pfCtx ) )
+		{
+			Object *primary = pickFormationPrimaryNearClick( m_memberList, pfCtx.sharedId, pos );
+			if( primary != NULL )
+			{
+				issueLivingFormationMembersWaypointAppend( pfCtx.sharedId, pfCtx.owner, pos, primary, cmdSource );
+				return;
+			}
+		}
+	}
+
 	if( cmdSource == CMD_FROM_PLAYER && !addWaypoint )
 	{
 		PlayerFormationContext pfCtx;
@@ -1522,6 +1669,20 @@ void AIGroup::groupMoveToPosition( const Coord3D *pos, Bool addWaypoint, Command
 	}
 
 	Bool isFormation = getMinMaxAndCenter( &min, &max, &center ) || forceFormationMove;
+	// Belt: single-select still carries FormationID even when getMinMaxAndCenter returns false (count<2).
+	Bool anySelectedFormed = FALSE;
+	if( addWaypoint && !isFormation )
+	{
+		for( std::list<Object *>::const_iterator fi = m_memberList.begin(); fi != m_memberList.end(); ++fi )
+		{
+			if( *fi != NULL && (*fi)->getFormationID() != NO_FORMATION_ID )
+			{
+				anySelectedFormed = TRUE;
+				break;
+			}
+		}
+	}
+	const Bool keepFormation = addWaypoint && ( isFormation || anySelectedFormed );
 	if (addWaypoint) isFormation = false;
 	if (!addWaypoint && !isFormation) {
 		friend_computeGroundPath(pos, cmdSource);
@@ -1630,7 +1791,10 @@ void AIGroup::groupMoveToPosition( const Coord3D *pos, Bool addWaypoint, Command
 	Bool firstUnit = true;
 	for (theUnit = iter->first(); theUnit; theUnit = iter->next())
 	{
-		theUnit->setFormationID(NO_FORMATION_ID);
+		const Bool keepThis = keepFormation
+			|| ( addWaypoint && theUnit->getFormationID() != NO_FORMATION_ID );
+		if( !keepThis )
+			theUnit->setFormationID(NO_FORMATION_ID);
 		AIUpdateInterface *ai = theUnit->getAIUpdateInterface();
 		if (firstUnit) {
 			if (isFormation) {
@@ -2180,12 +2344,72 @@ static void startFormationEscortOnUnselectedMates( AIGroup *group, const PlayerF
 	}
 }
 
+static void issueLivingFormationMembersAtPrimaryClick( FormationID sharedId, Player *owner, const Coord3D *click,
+	Object *primary, CommandSourceType cmdSource )
+{
+	for( Object *obj = TheGameLogic->getFirstObject(); obj != NULL; obj = obj->getNextObject() )
+	{
+		if( obj->getFormationID() != sharedId )
+			continue;
+		if( obj->getControllingPlayer() != owner )
+			continue;
+		if( obj->isEffectivelyDead() )
+			continue;
+		if( obj->isDisabledByType( DISABLED_HELD ) )
+			continue;
+		if( obj->isKindOf( KINDOF_IMMOBILE ) )
+			continue;
+		AIUpdateInterface *ai = obj->getAIUpdateInterface();
+		if( ai == NULL )
+			continue;
+
+		TheAI->pathfinder()->removeGoal( obj );
+
+		Coord3D dest = *click;
+		if( obj != primary )
+			formationDestAtPrimaryClick( click, primary, obj, &dest );
+		TheAI->pathfinder()->adjustDestination( obj, ai->getLocomotorSet(), &dest, NULL );
+
+		ai->aiMoveToPosition( &dest, cmdSource );
+	}
+}
+
+/** Alt/queued path-append for Create Formation: offset dests for every living mate; keep FormationID. */
+static void issueLivingFormationMembersWaypointAppend( FormationID sharedId, Player *owner, const Coord3D *click,
+	Object *primary, CommandSourceType cmdSource )
+{
+	for( Object *obj = TheGameLogic->getFirstObject(); obj != NULL; obj = obj->getNextObject() )
+	{
+		if( obj->getFormationID() != sharedId )
+			continue;
+		if( obj->getControllingPlayer() != owner )
+			continue;
+		if( obj->isEffectivelyDead() )
+			continue;
+		if( obj->isDisabledByType( DISABLED_HELD ) )
+			continue;
+		if( obj->isKindOf( KINDOF_IMMOBILE ) )
+			continue;
+		AIUpdateInterface *ai = obj->getAIUpdateInterface();
+		if( ai == NULL )
+			continue;
+
+		Coord3D dest = *click;
+		if( obj != primary )
+			formationDestAtPrimaryClick( click, primary, obj, &dest );
+		TheAI->pathfinder()->adjustDestination( obj, ai->getLocomotorSet(), &dest, NULL );
+		ai->aiFollowPathAppend( &dest, cmdSource );
+	}
+}
+
 static void issueDestToSelectedFormationMembers( const std::list<Object *> &members, FormationID sharedId,
 	const Coord3D *click, Object *primary, CommandSourceType cmdSource, Bool attackMove, Int maxShotsToFire )
 {
 	for( std::list<Object *>::const_iterator gi = members.begin(); gi != members.end(); ++gi )
 	{
 		Object *obj = *gi;
+		if( obj == NULL || obj->isEffectivelyDead() )
+			continue;
 		if( obj->isDisabledByType( DISABLED_HELD ) )
 			continue;
 		if( obj->isKindOf( KINDOF_IMMOBILE ) )
@@ -2224,8 +2448,33 @@ static Bool issuePartialFormationPlayerOrder( AIGroup *group, std::list<Object *
 
 	if( attackMove )
 	{
-		issueDestToSelectedFormationMembers( members, ctx.sharedId, click, primary, cmdSource, TRUE, maxShotsToFire );
-		startFormationEscortOnUnselectedMates( group, &ctx, primary, FORMATION_ESCORT_MOVE, GUARDMODE_NORMAL );
+		// Fixed-point attack-move: offset dests for every living mate (no FORMATION_ESCORT_MOVE).
+		for( Object *obj = TheGameLogic->getFirstObject(); obj != NULL; obj = obj->getNextObject() )
+		{
+			if( obj->getFormationID() != ctx.sharedId )
+				continue;
+			if( obj->getControllingPlayer() != ctx.owner )
+				continue;
+			if( obj->isEffectivelyDead() )
+				continue;
+			if( obj->isDisabledByType( DISABLED_HELD ) )
+				continue;
+			if( obj->isKindOf( KINDOF_IMMOBILE ) )
+				continue;
+			AIUpdateInterface *ai = obj->getAIUpdateInterface();
+			if( ai == NULL )
+				continue;
+
+			TheAI->pathfinder()->removeGoal( obj );
+			Coord3D dest = *click;
+			if( obj != primary )
+				formationDestAtPrimaryClick( click, primary, obj, &dest );
+			TheAI->pathfinder()->adjustDestination( obj, ai->getLocomotorSet(), &dest, NULL );
+			if( obj->isAbleToAttack() )
+				ai->aiAttackMoveToPosition( &dest, maxShotsToFire, cmdSource );
+			else
+				ai->aiMoveToPosition( &dest, cmdSource );
+		}
 	}
 	else if( asGuard )
 	{
@@ -2248,10 +2497,7 @@ static Bool issuePartialFormationPlayerOrder( AIGroup *group, std::list<Object *
 		startFormationEscortOnUnselectedMates( group, &ctx, primary, FORMATION_ESCORT_GUARD, guardMode );
 	}
 	else
-	{
-		issueDestToSelectedFormationMembers( members, ctx.sharedId, click, primary, cmdSource, FALSE, 0 );
-		startFormationEscortOnUnselectedMates( group, &ctx, primary, FORMATION_ESCORT_MOVE, GUARDMODE_NORMAL );
-	}
+		issueLivingFormationMembersAtPrimaryClick( ctx.sharedId, ctx.owner, click, primary, cmdSource );
 
 	return TRUE;
 }
@@ -2363,6 +2609,7 @@ void AIGroup::groupAttackObjectPrivate( Bool forced, Object *victim, Int maxShot
 
 			if( fullAttack )
 			{
+				// Full-formation attack: every living member attacks; skip escort so OOR may peel.
 				for( Object *obj = TheGameLogic->getFirstObject(); obj != NULL; obj = obj->getNextObject() )
 				{
 					if( obj->getFormationID() != sharedId )
@@ -2385,26 +2632,27 @@ void AIGroup::groupAttackObjectPrivate( Bool forced, Object *victim, Int maxShot
 						continue;
 					issueAttackOnUnit( obj, forced, victim, maxShotsToFire, cmdSource );
 				}
-			}
 
-			if( primary != NULL )
-			{
-				for( Object *obj = TheGameLogic->getFirstObject(); obj != NULL; obj = obj->getNextObject() )
+				// Partial attack: non-selected living mates keep formation via live-slot escort.
+				if( primary != NULL )
 				{
-					if( obj == primary )
-						continue;
-					if( obj->getFormationID() != sharedId )
-						continue;
-					if( obj->getControllingPlayer() != owner )
-						continue;
-					if( obj->isEffectivelyDead() )
-						continue;
-					if( !fullAttack && isMember( obj ) )
-						continue;
+					for( Object *obj = TheGameLogic->getFirstObject(); obj != NULL; obj = obj->getNextObject() )
+					{
+						if( obj == primary )
+							continue;
+						if( obj->getFormationID() != sharedId )
+							continue;
+						if( obj->getControllingPlayer() != owner )
+							continue;
+						if( obj->isEffectivelyDead() )
+							continue;
+						if( isMember( obj ) )
+							continue;
 
-					AIUpdateInterface *mateAI = obj->getAIUpdateInterface();
-					if( mateAI )
-						mateAI->startFormationEscort( primary->getID(), FORMATION_ESCORT_ATTACK );
+						AIUpdateInterface *mateAI = obj->getAIUpdateInterface();
+						if( mateAI )
+							mateAI->startFormationEscort( primary->getID(), FORMATION_ESCORT_ATTACK );
+					}
 				}
 			}
 
@@ -2926,6 +3174,171 @@ Real AI_averageFormationFacing( const Real *angles, Int count )
 
 //-----------------------------------------------------------------------------
 /**
+ * Formation travel facing: direction from the group's origin toward the move goal
+ * (opposite of where the formation came from). Object-free so test_gameengine can link.
+ */
+Real AI_formationTravelFacing( const Coord3D *from, const Coord3D *to )
+{
+	if( from == NULL || to == NULL )
+		return 0.0f;
+
+	const Real dx = to->x - from->x;
+	const Real dy = to->y - from->y;
+	return ATan2( dy, dx );
+}
+
+//-----------------------------------------------------------------------------
+Bool AI_formationTravelFacingLongEnough( Real distSqr )
+{
+	return distSqr >= sqr( PATHFIND_CELL_SIZE_F );
+}
+
+//-----------------------------------------------------------------------------
+Bool AI_formationEscortNeedsHardRetarget( const Coord3D *currentGoal, const Coord3D *newSlot )
+{
+	if( currentGoal == NULL || newSlot == NULL )
+		return TRUE;
+
+	const Real dx = newSlot->x - currentGoal->x;
+	const Real dy = newSlot->y - currentGoal->y;
+	return ( dx * dx + dy * dy ) > sqr( PATHFIND_CELL_SIZE_F );
+}
+
+//-----------------------------------------------------------------------------
+Bool AI_formationTravelFacingDeltaNeedsDefer( Real oldFacing, Real newFacing )
+{
+	return fabs( normalizeAngle( newFacing - oldFacing ) ) > ( PI / 8.0f );
+}
+
+//-----------------------------------------------------------------------------
+Bool AI_formationDepartFacingNeeded( Real unitOrient, Real formationFacing )
+{
+	const Real REL_THRESH = 0.035f;
+	return fabs( normalizeAngle( formationFacing - unitOrient ) ) > REL_THRESH;
+}
+
+//-----------------------------------------------------------------------------
+Bool AI_formationShouldBankNotDepartFace( Bool alreadyMoving )
+{
+	return alreadyMoving;
+}
+
+//-----------------------------------------------------------------------------
+Bool AI_formationTrackedPreferReverse( Real goalCos )
+{
+	const Real VEHICLE_REVERSE_COS = -0.34f;
+	return goalCos < VEHICLE_REVERSE_COS;
+}
+
+//-----------------------------------------------------------------------------
+Bool AI_trackedShouldReverseToGoal( Real goalCos, Real goalSin, Real dist, Real turnRate, Real maxSpeed )
+{
+	/* Rear hemisphere only. Steep-behind used to require cos < -0.34 (~110 deg), which forced a
+		 pivot for short slots just behind the beam. Reverse wins when the trip at 45% speed is
+		 quicker than pivoting at half TurnRate then driving at full speed — same product as
+		 Locomotor::moveTowardsPositionVehicle. TurnRate 0 cannot pivot, so it always reverses. */
+	if( goalCos >= 0.0f )
+		return FALSE;
+	if( turnRate <= 0.0f )
+		return TRUE;
+
+	const Real VEHICLE_REVERSE_SHARE = 0.45f;
+	const Real TREAD_PIVOT_SHARE = 0.5f;
+	const Real turnAround = ATan2( fabs( goalSin ), goalCos );
+	return dist * ( 1.0f - VEHICLE_REVERSE_SHARE ) * TREAD_PIVOT_SHARE * turnRate
+		< turnAround * VEHICLE_REVERSE_SHARE * maxSpeed;
+}
+
+//-----------------------------------------------------------------------------
+Int AI_formationPivotDepartFaceMode( Bool onPivotSlot, Bool canTurnInPlace )
+{
+	if( !onPivotSlot )
+		return FORMATION_PIVOT_DEPART_DEFER_FACE;
+	(void)canTurnInPlace;
+	return FORMATION_PIVOT_DEPART_ALIGN_DRIVE;
+}
+
+//-----------------------------------------------------------------------------
+Real AI_formationPivotSlotCenterSlack( void )
+{
+	return PATHFIND_CELL_SIZE_F;
+}
+
+//-----------------------------------------------------------------------------
+Bool AI_formationWithinPivotSlotCenter( const Coord3D *matePos, const Coord3D *slotPos )
+{
+	if( matePos == NULL || slotPos == NULL )
+		return FALSE;
+
+	const Real dx = matePos->x - slotPos->x;
+	const Real dy = matePos->y - slotPos->y;
+	const Real slack = AI_formationPivotSlotCenterSlack();
+	return ( dx * dx + dy * dy ) <= slack * slack;
+}
+
+//-----------------------------------------------------------------------------
+static void AI_formationPivotAlignDrivePos( const Coord3D *slot, const Coord3D *unitPos,
+	Real unitForward, Real departFacing, Real sign, Coord3D *alignPosOut )
+{
+	if( slot == NULL || unitPos == NULL || alignPosOut == NULL )
+		return;
+
+	const Real alignDist = 2.0f * PATHFIND_CELL_SIZE_F;
+	alignPosOut->x = slot->x + Cos( departFacing ) * alignDist * sign;
+	alignPosOut->y = slot->y + Sin( departFacing ) * alignDist * sign;
+	alignPosOut->z = unitPos->z;
+
+	Real dx = alignPosOut->x - unitPos->x;
+	Real dy = alignPosOut->y - unitPos->y;
+	const Real dist = sqrt( dx * dx + dy * dy );
+	if( dist <= 0.1f )
+		return;
+
+	const Real fwdX = Cos( unitForward );
+	const Real fwdY = Sin( unitForward );
+	const Real goalCos = (fwdX * dx + fwdY * dy) / dist;
+	if( AI_formationTrackedPreferReverse( goalCos ) )
+	{
+		alignPosOut->x = slot->x - Cos( departFacing ) * alignDist * sign;
+		alignPosOut->y = slot->y - Sin( departFacing ) * alignDist * sign;
+	}
+}
+
+//-----------------------------------------------------------------------------
+Bool AI_formationPivotAlignDriveReady( const Coord3D *unitPos, const Coord3D *slot,
+	Real unitForward, Real departFacing, Real slotSlack )
+{
+	if( unitPos == NULL || slot == NULL )
+		return FALSE;
+
+	Coord3D alignPosForward;
+	Coord3D alignPosReverse;
+	AI_formationPivotAlignDrivePos( slot, unitPos, unitForward, departFacing, 1.0f, &alignPosForward );
+	AI_formationPivotAlignDrivePos( slot, unitPos, unitForward, departFacing, -1.0f, &alignPosReverse );
+	const Real dxForward = unitPos->x - alignPosForward.x;
+	const Real dyForward = unitPos->y - alignPosForward.y;
+	if( dxForward * dxForward + dyForward * dyForward <= sqr( slotSlack ) )
+		return TRUE;
+
+	const Real dxReverse = unitPos->x - alignPosReverse.x;
+	const Real dyReverse = unitPos->y - alignPosReverse.y;
+	return dxReverse * dxReverse + dyReverse * dyReverse <= sqr( slotSlack );
+}
+
+//-----------------------------------------------------------------------------
+Bool AI_formationSlotApproachShouldSlowNotReverse( Real unitForward, const Coord2D *toSlot, Bool mateAhead )
+{
+	if( !mateAhead || toSlot == NULL )
+		return FALSE;
+
+	const Real fwdX = Cos( unitForward );
+	const Real fwdY = Sin( unitForward );
+	const Real dot = toSlot->x * fwdX + toSlot->y * fwdY;
+	return dot < 0.0f;
+}
+
+//-----------------------------------------------------------------------------
+/**
  * Escort slot goal: leader anchor plus mate world delta relative to leader offset.
  * Same convention as AI_formationWorldSlot and friend_moveFormationToPos.
  */
@@ -2990,6 +3403,207 @@ Real AI_formationAirborneSlotZ( const Object *unit, const Object *leader, Real g
 	return AI_formationAirborneDestZ( unit, groundZAtSlot );
 }
 
+static Bool AI_collectLivingFormationMembers( FormationID id, const Player *owner, std::vector< Object * > *out );
+
+//-----------------------------------------------------------------------------
+Real AI_formationLivingPaceFromSpeeds( const Real *speeds, Int count )
+{
+	if( speeds == NULL || count <= 0 )
+		return 9999999999.9f;
+
+	Real pace = 9999999999.9f;
+	for( Int i = 0; i < count; ++i )
+	{
+		if( pace > speeds[ i ] )
+			pace = speeds[ i ];
+	}
+	return pace;
+}
+
+//-----------------------------------------------------------------------------
+Real AI_formationLivingPace( FormationID id, const Player *owner )
+{
+	if( id == NO_FORMATION_ID || owner == NULL )
+		return 9999999999.9f;
+
+	std::vector< Object * > members;
+	if( !AI_collectLivingFormationMembers( id, owner, &members ) )
+		return 9999999999.9f;
+
+	Real pace = 9999999999.9f;
+	for( size_t i = 0; i < members.size(); ++i )
+	{
+		Object *member = members[ i ];
+		if( member->isKindOf( KINDOF_IMMOBILE ) )
+			continue;
+
+		AIUpdateInterface *memberAI = member->getAIUpdateInterface();
+		if( memberAI == NULL )
+			continue;
+
+		const Real maxSpeed = memberAI->getCurLocomotorSpeed();
+		if( pace > maxSpeed
+				&& IS_CONDITION_BETTER( member->getBodyModule()->getDamageState(),
+					TheGlobalData->m_movementPenaltyDamageState ) )
+			pace = maxSpeed;
+	}
+	return pace;
+}
+
+//-----------------------------------------------------------------------------
+Real AI_formationSlotSlack( void )
+{
+	return PATHFIND_CELL_SIZE_F * 2.0f;
+}
+
+//-----------------------------------------------------------------------------
+Bool AI_formationWithinSlotSlack( const Coord3D *matePos, const Coord3D *slotPos )
+{
+	if( matePos == NULL || slotPos == NULL )
+		return FALSE;
+
+	const Real dx = matePos->x - slotPos->x;
+	const Real dy = matePos->y - slotPos->y;
+	const Real slack = AI_formationSlotSlack();
+	return ( dx * dx + dy * dy ) <= slack * slack;
+}
+
+//-----------------------------------------------------------------------------
+Bool AI_formationSkipCrowdThrottle( const Coord3D *myPos, const Coord3D *myGoal, const Coord3D *otherPos,
+																		const Coord3D *otherGoal )
+{
+	if( myPos == NULL || myGoal == NULL || otherPos == NULL || otherGoal == NULL )
+		return FALSE;
+
+	return AI_formationWithinSlotSlack( myPos, myGoal )
+			&& AI_formationWithinSlotSlack( otherPos, otherGoal );
+}
+
+//-----------------------------------------------------------------------------
+Real AI_formationMateAlongRelativeSlot( const Coord3D *matePos, const Coord3D *slotPos, Real formationFacing )
+{
+	if( matePos == NULL || slotPos == NULL )
+		return 0.0f;
+
+	const Real forwardX = Cos( formationFacing );
+	const Real forwardY = Sin( formationFacing );
+	const Real relX = matePos->x - slotPos->x;
+	const Real relY = matePos->y - slotPos->y;
+	return relX * forwardX + relY * forwardY;
+}
+
+//-----------------------------------------------------------------------------
+static Real AI_formationPrimaryWaitFactorOneMate( Real along )
+{
+	if( along >= 0.0f )
+		return 1.0f;
+
+	const Real behind = -along;
+	const Real slack = AI_formationSlotSlack();
+	if( behind <= slack )
+		return 1.0f;
+
+	const Real excess = behind - slack;
+	Real factor = 1.0f - excess / ( PATHFIND_CELL_SIZE_F * 4.0f );
+	if( factor < 0.35f )
+		factor = 0.35f;
+	return factor;
+}
+
+//-----------------------------------------------------------------------------
+Real AI_formationPrimaryWaitFactor( const Real *mateAlongValues, Int count )
+{
+	if( mateAlongValues == NULL || count <= 0 )
+		return 1.0f;
+
+	Real wait = 1.0f;
+	for( Int i = 0; i < count; ++i )
+	{
+		const Real factor = AI_formationPrimaryWaitFactorOneMate( mateAlongValues[ i ] );
+		if( factor < wait )
+			wait = factor;
+	}
+	return wait;
+}
+
+//-----------------------------------------------------------------------------
+Real AI_formationPackRemainXY( const Coord3D *pos, const Coord3D *goal )
+{
+	if( pos == NULL || goal == NULL )
+		return 0.0f;
+
+	const Real dx = pos->x - goal->x;
+	const Real dy = pos->y - goal->y;
+	return (Real)sqrt( dx * dx + dy * dy );
+}
+
+//-----------------------------------------------------------------------------
+Real AI_formationPackMedianRemain( const Real *remains, Int count )
+{
+	if( remains == NULL || count <= 0 )
+		return 0.0f;
+
+	std::vector< Real > sorted( remains, remains + count );
+	for( Int i = 0; i < count - 1; ++i )
+	{
+		for( Int j = i + 1; j < count; ++j )
+		{
+			if( sorted[ j ] < sorted[ i ] )
+			{
+				const Real tmp = sorted[ i ];
+				sorted[ i ] = sorted[ j ];
+				sorted[ j ] = tmp;
+			}
+		}
+	}
+	return sorted[ count / 2 ];
+}
+
+//-----------------------------------------------------------------------------
+Real AI_formationPackProgressSpeedFactor( Real remain, Real medianRemain )
+{
+	const Real delta = remain - medianRemain;
+	const Real slack = AI_formationSlotSlack();
+	if( delta >= -slack )
+		return 1.0f;
+
+	const Real excess = ( -delta ) - slack;
+	Real factor = 1.0f - excess / ( PATHFIND_CELL_SIZE_F * 4.0f );
+	if( factor < 0.35f )
+		factor = 0.35f;
+	return factor;
+}
+
+//-----------------------------------------------------------------------------
+static Bool AI_formationPaceMemberGoal( Object *obj, AIUpdateInterface *ai, Coord3D *out )
+{
+	if( obj == NULL || ai == NULL || out == NULL )
+		return FALSE;
+	if( !ai->isMoving() && !ai->isWaitingForPath() )
+		return FALSE;
+
+	Path *path = ai->getPath();
+	if( path != NULL )
+	{
+		PathNode *last = path->getLastNode();
+		if( last != NULL )
+		{
+			*out = *last->getPosition();
+			return TRUE;
+		}
+	}
+
+	const Coord3D *goal = ai->getGoalPosition();
+	if( goal != NULL )
+	{
+		*out = *goal;
+		return TRUE;
+	}
+
+	*out = *ai->friend_getRequestedDestination();
+	return TRUE;
+}
+
 //-----------------------------------------------------------------------------
 void AI_refreshFormationMovePace( Object *obj, AIUpdateInterface *ai )
 {
@@ -2997,19 +3611,322 @@ void AI_refreshFormationMovePace( Object *obj, AIUpdateInterface *ai )
 		return;
 	if( obj->getFormationID() == NO_FORMATION_ID )
 		return;
-	if( ai->isDoingGroundMovement() )
+	if( ai->isFormationEscorting() )
 		return;
-	if( !ai->isMoving() && !ai->isFormationEscorting() )
-		return;
-
-	AIGroup *group = ai->getGroup();
-	if( group == NULL )
+	if( !ai->isMoving() )
 		return;
 
-	const Real pace = group->getSpeed();
-	const Real desired = ai->getDesiredSpeed();
-	if( desired >= FAST_AS_POSSIBLE * 0.5f || desired > pace )
-		ai->setDesiredSpeed( pace );
+	const FormationID id = obj->getFormationID();
+	const Player *owner = obj->getControllingPlayer();
+	const Real pace = AI_formationLivingPace( id, owner );
+
+	Coord3D myGoal;
+	if( !AI_formationPaceMemberGoal( obj, ai, &myGoal ) )
+		return;
+	const Real myRemain = AI_formationPackRemainXY( obj->getPosition(), &myGoal );
+
+	std::vector< Object * > members;
+	std::vector< Real > remains;
+	if( AI_collectLivingFormationMembers( id, owner, &members ) )
+	{
+		for( size_t i = 0; i < members.size(); ++i )
+		{
+			Object *mate = members[ i ];
+			AIUpdateInterface *mateAI = mate->getAIUpdateInterface();
+			if( mateAI == NULL )
+				continue;
+
+			Coord3D mateGoal;
+			if( !AI_formationPaceMemberGoal( mate, mateAI, &mateGoal ) )
+				continue;
+			remains.push_back( AI_formationPackRemainXY( mate->getPosition(), &mateGoal ) );
+		}
+	}
+
+	Real target = pace;
+	if( !remains.empty() )
+	{
+		const Real median = AI_formationPackMedianRemain( &remains.front(), (Int)remains.size() );
+		const Real delta = myRemain - median;
+		const Real slack = AI_formationSlotSlack();
+		if( delta > slack )
+			target = FAST_AS_POSSIBLE;
+		else
+			target = pace * AI_formationPackProgressSpeedFactor( myRemain, median );
+	}
+
+	ai->setDesiredSpeed( target );
+}
+
+//-----------------------------------------------------------------------------
+/**
+ * Assemble throttle when a mate is ahead of its implied-center slot (no heading damp).
+ */
+Real AI_formationAssembleSpeedFactor( const Coord3D *matePos, const Coord3D *slotPos, Real formationFacing )
+{
+	if( matePos == NULL || slotPos == NULL )
+		return 1.0f;
+
+	const Real forwardX = Cos( formationFacing );
+	const Real forwardY = Sin( formationFacing );
+	const Real relX = matePos->x - slotPos->x;
+	const Real relY = matePos->y - slotPos->y;
+	const Real along = relX * forwardX + relY * forwardY;
+
+	if( along < 0.0f )
+		return 1.0f;
+	const Real slack = AI_formationSlotSlack();
+	if( along > slack )
+	{
+		const Real ahead = along - slack;
+		Real factor = 1.0f - ahead / ( PATHFIND_CELL_SIZE_F * 4.0f );
+		if( factor < 0.35f )
+			factor = 0.35f;
+		return factor;
+	}
+
+	return 1.0f;
+}
+
+//-----------------------------------------------------------------------------
+Bool AI_formationMemberIsFormationJet( const Object *obj )
+{
+	if( obj == NULL || obj->getFormationID() == NO_FORMATION_ID )
+		return FALSE;
+	const AIUpdateInterface *ai = obj->getAIUpdateInterface();
+	if( ai == NULL )
+		return FALSE;
+	const Locomotor *loco = ai->getCurLocomotor();
+	return loco != NULL && loco->getMinSpeed() > 0.0f;
+}
+
+//-----------------------------------------------------------------------------
+static Bool AI_formationJetInAirfieldOps( const Object *obj )
+{
+	if( obj == NULL )
+		return TRUE;
+	if( !obj->isUsingAirborneLocomotor() )
+		return TRUE;
+
+	const AIUpdateInterface *ai = obj->getAIUpdateInterface();
+	if( ai == NULL )
+		return TRUE;
+
+	if( ai->isDoingGroundMovement() || !obj->isAboveTerrain() )
+		return TRUE;
+
+	if( !AI_formationMemberIsFormationJet( obj ) )
+		return FALSE;
+
+	const JetAIUpdate *jetAI = static_cast< const JetAIUpdate * >( ai );
+	if( jetAI->friend_isTakeoffOrLandingInProgress() )
+		return TRUE;
+
+	return FALSE;
+}
+
+//-----------------------------------------------------------------------------
+Bool AI_formationJetLeaderKeepsMoveEscort( const Object *leader )
+{
+	if( !AI_formationMemberIsFormationJet( leader ) )
+		return FALSE;
+	if( !leader->isUsingAirborneLocomotor() )
+		return FALSE;
+	if( !leader->isAboveTerrain() )
+		return FALSE;
+	if( AI_formationJetInAirfieldOps( leader ) )
+		return FALSE;
+	return TRUE;
+}
+
+//-----------------------------------------------------------------------------
+Bool AI_formationHeliLeaderKeepsMoveEscort( const Object *leader )
+{
+	if( leader == NULL || leader->getFormationID() == NO_FORMATION_ID )
+		return FALSE;
+	if( !leader->isUsingAirborneLocomotor() )
+		return FALSE;
+	const AIUpdateInterface *ai = leader->getAIUpdateInterface();
+	if( ai == NULL )
+		return FALSE;
+	const Locomotor *loco = ai->getCurLocomotor();
+	if( loco == NULL || !loco->isHelicopter( leader ) )
+		return FALSE;
+	return TRUE;
+}
+
+//-----------------------------------------------------------------------------
+static Bool AI_collectLivingFormationMembers( FormationID id, const Player *owner, std::vector< Object * > *out )
+{
+	if( id == NO_FORMATION_ID || owner == NULL || out == NULL )
+		return FALSE;
+	out->clear();
+	for( Object *obj = TheGameLogic->getFirstObject(); obj != NULL; obj = obj->getNextObject() )
+	{
+		if( obj->getFormationID() != id )
+			continue;
+		if( obj->getControllingPlayer() != owner )
+			continue;
+		if( obj->isEffectivelyDead() )
+			continue;
+		if( obj->getAIUpdateInterface() == NULL )
+			continue;
+		if( obj->isDisabledByType( DISABLED_HELD ) )
+			continue;
+		out->push_back( obj );
+	}
+	return !out->empty();
+}
+
+//-----------------------------------------------------------------------------
+static Object *AI_formationMemberNearestCenter( const std::vector< Object * > &members, const Coord3D *center )
+{
+	if( center == NULL || members.empty() )
+		return NULL;
+
+	Object *best = members.front();
+	Real bestDistSqr = 1.0e30f;
+	for( size_t i = 0; i < members.size(); ++i )
+	{
+		const Coord3D *pos = members[ i ]->getPosition();
+		const Real dx = pos->x - center->x;
+		const Real dy = pos->y - center->y;
+		const Real distSqr = dx * dx + dy * dy;
+		if( distSqr < bestDistSqr )
+		{
+			bestDistSqr = distSqr;
+			best = members[ i ];
+		}
+	}
+	return best;
+}
+
+//-----------------------------------------------------------------------------
+static Bool AI_pickAirborneHoldEscortPack( const std::vector< Object * > &members, Object **leaderOut )
+{
+	if( leaderOut != NULL )
+		*leaderOut = NULL;
+	if( members.size() < 2 )
+		return FALSE;
+
+	Bool sawJet = FALSE;
+	Bool sawHeli = FALSE;
+	for( size_t i = 0; i < members.size(); ++i )
+	{
+		Bool isJet = FALSE;
+		Bool isHeli = FALSE;
+		if( !AI_formationMoveMemberAirborneType( members[ i ], &isJet, &isHeli ) )
+			return FALSE;
+		if( isJet )
+			sawJet = TRUE;
+		if( isHeli )
+			sawHeli = TRUE;
+	}
+	if( sawJet == sawHeli )
+		return FALSE;
+
+	Coord3D center;
+	const FormationID id = members.front()->getFormationID();
+	const Player *owner = members.front()->getControllingPlayer();
+	if( !AI_formationImpliedCenter( id, owner, &center ) )
+	{
+		center = *members.front()->getPosition();
+		for( size_t j = 1; j < members.size(); ++j )
+		{
+			const Coord3D *pos = members[ j ]->getPosition();
+			center.x += pos->x;
+			center.y += pos->y;
+			center.z += pos->z;
+		}
+		const Real inv = 1.0f / (Real)members.size();
+		center.x *= inv;
+		center.y *= inv;
+		center.z *= inv;
+	}
+
+	Object *leader = AI_formationMemberNearestCenter( members, &center );
+	if( leaderOut != NULL )
+		*leaderOut = leader;
+	return leader != NULL;
+}
+
+//-----------------------------------------------------------------------------
+void AI_startAirborneFormationHoldEscortForMates( const std::vector< Object * > &members )
+{
+	Object *leader = NULL;
+	if( !AI_pickAirborneHoldEscortPack( members, &leader ) || leader == NULL )
+		return;
+	if( !AI_formationJetLeaderKeepsMoveEscort( leader ) && !AI_formationHeliLeaderKeepsMoveEscort( leader ) )
+		return;
+
+	for( size_t i = 0; i < members.size(); ++i )
+	{
+		Object *mate = members[ i ];
+		if( mate == leader )
+			continue;
+		AIUpdateInterface *mateAI = mate->getAIUpdateInterface();
+		if( mateAI == NULL )
+			continue;
+		mateAI->startFormationEscort( leader->getID(), FORMATION_ESCORT_MOVE, GUARDMODE_NORMAL );
+	}
+}
+
+//-----------------------------------------------------------------------------
+void AI_tryRestartAirborneFormationHoldEscort( Object *mate )
+{
+	if( mate == NULL || mate->getFormationID() == NO_FORMATION_ID )
+		return;
+
+	AIUpdateInterface *ai = mate->getAIUpdateInterface();
+	if( ai == NULL || ai->isFormationEscorting() || ai->isMoving() )
+		return;
+	if( ai->isDoingGroundMovement() || !mate->isUsingAirborneLocomotor() )
+		return;
+
+	std::vector< Object * > members;
+	if( !AI_collectLivingFormationMembers( mate->getFormationID(), mate->getControllingPlayer(), &members ) )
+		return;
+
+	Object *leader = NULL;
+	if( !AI_pickAirborneHoldEscortPack( members, &leader ) || leader == NULL || leader == mate )
+		return;
+
+	const Bool jetHold = AI_formationJetLeaderKeepsMoveEscort( leader );
+	const Bool heliHold = AI_formationHeliLeaderKeepsMoveEscort( leader );
+	if( !jetHold && !heliHold )
+		return;
+
+	const AIStateType leaderState = leader->getAIUpdateInterface()->getAIStateType();
+	if( leaderState != AI_IDLE )
+		return;
+
+	Bool isJet = FALSE;
+	Bool isHeli = FALSE;
+	if( !AI_formationMoveMemberAirborneType( mate, &isJet, &isHeli ) )
+		return;
+	if( jetHold && !isJet )
+		return;
+	if( heliHold && !isHeli )
+		return;
+
+	ai->startFormationEscort( leader->getID(), FORMATION_ESCORT_MOVE, GUARDMODE_NORMAL );
+}
+
+//-----------------------------------------------------------------------------
+void AI_syncFormationFacingToHeading( Object *obj, Real heading )
+{
+	if( obj == NULL || obj->getFormationID() == NO_FORMATION_ID )
+		return;
+
+	const Real oldFacing = obj->getOrientation();
+	const Real delta = normalizeAngle( heading - oldFacing );
+	if( fabs( delta ) < 0.001f )
+		return;
+
+	Coord2D offset;
+	obj->getFormationOffset( &offset );
+	AI_rotateFormationOffset( &offset, delta );
+	obj->setFormationOffset( offset );
 }
 
 //-----------------------------------------------------------------------------
@@ -3031,9 +3948,10 @@ Real AI_formationEscortAheadSpeedFactor( const Coord3D *matePos, const Coord3D *
 	Real factor = 1.0f;
 	if( along < 0.0f )
 		return 1.0f;
-	if( along > PATHFIND_CELL_SIZE_F )
+	const Real slack = AI_formationSlotSlack();
+	if( along > slack )
 	{
-		const Real ahead = along - PATHFIND_CELL_SIZE_F;
+		const Real ahead = along - slack;
 		factor = 1.0f - ahead / ( PATHFIND_CELL_SIZE_F * 4.0f );
 		if( factor < 0.35f )
 			factor = 0.35f;
@@ -3050,6 +3968,211 @@ Real AI_formationEscortAheadSpeedFactor( const Coord3D *matePos, const Coord3D *
 	}
 
 	return factor;
+}
+
+//-----------------------------------------------------------------------------
+/**
+ * Escort mate desired speed from leader pace, slot along-axis, and ahead damp factor.
+ * More than slack behind → uncapped catch-up; on/near/slightly behind or ahead → leaderSpeed * aheadFactor.
+ */
+Real AI_formationEscortDesiredSpeed( Real leaderSpeed, Real alongSlot, Real aheadFactor )
+{
+	const Real slack = AI_formationSlotSlack();
+	if( alongSlot < -slack )
+		return FAST_AS_POSSIBLE;
+	return leaderSpeed * aheadFactor;
+}
+
+//-----------------------------------------------------------------------------
+/** Idle MOVE escort: jet/heli leaders keep escort even when pathfinder still has a stale goal. */
+Bool AI_formationIdleLeaderHoldMoveEscort( Bool jetKeeps, Bool heliKeeps )
+{
+	return jetKeeps || heliKeeps;
+}
+
+//-----------------------------------------------------------------------------
+/** Airborne MOVE hold-station (no retarget): within slack + idle leader, except jet orbit hold. */
+Bool AI_formationEscortHoldStationAllowed( Bool airborneMoveEscort, Bool leaderStillGoing, Bool withinSlotSlack,
+																						Bool jetOrbitHold )
+{
+	return airborneMoveEscort && !leaderStillGoing && withinSlotSlack && !jetOrbitHold;
+}
+
+//-----------------------------------------------------------------------------
+/** Jet orbit hold: idle mates hard-retarget live slots (ignore slow-not-reverse soft path). */
+Bool AI_formationJetOrbitHoldNeedsHardRetarget( Bool jetOrbitHold, Bool effectivelyMoving )
+{
+	return jetOrbitHold && !effectivelyMoving;
+}
+
+//-----------------------------------------------------------------------------
+/** Jet orbit-hold escort pace: catch-up past slack; else cruise floored at minSpeed (no ahead/group damp). */
+Real AI_formationJetOrbitHoldDesiredSpeed( Real cruiseSpeed, Real alongSlot, Real escortSlack, Real minSpeed )
+{
+	if( alongSlot < -escortSlack )
+		return FAST_AS_POSSIBLE;
+	return MAX( cruiseSpeed, minSpeed );
+}
+
+//-----------------------------------------------------------------------------
+/**
+ * Jet moveTowardsPositionJet zeros heading error when the goal is inside the turn circle.
+ * Formation slots are usually inside that circle — project a reachable steer point ahead of the
+ * nose (≥ turnRadius) with lateral bias toward the slot so the jet actually banks to join.
+ */
+void AI_formationJetSlotSteerGoal( const Coord3D *matePos, const Coord3D *slotPos, Real unitForward,
+																	 Real turnRadius, Coord3D *goalOut )
+{
+	if( goalOut == NULL )
+		return;
+	if( matePos == NULL || slotPos == NULL )
+	{
+		if( slotPos != NULL )
+			*goalOut = *slotPos;
+		return;
+	}
+
+	*goalOut = *slotPos;
+	if( turnRadius <= 0.0f )
+		return;
+
+	const Real dx = slotPos->x - matePos->x;
+	const Real dy = slotPos->y - matePos->y;
+	const Real distSqr = dx * dx + dy * dy;
+	if( distSqr >= sqr( turnRadius ) )
+		return;
+
+	const Real fwdX = Cos( unitForward );
+	const Real fwdY = Sin( unitForward );
+	const Real latX = -fwdY;
+	const Real latY = fwdX;
+	const Real along = dx * fwdX + dy * fwdY;
+	const Real lateral = dx * latX + dy * latY;
+	const Real ahead = ( along > turnRadius ) ? along : turnRadius;
+	goalOut->x = matePos->x + fwdX * ahead + latX * lateral;
+	goalOut->y = matePos->y + fwdY * ahead + latY * lateral;
+	goalOut->z = slotPos->z;
+}
+
+//-----------------------------------------------------------------------------
+/** Jet orbit-hold pack radius: MAX(0, leaderOrbitRadius) + formationExtent. */
+Real AI_formationJetOrbitHoldRadiusLimit( Real leaderOrbitRadius, Real mateMinTurnRadius, Real formationExtent )
+{
+	(void)mateMinTurnRadius;
+	const Real leader = MAX( 0.0f, leaderOrbitRadius );
+	return leader + formationExtent;
+}
+
+//-----------------------------------------------------------------------------
+/** Mate parallel orbit center: leader center + rotated (mate − leader) formation offset. */
+void AI_formationJetOrbitHoldParallelCenter( const Coord3D *orbitCenter, const Coord2D *leaderOffset,
+																						 const Coord2D *mateOffset, Real formationFacing, Coord3D *mateCenterOut )
+{
+	if( orbitCenter == NULL || leaderOffset == NULL || mateOffset == NULL || mateCenterOut == NULL )
+		return;
+
+	Coord2D rel;
+	rel.x = mateOffset->x - leaderOffset->x;
+	rel.y = mateOffset->y - leaderOffset->y;
+	AI_rotateFormationOffset( &rel, formationFacing );
+
+	mateCenterOut->x = orbitCenter->x + rel.x;
+	mateCenterOut->y = orbitCenter->y + rel.y;
+	mateCenterOut->z = orbitCenter->z;
+}
+
+//-----------------------------------------------------------------------------
+/** Angular station on shared leader orbit from leader phase + formation lateral offset. */
+void AI_formationJetOrbitHoldSharedStation( const Coord3D *orbitCenter, Real packRadius, const Coord3D *leaderPos,
+																				 const Coord2D *leaderOffset, const Coord2D *mateOffset, Real formationFacing,
+																				 Coord3D *stationOut )
+{
+	if( orbitCenter == NULL || packRadius <= 0.0f || leaderPos == NULL || leaderOffset == NULL || mateOffset == NULL
+			|| stationOut == NULL )
+		return;
+
+	const Real leaderAngle = ATan2( leaderPos->y - orbitCenter->y, leaderPos->x - orbitCenter->x );
+
+	Coord2D rel;
+	rel.x = mateOffset->x - leaderOffset->x;
+	rel.y = mateOffset->y - leaderOffset->y;
+	AI_rotateFormationOffset( &rel, formationFacing );
+
+	const Real lateral = -rel.x * Sin( leaderAngle ) + rel.y * Cos( leaderAngle );
+	const Real phaseDelta = ATan2( lateral, packRadius );
+	const Real stationAngle = leaderAngle + phaseDelta;
+
+	stationOut->x = orbitCenter->x + Cos( stationAngle ) * packRadius;
+	stationOut->y = orbitCenter->y + Sin( stationAngle ) * packRadius;
+	stationOut->z = leaderPos->z;
+}
+
+//-----------------------------------------------------------------------------
+/** Pack goal on shared circle at stationAngle − PI/8 (clockwise ahead of station). */
+void AI_formationJetOrbitHoldStationGoal( const Coord3D *orbitCenter, Real packRadius, Real stationAngle,
+																				Coord3D *goalOut )
+{
+	if( orbitCenter == NULL || goalOut == NULL || packRadius <= 0.0f )
+		return;
+
+	const Real angle = stationAngle - PI / 8.0f;
+	goalOut->x = orbitCenter->x + Cos( angle ) * packRadius;
+	goalOut->y = orbitCenter->y + Sin( angle ) * packRadius;
+	goalOut->z = orbitCenter->z;
+}
+
+//-----------------------------------------------------------------------------
+/** Point on mate orbit circle ahead clockwise (side −1, −PI/8 like maintainCurrentPositionWings). */
+void AI_formationJetOrbitHoldPackGoal( const Coord3D *matePos, const Coord3D *mateCenter, Real packRadius,
+																		 Coord3D *goalOut )
+{
+	if( matePos == NULL || mateCenter == NULL || goalOut == NULL || packRadius <= 0.0f )
+		return;
+
+	const Real dx = matePos->x - mateCenter->x;
+	const Real dy = matePos->y - mateCenter->y;
+	Real angle = ATan2( dy, dx );
+	angle -= PI / 8.0f;
+
+	goalOut->x = mateCenter->x + Cos( angle ) * packRadius;
+	goalOut->y = mateCenter->y + Sin( angle ) * packRadius;
+	goalOut->z = matePos->z;
+}
+
+//-----------------------------------------------------------------------------
+/** Pull escort goal radially onto orbitRadiusLimit when farther from orbitCenter (z unchanged). */
+void AI_formationJetOrbitHoldClampGoal( const Coord3D *orbitCenter, Real orbitRadiusLimit, Coord3D *goalInOut )
+{
+	if( orbitCenter == NULL || goalInOut == NULL || orbitRadiusLimit <= 0.0f )
+		return;
+
+	const Real dx = goalInOut->x - orbitCenter->x;
+	const Real dy = goalInOut->y - orbitCenter->y;
+	const Real distSqr = dx * dx + dy * dy;
+	if( distSqr <= sqr( orbitRadiusLimit ) )
+		return;
+
+	const Real dist = sqrt( distSqr );
+	if( dist <= 0.0f )
+		return;
+
+	const Real scale = orbitRadiusLimit / dist;
+	goalInOut->x = orbitCenter->x + dx * scale;
+	goalInOut->y = orbitCenter->y + dy * scale;
+}
+
+//-----------------------------------------------------------------------------
+Real AI_formationJetOrbitHoldSteerTurnRadius( Real instTurnRadius, Real orbitRadiusLimit )
+{
+	if( instTurnRadius <= 0.0f || orbitRadiusLimit <= 0.0f )
+		return instTurnRadius;
+	return MIN( instTurnRadius, orbitRadiusLimit );
+}
+
+//-----------------------------------------------------------------------------
+Real AI_airborneFormationSpacing( void )
+{
+	return PATHFIND_CELL_SIZE_F * 4.0f;
 }
 
 //-----------------------------------------------------------------------------
@@ -3108,6 +4231,305 @@ void AI_formationWorldSlot( const Coord3D *center, const Coord2D *unitOffset, Co
 	slotOut->x = center->x + unitOffset->x;
 	slotOut->y = center->y + unitOffset->y;
 	slotOut->z = center->z;
+}
+
+#if 1 // TEMP formation-slot debug — remove later
+struct AI_FormationSlotDebugEntry
+{
+	Coord3D slot;
+	Real slack;
+};
+struct AI_FormationOrbitDebugEntry
+{
+	Coord3D center;
+	Real radius;
+};
+static std::vector< AI_FormationSlotDebugEntry > s_formationSlotDebug;
+static std::vector< AI_FormationOrbitDebugEntry > s_formationOrbitDebug;
+
+static Real AI_debugFormationUnitSpeed( const Object *obj )
+{
+	if( obj == NULL || obj->getPhysics() == NULL )
+		return 0.0f;
+	return obj->getPhysics()->getVelocityMagnitude();
+}
+
+static const char *AI_debugFormationUnitState( Object *obj, const Coord3D *slot, Real formationFacing, Real groupMax )
+{
+	AIUpdateInterface *ai = obj ? obj->getAIUpdateInterface() : NULL;
+	if( obj == NULL || ai == NULL || slot == NULL )
+		return "noAI";
+
+	const Real slack = AI_formationSlotSlack();
+	const Real along = AI_formationMateAlongRelativeSlot( obj->getPosition(), slot, formationFacing );
+	const Bool within = AI_formationWithinSlotSlack( obj->getPosition(), slot );
+	const Bool moving = ai->isMoving() || ai->isWaitingForPath();
+	const Real desired = ai->getDesiredSpeed();
+	const Real maxSpd = ai->getCurLocomotorSpeed();
+	const Real pace = ( groupMax < FAST_AS_POSSIBLE * 0.5f ) ? groupMax : maxSpd;
+
+	if( ai->isFormationEscorting() )
+	{
+		if( within && !moving )
+			return "holdStation";
+		if( along < -slack )
+			return "catchUp";
+		if( along > slack )
+			return "throttling";
+		if( moving && desired < pace * 0.85f )
+			return "throttling";
+		if( moving )
+			return "adjusting";
+		return "escortIdle";
+	}
+
+	if( within && !moving )
+		return "onSlot";
+	if( along < -slack && moving )
+		return "catchUp";
+	if( moving && desired < pace * 0.85f )
+		return "throttling";
+	if( moving && desired > pace * 1.05f )
+		return "speeding";
+	if( moving )
+		return "marching";
+	return "idle";
+}
+
+//-----------------------------------------------------------------------------
+void AI_debugDrawFormationSlotAt( const Coord3D *slot )
+{
+	if( slot == NULL )
+		return;
+
+	AI_FormationSlotDebugEntry entry;
+	entry.slot = *slot;
+	if( TheTerrainLogic != NULL )
+		entry.slot.z = TheTerrainLogic->getGroundHeight( entry.slot.x, entry.slot.y );
+	entry.slack = AI_formationSlotSlack();
+	s_formationSlotDebug.push_back( entry );
+}
+
+//-----------------------------------------------------------------------------
+void AI_debugDrawFormationOrbitAt( const Coord3D *center, Real radius )
+{
+	if( center == NULL || radius <= 0.0f )
+		return;
+
+	AI_FormationOrbitDebugEntry entry;
+	entry.center = *center;
+	if( TheTerrainLogic != NULL )
+		entry.center.z = TheTerrainLogic->getGroundHeight( entry.center.x, entry.center.y );
+	entry.radius = radius;
+	s_formationOrbitDebug.push_back( entry );
+}
+
+//-----------------------------------------------------------------------------
+Int AI_debugFormationSlotDebugCount( void )
+{
+	return (Int)s_formationSlotDebug.size();
+}
+
+//-----------------------------------------------------------------------------
+Bool AI_debugFormationSlotDebugGet( Int index, Coord3D *slotOut, Real *slackOut )
+{
+	if( index < 0 || index >= (Int)s_formationSlotDebug.size() )
+		return FALSE;
+	if( slotOut != NULL )
+		*slotOut = s_formationSlotDebug[ index ].slot;
+	if( slackOut != NULL )
+		*slackOut = s_formationSlotDebug[ index ].slack;
+	return TRUE;
+}
+
+//-----------------------------------------------------------------------------
+Int AI_debugFormationOrbitDebugCount( void )
+{
+	return (Int)s_formationOrbitDebug.size();
+}
+
+//-----------------------------------------------------------------------------
+Bool AI_debugFormationOrbitDebugGet( Int index, Coord3D *centerOut, Real *radiusOut )
+{
+	if( index < 0 || index >= (Int)s_formationOrbitDebug.size() )
+		return FALSE;
+	if( centerOut != NULL )
+		*centerOut = s_formationOrbitDebug[ index ].center;
+	if( radiusOut != NULL )
+		*radiusOut = s_formationOrbitDebug[ index ].radius;
+	return TRUE;
+}
+
+//-----------------------------------------------------------------------------
+void AI_debugDrawFormationSlotIcons( void )
+{
+	if( TheGameLogic == NULL )
+		return;
+
+	s_formationSlotDebug.clear();
+	s_formationOrbitDebug.clear();
+
+	static std::vector< ObjectID > s_prevLabeled;
+	std::vector< ObjectID > labeledNow;
+
+	struct FormationBucket
+	{
+		FormationID id;
+		const Player *owner;
+		Coord3D center;
+		Bool ok;
+		std::vector< Object * > members;
+	};
+	std::vector< FormationBucket > buckets;
+
+	for( Object *obj = TheGameLogic->getFirstObject(); obj != NULL; obj = obj->getNextObject() )
+	{
+		const FormationID id = obj->getFormationID();
+		if( id == NO_FORMATION_ID )
+			continue;
+		if( obj->isEffectivelyDead() )
+			continue;
+		if( obj->getAIUpdateInterface() == NULL )
+			continue;
+
+		const Player *owner = obj->getControllingPlayer();
+		FormationBucket *bucket = NULL;
+		for( size_t i = 0; i < buckets.size(); ++i )
+		{
+			if( buckets[ i ].id == id && buckets[ i ].owner == owner )
+			{
+				bucket = &buckets[ i ];
+				break;
+			}
+		}
+		if( bucket == NULL )
+		{
+			FormationBucket entry;
+			entry.id = id;
+			entry.owner = owner;
+			entry.center.zero();
+			entry.ok = AI_formationImpliedCenter( id, owner, &entry.center );
+			buckets.push_back( entry );
+			bucket = &buckets.back();
+		}
+		bucket->members.push_back( obj );
+	}
+
+	for( size_t b = 0; b < buckets.size(); ++b )
+	{
+		FormationBucket &bucket = buckets[ b ];
+		if( !bucket.ok || bucket.members.empty() )
+			continue;
+
+		if( TheTerrainLogic != NULL )
+			bucket.center.z = TheTerrainLogic->getGroundHeight( bucket.center.x, bucket.center.y );
+
+		const Real facing = bucket.members[ 0 ]->getFormationFacing();
+		const Real groupMax = AI_formationLivingPace( bucket.id, bucket.owner );
+
+		for( size_t m = 0; m < bucket.members.size(); ++m )
+		{
+			Object *member = bucket.members[ m ];
+			AIUpdateInterface *ai = member->getAIUpdateInterface();
+			Coord2D offset;
+			member->getFormationOffset( &offset );
+			Coord3D slot;
+			AI_formationWorldSlot( &bucket.center, &offset, &slot );
+			if( TheTerrainLogic != NULL )
+				slot.z = TheTerrainLogic->getGroundHeight( slot.x, slot.y );
+			AI_debugDrawFormationSlotAt( &slot );
+
+			const char *state = AI_debugFormationUnitState( member, &slot, facing, groupMax );
+			const Real vel = AI_debugFormationUnitSpeed( member );
+			const Real desired = ( ai != NULL ) ? ai->getDesiredSpeed() : 0.0f;
+			const Real maxSpd = ( ai != NULL ) ? ai->getCurLocomotorSpeed() : 0.0f;
+
+			Drawable *draw = member->getDrawable();
+			if( draw != NULL )
+			{
+				AsciiString ascii;
+				ascii.format( "[F]\nstate %s\nv %.0f\nd %.0f\nmax %.0f",
+					state, vel, desired, maxSpd );
+				UnicodeString caption;
+				caption.translate( ascii );
+				draw->setCaptionText( caption );
+				labeledNow.push_back( member->getID() );
+			}
+		}
+
+		Object *orbitLeader = NULL;
+		for( size_t m = 0; m < bucket.members.size(); ++m )
+		{
+			Object *member = bucket.members[ m ];
+			if( !AI_formationJetLeaderKeepsMoveEscort( member ) )
+				continue;
+			AIUpdateInterface *ai = member->getAIUpdateInterface();
+			if( ai == NULL || ai->getAIStateType() != AI_IDLE )
+				continue;
+			orbitLeader = member;
+			break;
+		}
+		if( orbitLeader != NULL )
+		{
+			const Locomotor *loco = orbitLeader->getAIUpdateInterface()->getCurLocomotor();
+			if( loco != NULL )
+			{
+				const BodyDamageType damage = orbitLeader->getBodyModule()->getDamageState();
+				Real orbitRadius = loco->getCirclingRadius();
+				if( orbitRadius != 0.0f )
+					orbitRadius = fabs( orbitRadius );
+				else
+					orbitRadius = loco->calcMinTurnRadius( damage, NULL );
+
+				Coord3D orbitCenter = *orbitLeader->getPosition();
+				if( loco->hasMaintainPos() )
+					orbitCenter = loco->getMaintainPos();
+				else
+				{
+					const Real leaderForward = orbitLeader->getOrientation();
+					const Real fwdX = Cos( leaderForward );
+					const Real fwdY = Sin( leaderForward );
+					const Real leftX = -fwdY;
+					const Real leftY = fwdX;
+					const Coord3D *leaderPos = orbitLeader->getPosition();
+					orbitCenter.x = leaderPos->x - leftX * orbitRadius;
+					orbitCenter.y = leaderPos->y - leftY * orbitRadius;
+					orbitCenter.z = leaderPos->z;
+				}
+				AI_debugDrawFormationOrbitAt( &orbitCenter, orbitRadius );
+			}
+		}
+	}
+
+	for( size_t i = 0; i < s_prevLabeled.size(); ++i )
+	{
+		Bool still = FALSE;
+		for( size_t j = 0; j < labeledNow.size(); ++j )
+		{
+			if( labeledNow[ j ] == s_prevLabeled[ i ] )
+			{
+				still = TRUE;
+				break;
+			}
+		}
+		if( still )
+			continue;
+		Object *old = TheGameLogic->findObjectByID( s_prevLabeled[ i ] );
+		if( old != NULL && old->getDrawable() != NULL )
+			old->getDrawable()->clearCaptionText();
+	}
+	s_prevLabeled.swap( labeledNow );
+}
+#endif
+
+//-----------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
+Bool AI_formationReformingMatePass( const Coord3D *myPos, const Coord3D *myGoal, Bool myPivotPhase,
+	Bool myOffSlot, const Coord3D *otherPos, const Coord3D *otherGoal, Bool otherPivotPhase, Bool otherOffSlot )
+{
+	if( myPivotPhase || otherPivotPhase || myOffSlot || otherOffSlot )
+		return TRUE;
+	return AI_formationNeedsMatePass( myPos, myGoal, otherPos, otherGoal );
 }
 
 //-----------------------------------------------------------------------------

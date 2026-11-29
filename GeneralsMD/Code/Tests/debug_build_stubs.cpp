@@ -21,8 +21,8 @@
  * In a Debug build, WWVegas routes its asserts and logs to the engine's DebugCrash and DebugLog
  * (WWDebug/wwdebug.h), and its NEW to the file-and-line operator new that GameMemory.cpp defines.
  * GameMemory.cpp's own Debug code reads the debug flags, the stack dumper and the client's random
- * values.  A Release build compiles none of those calls, and neither does this file: outside _DEBUG
- * its object is empty.
+ * values.  A Release build compiles none of those calls; outside _DEBUG only ZH_DEBUG_STUBS_ENGINE
+ * (below) contributes symbols.
  *
  * The target picks what it lacks:
  *   ZH_DEBUG_STUBS_CRASH       DebugCrash and TheCurrentIgnoreCrashPtr, for the tests that compile engine
@@ -34,7 +34,7 @@
  *   ZH_DEBUG_STUBS_GLOBALDATA  and TheWritableGlobalData, for the two that read it
  *   ZH_DEBUG_STUBS_ENGINE      the tests that link the engine without its device and WinMain: the
  *                              DUMP_PERF_STATS counters, the AI's debug icons, the stats display, the
- *                              mouse position and the instance handle
+ *                              mouse position and the instance handle (Debug and Release; no-ops)
  *
  * An assertion that fires in a test is logged and the test goes on, as an unattended game does (Debug.cpp):
  * several tests reach an assertion on purpose (an unknown format, a missing file) and check what comes back,
@@ -103,8 +103,16 @@ void StackDumpFromAddresses(void **, unsigned int, void (*)(const char *)) {}
 
 #endif
 
+#if defined(ZH_DEBUG_STUBS_GLOBALDATA)
+class GlobalData;
+GlobalData *TheWritableGlobalData = NULL;
+#endif
+
+#endif
+
 #if defined(ZH_DEBUG_STUBS_ENGINE)
 #include <stdint.h>
+#include <stdio.h>
 #include "Lib/BaseType.h"
 
 int64_t Total_Create_Render_Obj_Time = 0;
@@ -117,11 +125,4 @@ ICoord2D TheMousePos;
 void addIcon(const Coord3D *, Real, Int, RGBColor) {}
 class DebugDisplayInterface;
 void StatDebugDisplay(DebugDisplayInterface *, void *, FILE *) {}
-#endif
-
-#if defined(ZH_DEBUG_STUBS_GLOBALDATA)
-class GlobalData;
-GlobalData *TheWritableGlobalData = NULL;
-#endif
-
 #endif

@@ -901,6 +901,8 @@ Bool OrderQueue::isStepOver( OrderChain& chain, Player *owner )
 	for( std::vector<ObjectID>::const_iterator id = chain.m_members.begin(); id != chain.m_members.end(); ++id )
 	{
 		const Object *obj = TheGameLogic->findObjectByID( *id );
+		if( obj == NULL || obj->isEffectivelyDead() )
+			continue;
 		const AIUpdateInterface *ai = obj->getAIUpdateInterface();
 		if( ai == NULL )
 			continue;

@@ -78,6 +78,7 @@
 #include "GameClient/SelectionXlat.h"
 
 #include "GameLogic/AI.h"
+#include "GameLogic/AIPathfind.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/GameLogic.h"
@@ -183,8 +184,8 @@ Bool Command_formationFacingDragArmed( Bool wantsFacing, Bool haveMovable, Bool 
 	return wantsFacing && Command_formationDragArmed( TRUE, haveMovable, guiPending );
 }
 
-/** 0.25s wall hold before facing arms; compared to Clock_Milliseconds() at press. */
-const UnsignedInt MOVE_FACING_HOLD_MS = 250;
+/** 0.2s wall hold before facing arms; compared to Clock_Milliseconds() at press. */
+const UnsignedInt MOVE_FACING_HOLD_MS = 200;
 
 //-------------------------------------------------------------------------------------------------
 MoveGestureMode Command_moveGestureMode( Bool armed, Bool panLatched, Bool pastTolerance,
@@ -1728,12 +1729,18 @@ void CommandTranslator::updateFormationFacingDragPosition( const ICoord2D& here 
 			return;
 		TheInGameUI->snapOrderToGrid( &dest );
 
+		Coord3D cursorWorld;
+		if( !TheTacticalView->screenToTerrain( &here, &cursorWorld ) )
+			return;
+
 		const Real angle = TheInGameUI->computePlacementAngle( &m_facingDragAnchor, &here );
+		const Real width = AI_facingDragWorldDragLength( &dest, &cursorWorld );
+		const Real depth = 0.0f; ///< packer derives row depth; not forward-axis drag control
 
 		if( TheInGameUI->isFormationFacingDragging() )
-			TheInGameUI->updateFormationFacingDrag( dest, angle );
+			TheInGameUI->updateFormationFacingDrag( dest, angle, width, depth );
 		else
-			TheInGameUI->beginFormationFacingDrag( dest, angle );
+			TheInGameUI->beginFormationFacingDrag( dest, angle, width, depth );
 	}
 }
 
@@ -1914,6 +1921,8 @@ void CommandTranslator::finishFormationFacingDrag( const ICoord2D& lift )
 
 	Coord3D dest = TheInGameUI->getFormationFacingDragDest();
 	Real angle = TheInGameUI->getFormationFacingDragAngle();
+	Real width = TheInGameUI->getFormationFacingWidth();
+	Real depth = TheInGameUI->getFormationFacingDepth();
 	TheInGameUI->snapOrderToGrid( &dest );
 
 	TheInGameUI->clearFormationFacingDrag();
@@ -1928,6 +1937,8 @@ void CommandTranslator::finishFormationFacingDrag( const ICoord2D& lift )
 	GameMessage *newMsg = TheMessageStream->appendMessage( GameMessage::MSG_DO_FORMATION_MOVE_FACING );
 	newMsg->appendLocationArgument( dest );
 	newMsg->appendRealArgument( angle );
+	newMsg->appendRealArgument( width );
+	newMsg->appendRealArgument( depth );
 
 	TheInGameUI->spendOrderKey();
 

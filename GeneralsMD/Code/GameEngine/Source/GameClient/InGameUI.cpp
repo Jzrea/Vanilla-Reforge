@@ -173,6 +173,7 @@ static void dressPlacementPreview( Drawable *draw )
 	draw->setShadowsEnabled( TheGlobalData->m_buildPlacementShadows );
 }
 static const RGBColor illegalBuildColor = { 1.0, 0.0, 0.0 };
+static const RGBColor facingGhostGreen = { -1.0f, 1.0f, -1.0f };
 
 // ------------------------------------------------------------------------------------------------
 // Layout of the production list; drawProductionList() further down is where it is used.
@@ -1678,6 +1679,8 @@ InGameUI::InGameUI()
 	m_isFacingDragPending = FALSE;
 	m_formationFacingDest.zero();
 	m_formationFacingAngle = 0.0f;
+	m_formationFacingWidth = 0.0f;
+	m_formationFacingDepth = 0.0f;
 	m_selectCount = 0;
 	m_frameSelectionChanged = 0;
   m_duringDoubleClickAttackMoveGuardHintTimer = 0;
@@ -4418,19 +4421,23 @@ Bool InGameUI::selectionIsUserFormation( void ) const
 }
 
 //-------------------------------------------------------------------------------------------------
-void InGameUI::beginFormationFacingDrag( const Coord3D& destWorld, Real facingAngle )
+void InGameUI::beginFormationFacingDrag( const Coord3D& destWorld, Real facingAngle, Real width, Real depth )
 {
 	m_isFormationFacingDragging = TRUE;
 	m_formationFacingDest = destWorld;
 	m_formationFacingAngle = facingAngle;
+	m_formationFacingWidth = width;
+	m_formationFacingDepth = depth;
 	syncFormationFacingGhosts();
 }
 
 //-------------------------------------------------------------------------------------------------
-void InGameUI::updateFormationFacingDrag( const Coord3D& destWorld, Real facingAngle )
+void InGameUI::updateFormationFacingDrag( const Coord3D& destWorld, Real facingAngle, Real width, Real depth )
 {
 	m_formationFacingDest = destWorld;
 	m_formationFacingAngle = facingAngle;
+	m_formationFacingWidth = width;
+	m_formationFacingDepth = depth;
 	syncFormationFacingGhosts();
 }
 
@@ -4442,6 +4449,8 @@ void InGameUI::clearFormationFacingDrag( void )
 	m_isFacingDragPending = FALSE;
 	m_formationFacingDest.zero();
 	m_formationFacingAngle = 0.0f;
+	m_formationFacingWidth = 0.0f;
+	m_formationFacingDepth = 0.0f;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -4457,18 +4466,12 @@ void InGameUI::destroyFormationFacingGhosts( void )
 }
 
 //-------------------------------------------------------------------------------------------------
-extern void AI_rotateFormationOffset( Coord2D *offset, Real deltaRadians );
-extern Real AI_averageFormationFacing( const Real *angles, Int count );
-
 void InGameUI::syncFormationFacingGhosts( void )
 {
 	if( !m_isFormationFacingDragging )
 		return;
 
 	std::vector<Object *> movers;
-	FormationID sharedFormationID = NO_FORMATION_ID;
-	Bool haveFormationID = FALSE;
-	Bool formationConsistent = TRUE;
 
 	for( DrawableList::const_iterator it = m_selectedDrawables.begin();
 			 it != m_selectedDrawables.end(); ++it )
@@ -4483,17 +4486,8 @@ void InGameUI::syncFormationFacingGhosts( void )
 		if( obj->isKindOf( KINDOF_IMMOBILE ) )
 			continue;
 
-		if( obj->isDisabledByType( DISABLED_HELD ) && !isForceAttackArmed() && !isForceLineHeld() && !isGuardArmed() )
+		if( obj->isDisabledByType( DISABLED_HELD ) )
 			continue;
-
-		const FormationID curID = obj->getFormationID();
-		if( !haveFormationID )
-		{
-			sharedFormationID = curID;
-			haveFormationID = TRUE;
-		}
-		else if( curID != sharedFormationID )
-			formationConsistent = FALSE;
 
 		movers.push_back( obj );
 	}
@@ -4511,43 +4505,36 @@ void InGameUI::syncFormationFacingGhosts( void )
 	while( m_formationFacingGhosts.size() < needed )
 		m_formationFacingGhosts.push_back( NULL );
 
+	if( needed == 0 )
+		return;
+
 	const Real previewFacing = m_formationFacingAngle;
 	const Coord3D& dest = m_formationFacingDest;
-	const Bool useFormationOffsets = formationConsistent && sharedFormationID != NO_FORMATION_ID && needed >= 2;
+	const Real gridWidth = m_formationFacingWidth;
+	(void)m_formationFacingDepth;
 
-	Coord3D center;
-	center.zero();
-	Real unformedFacingBaseline = 0.0f;
-	if( needed > 1 && !useFormationOffsets )
+	std::vector<Coord3D> positions;
+	positions.reserve( needed );
+	std::vector<Int> unformedIndices;
+	unformedIndices.reserve( needed );
+	for( size_t i = 0; i < needed; ++i )
 	{
-		std::vector<Real> facings;
-		facings.reserve( needed );
-		for( size_t i = 0; i < needed; ++i )
-		{
-			const Coord3D *objPos = movers[ i ]->getPosition();
-			center.x += objPos->x;
-			center.y += objPos->y;
-			center.z += objPos->z;
-			facings.push_back( movers[ i ]->getFormationFacing() );
-		}
-		center.x /= (Real)needed;
-		center.y /= (Real)needed;
-		center.z /= (Real)needed;
-		unformedFacingBaseline = AI_averageFormationFacing( facings.empty() ? NULL : &facings.front(),
-			(Int)facings.size() );
+		positions.push_back( *movers[ i ]->getPosition() );
+		if( movers[ i ]->getFormationID() == NO_FORMATION_ID )
+			unformedIndices.push_back( (Int)i );
 	}
-	else if( needed > 1 && useFormationOffsets )
+
+	const Int unformedCount = (Int)unformedIndices.size();
+	std::vector< Object * > unformedMoverPtrs;
+	std::vector< Coord3D > unformedPackGoals;
+	if( unformedCount >= 2 )
 	{
-		for( size_t i = 0; i < needed; ++i )
-		{
-			const Coord3D *objPos = movers[ i ]->getPosition();
-			center.x += objPos->x;
-			center.y += objPos->y;
-			center.z += objPos->z;
-		}
-		center.x /= (Real)needed;
-		center.y /= (Real)needed;
-		center.z /= (Real)needed;
+		unformedMoverPtrs.reserve( unformedCount );
+		unformedPackGoals.resize( unformedCount );
+		for( Int j = 0; j < unformedCount; ++j )
+			unformedMoverPtrs.push_back( movers[ unformedIndices[ j ] ] );
+		AI_facingDragAutoFormationPackForMovers( &dest, previewFacing, gridWidth, &unformedMoverPtrs.front(), unformedCount,
+																						 &unformedPackGoals.front() );
 	}
 
 	for( size_t i = 0; i < needed; ++i )
@@ -4570,46 +4557,35 @@ void InGameUI::syncFormationFacingGhosts( void )
 		}
 
 		Coord3D pos;
-		if( needed == 1 && sharedFormationID != NO_FORMATION_ID )
+		if( obj->getFormationID() != NO_FORMATION_ID )
 		{
-			Coord2D offset;
-			obj->getFormationOffset( &offset );
-			const Real delta = normalizeAngle( previewFacing - obj->getFormationFacing() );
-			AI_rotateFormationOffset( &offset, delta );
-			pos.x = dest.x + offset.x;
-			pos.y = dest.y + offset.y;
-			pos.z = TheTerrainLogic->getGroundHeight( pos.x, pos.y );
+			Coord2D storedOffset;
+			obj->getFormationOffset( &storedOffset );
+			AI_facingDragGoalFromFormationOffset( &dest, previewFacing, &storedOffset, obj->getFormationFacing(), &pos );
 		}
-		else if( needed == 1 )
+		else if( unformedCount >= 2 )
 		{
-			pos = dest;
-			pos.z = TheTerrainLogic->getGroundHeight( pos.x, pos.y );
+			Int packIndex = 0;
+			for( ; packIndex < unformedCount; ++packIndex )
+			{
+				if( unformedIndices[ packIndex ] == (Int)i )
+					break;
+			}
+			if( packIndex < unformedCount )
+				pos = unformedPackGoals[ packIndex ];
+			else
+				pos = dest;
 		}
 		else
-		{
-			Coord2D offset;
-			Real delta;
-			if( useFormationOffsets )
-			{
-				obj->getFormationOffset( &offset );
-				delta = normalizeAngle( previewFacing - obj->getFormationFacing() );
-			}
-			else
-			{
-				const Coord3D *objPos = obj->getPosition();
-				offset.x = objPos->x - center.x;
-				offset.y = objPos->y - center.y;
-				delta = normalizeAngle( previewFacing - unformedFacingBaseline );
-			}
-			AI_rotateFormationOffset( &offset, delta );
-			pos.x = dest.x + offset.x;
-			pos.y = dest.y + offset.y;
-			pos.z = TheTerrainLogic->getGroundHeight( pos.x, pos.y );
-		}
+			pos = dest;
+		pos.z = TheTerrainLogic->getGroundHeight( pos.x, pos.y );
 
 		ghost->setPosition( &pos );
 		ghost->setOrientation( previewFacing );
 		dressPlacementPreview( ghost );
+		ModelConditionFlags regular;
+		ghost->replaceModelConditionFlags( regular, TRUE );
+		ghost->colorTint( &facingGhostGreen );
 	}
 }
 

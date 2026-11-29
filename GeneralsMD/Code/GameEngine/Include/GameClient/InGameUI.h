@@ -458,8 +458,8 @@ public:  // ********************************************************************
 	Bool selectionIsUserFormation( void ) const;
 
 	// Formation facing drag: destination at press, facing from dest toward the cursor (input only).
-	void beginFormationFacingDrag( const Coord3D& destWorld, Real facingAngle );
-	void updateFormationFacingDrag( const Coord3D& destWorld, Real facingAngle );
+	void beginFormationFacingDrag( const Coord3D& destWorld, Real facingAngle, Real width, Real depth );
+	void updateFormationFacingDrag( const Coord3D& destWorld, Real facingAngle, Real width, Real depth );
 	void clearFormationFacingDrag( void );
 	Bool isFormationFacingDragging( void ) const { return m_isFormationFacingDragging; }
 	/// Facing armed after the hold gate but before drag passes tolerance (no selection box).
@@ -467,6 +467,8 @@ public:  // ********************************************************************
 	Bool isFacingDragPending( void ) const { return m_isFacingDragPending; }
 	const Coord3D& getFormationFacingDragDest( void ) const { return m_formationFacingDest; }
 	Real getFormationFacingDragAngle( void ) const { return m_formationFacingAngle; }
+	Real getFormationFacingWidth( void ) const { return m_formationFacingWidth; }
+	Real getFormationFacingDepth( void ) const { return m_formationFacingDepth; }
 	void destroyFormationFacingGhosts( void );
 	void syncFormationFacingGhosts( void );
 
@@ -1575,6 +1577,8 @@ protected:
 	Bool												m_isFacingDragPending;												///< hold gate passed; facing UI pending or active, not a box drag
 	Coord3D											m_formationFacingDest;												///< world destination locked at press
 	Real												m_formationFacingAngle;												///< facing from dest toward the cursor, world XY
+	Real												m_formationFacingWidth;												///< unformed pack width envelope (drag length) while facing-drag is active
+	Real												m_formationFacingDepth;												///< message-compat depth (0 = packer derives rows); not forward drag
 	std::vector<Drawable *>	m_formationFacingGhosts;									///< client-only formation layout preview while facing-drag is active
 	std::vector<OrderHint>			m_orderHints;																	///< who is going where, one per unit and queued point
 	std::vector<OrderHint>			m_drawnOrderHints;														///< the same, units headed the same way bunched into one

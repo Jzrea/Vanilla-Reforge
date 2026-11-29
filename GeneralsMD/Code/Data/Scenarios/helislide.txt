@@ -38,11 +38,23 @@
 # it was. Every leg finished before the next order ends within 1.1 of its goal. The truck took no damage in this run. The third
 # Comanche is shooting and keeps the old rule, under which a move of 400 or less leaves its nose on
 # the Overlord, and it does not turn at all.
+#
+# Mid-flight redirect. On the first Comanche's eastward run (650 to 2500 3500), orders at 850 and 950
+# retarget while it is already past half of max speed: 90 degrees north to 2500 3800 at 850, then 180
+# back west to 800 3500 at 950. Before banking, the path braked hard and crept toward the new goal; with banking
+# the velocity holds most of its speed and curves at a share of TurnRate so the radius scales with speed,
+# and each frame locks to the banked heading like a jet so the path curves rather than sliding
+# sideways with the nose on the goal.
+# Measured with the same per-frame log: after the 90 at 850, speed stays within about 15 percent of
+# cruise through the curve instead of falling below a fifth of max before the turn starts; after the
+# 180 at 950 it banks through the reversal without the old brake-then-aim stall.
 
 30    spawn      0  AmericaVehicleComanche     1   1100 3500
 150   move       0  AmericaVehicleComanche         800 3500
 400   move       0  AmericaVehicleComanche         800 3800
 650   move       0  AmericaVehicleComanche         2500 3500
+850   move       0  AmericaVehicleComanche         2500 3800
+950   move       0  AmericaVehicleComanche         800 3500
 1150  move       0  AmericaVehicleComanche         800 3500
 1750  move       0  AmericaVehicleComanche         900 3500
 1950  move       0  AmericaVehicleComanche         900 3530

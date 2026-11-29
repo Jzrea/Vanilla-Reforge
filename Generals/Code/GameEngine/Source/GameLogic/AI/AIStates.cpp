@@ -865,8 +865,11 @@ StateReturnType AIStateMachine::updateStateMachine()
 		if (status==STATE_CONTINUE)	{
 			return status;
 		}
-		m_temporaryState->onExit(EXIT_NORMAL);
+		// Drop the pointer before onExit so a nested clear()/setTemporaryState (e.g. formation
+		// slot-return aiMoveToPosition from AIMoveOutOfTheWayState::onExit) cannot re-enter us.
+		State *exiting = m_temporaryState;
 		m_temporaryState = NULL;
+		exiting->onExit(EXIT_NORMAL);
 	}
 	return StateMachine::updateStateMachine();
 }
@@ -901,15 +904,17 @@ StateReturnType AIStateMachine::setTemporaryState( StateID newStateID, Int frame
 	}
 #endif
 	if (m_temporaryState) {
-		m_temporaryState->onExit(EXIT_RESET);
+		State *exiting = m_temporaryState;
 		m_temporaryState = NULL;
+		exiting->onExit(EXIT_RESET);
 	}
 	if (newState) {
 		m_temporaryState = newState;
 		StateReturnType ret = m_temporaryState->onEnter();
 		if (ret != STATE_CONTINUE) {
-			m_temporaryState->onExit(EXIT_NORMAL);
+			State *exiting = m_temporaryState;
 			m_temporaryState = NULL;
+			exiting->onExit(EXIT_NORMAL);
 			return ret;
 		}
 		enum {FRAME_COUNT_MAX = 60*LOGICFRAMES_PER_SECOND};
@@ -1799,7 +1804,10 @@ StateReturnType AIInternalMoveToState::update()
 		}
 	}
 
-	if (thePath != NULL) 
+	const Bool airFormationEscort = ai->isFormationEscorting() && !ai->isDoingGroundMovement();
+	if( airFormationEscort )
+		ai->setLocomotorGoalPositionExplicit( m_goalPosition );
+	else if( thePath != NULL )
 		ai->setLocomotorGoalPositionOnPath();
 
 	// if our goal has moved, recompute our path
@@ -1813,8 +1821,13 @@ StateReturnType AIInternalMoveToState::update()
 
 			// srj sez: must re-set setLocoGoal after computePath, since computePath
 			// can set the loco goal to NONE...
-			if (ai->getPath() != NULL) 
-				ai->setLocomotorGoalPositionOnPath();
+			if (ai->getPath() != NULL)
+			{
+				if( airFormationEscort )
+					ai->setLocomotorGoalPositionExplicit( m_goalPosition );
+				else
+					ai->setLocomotorGoalPositionOnPath();
+			}
 			else
 				return STATE_CONTINUE;
 		}
@@ -2029,6 +2042,12 @@ StateReturnType AIMoveToState::update()
 			if (zDelta>0) {
 				m_goalPosition.z += zDelta;
 			}
+		}
+		else if( ai->isFormationEscorting() )
+		{
+			/* Soft formation escort updates the machine goal via setGoalPositionClipped without
+				 re-entering AI_MOVE_TO. Refresh the cached move goal so live slots actually steer. */
+			m_goalPosition = *getMachineGoalPosition();
 		}
 
 	}

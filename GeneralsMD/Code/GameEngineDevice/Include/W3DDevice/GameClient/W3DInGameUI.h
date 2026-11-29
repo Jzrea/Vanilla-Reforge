@@ -122,6 +122,9 @@ protected:
 	std::vector< W3DFormationMarkerSpot > m_formationMarkerTops;	///< formation members' tops, once a logic frame
 	UnsignedInt m_formationMarkersFrame = ~0u;		///< the logic frame they were taken on
 	const Player *m_formationMarkersPlayer = NULL;	///< and the local player they were taken for
+#if 1 // TEMP formation-slot debug — remove later
+	void drawFormationSlotDebug( void );					///< slot boxes/slack rings + shared jet orbit center/ring
+#endif
 
 	RenderObjClass *m_buildingPlacementAnchor;
 	RenderObjClass *m_buildingPlacementArrow;

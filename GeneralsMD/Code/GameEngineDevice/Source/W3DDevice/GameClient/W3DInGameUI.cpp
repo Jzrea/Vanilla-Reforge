@@ -42,6 +42,7 @@
 #include "Common/Radar.h"
 #include "Common/ThingTemplate.h"
 #include "Common/ThingFactory.h"
+#include "Lib/Trig.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/TerrainLogic.h"
@@ -56,6 +57,7 @@
 #include "GameLogic/Module/DozerAIUpdate.h"
 #include "GameClient/CinemaDirector.h"
 #include "GameClient/DisplayStringManager.h"
+#include "GameClient/GameFont.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GadgetListBox.h"
 #include "GameClient/GlobalLanguage.h"
@@ -490,6 +492,9 @@ void W3DInGameUI::recordDraw( void )
 	// which of the local player's units are holding a guard, and which keep a Create Formation id
 	drawGuardMarkers();
 	drawFormationMarkers();
+#if 1 // TEMP formation-slot debug — remove later
+	drawFormationSlotDebug();
+#endif
 	TheDisplay->endRecording();
 
 	// While the map loads the display calls this every pass to paint the load screen's windows, and
@@ -2015,6 +2020,191 @@ void W3DInGameUI::drawFormationMarkers( void )
 	}
 
 }  // end drawFormationMarkers
+
+#if 1 // TEMP formation-slot debug — remove later
+static void AI_debugDrawWorldLine( const Coord3D *a, const Coord3D *b, Real width, Color color )
+{
+	if( a == NULL || b == NULL || TheTacticalView == NULL || TheDisplay == NULL )
+		return;
+	ICoord2D sa, sb;
+	if( !TheTacticalView->worldToScreen( a, &sa ) || !TheTacticalView->worldToScreen( b, &sb ) )
+		return;
+	TheDisplay->drawLine( sa.x, sa.y, sb.x, sb.y, width, color );
+}
+
+static void AI_debugDrawWorldSquare( const Coord3D *center, Real half, Color color )
+{
+	if( center == NULL )
+		return;
+	Coord3D c[ 4 ];
+	c[ 0 ].x = center->x - half; c[ 0 ].y = center->y - half; c[ 0 ].z = center->z;
+	c[ 1 ].x = center->x + half; c[ 1 ].y = center->y - half; c[ 1 ].z = center->z;
+	c[ 2 ].x = center->x + half; c[ 2 ].y = center->y + half; c[ 2 ].z = center->z;
+	c[ 3 ].x = center->x - half; c[ 3 ].y = center->y + half; c[ 3 ].z = center->z;
+	for( Int i = 0; i < 4; ++i )
+		AI_debugDrawWorldLine( &c[ i ], &c[ ( i + 1 ) % 4 ], 2.0f, color );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Screen-space slot box/circle, facing arrow, waypoint, and formation captions. */
+//-------------------------------------------------------------------------------------------------
+void W3DInGameUI::drawFormationSlotDebug( void )
+{
+	if( !TheGameLogic->isInGame() || TheGameLogic->isInShellGame() )
+		return;
+	if( TheTacticalView == NULL || TheDisplay == NULL )
+		return;
+
+	const Color boxColor = GameMakeColor( 255, 32, 32, 255 );
+	const Color ringColor = GameMakeColor( 255, 165, 0, 255 );
+	const Color orbitCenterColor = GameMakeColor( 64, 255, 128, 255 );
+	const Color orbitRingColor = GameMakeColor( 64, 255, 128, 220 );
+	const Color facingColor = GameMakeColor( 64, 220, 255, 255 );
+	const Color waypointColor = GameMakeColor( 255, 64, 255, 255 );
+	const Color captionColor = GameMakeColor( 255, 255, 180, 255 );
+	const Color captionDrop = GameMakeColor( 0, 0, 0, 255 );
+	const Real halfCell = PATHFIND_CELL_SIZE_F * 0.5f;
+	const Int RING = 24;
+
+	const Int slotCount = AI_debugFormationSlotDebugCount();
+	for( Int i = 0; i < slotCount; ++i )
+	{
+		Coord3D slot;
+		Real slack = AI_formationSlotSlack();
+		if( !AI_debugFormationSlotDebugGet( i, &slot, &slack ) )
+			continue;
+
+		AI_debugDrawWorldSquare( &slot, halfCell, boxColor );
+
+		ICoord2D prev;
+		Bool havePrev = FALSE;
+		for( Int r = 0; r <= RING; ++r )
+		{
+			const Real ang = ( (Real)( r % RING ) / (Real)RING ) * 2.0f * PI;
+			Coord3D pt;
+			pt.x = slot.x + Cos( ang ) * slack;
+			pt.y = slot.y + Sin( ang ) * slack;
+			pt.z = slot.z;
+			ICoord2D scr;
+			if( !TheTacticalView->worldToScreen( &pt, &scr ) )
+			{
+				havePrev = FALSE;
+				continue;
+			}
+			if( havePrev )
+				TheDisplay->drawLine( prev.x, prev.y, scr.x, scr.y, 1.5f, ringColor );
+			prev = scr;
+			havePrev = TRUE;
+		}
+	}
+
+	const Int orbitCount = AI_debugFormationOrbitDebugCount();
+	for( Int o = 0; o < orbitCount; ++o )
+	{
+		Coord3D center;
+		Real radius = 0.0f;
+		if( !AI_debugFormationOrbitDebugGet( o, &center, &radius ) || radius <= 0.0f )
+			continue;
+
+		AI_debugDrawWorldSquare( &center, halfCell, orbitCenterColor );
+
+		ICoord2D prev;
+		Bool havePrev = FALSE;
+		const Int ORBIT_RING = 48;
+		for( Int r = 0; r <= ORBIT_RING; ++r )
+		{
+			const Real ang = ( (Real)( r % ORBIT_RING ) / (Real)ORBIT_RING ) * 2.0f * PI;
+			Coord3D pt;
+			pt.x = center.x + Cos( ang ) * radius;
+			pt.y = center.y + Sin( ang ) * radius;
+			pt.z = center.z;
+			if( TheTerrainLogic != NULL )
+				pt.z = TheTerrainLogic->getGroundHeight( pt.x, pt.y );
+			ICoord2D scr;
+			if( !TheTacticalView->worldToScreen( &pt, &scr ) )
+			{
+				havePrev = FALSE;
+				continue;
+			}
+			if( havePrev )
+				TheDisplay->drawLine( prev.x, prev.y, scr.x, scr.y, 2.0f, orbitRingColor );
+			prev = scr;
+			havePrev = TRUE;
+		}
+	}
+
+	static DisplayString *s_formationDebugString = NULL;
+	if( s_formationDebugString == NULL && TheDisplayStringManager != NULL && TheFontLibrary != NULL )
+	{
+		s_formationDebugString = TheDisplayStringManager->newDisplayString();
+		GameFont *font = TheFontLibrary->getFont( AsciiString( "Arial" ), 6, FALSE );
+		if( s_formationDebugString != NULL && font != NULL )
+			s_formationDebugString->setFont( font );
+	}
+
+	const Int groupCount = AI_debugFormationGroupDebugCount();
+	for( Int g = 0; g < groupCount; ++g )
+	{
+		Coord3D center;
+		Real facing = 0.0f;
+		Bool haveWaypoint = FALSE;
+		Coord3D waypoint;
+		Real groupMax = 0.0f;
+		Real groupCur = 0.0f;
+		if( !AI_debugFormationGroupDebugGet( g, &center, &facing, &haveWaypoint, &waypoint, &groupMax, &groupCur ) )
+			continue;
+
+		Coord3D tip = center;
+		const Real arrowLen = PATHFIND_CELL_SIZE_F * 4.0f;
+		tip.x += Cos( facing ) * arrowLen;
+		tip.y += Sin( facing ) * arrowLen;
+		if( TheTerrainLogic != NULL )
+			tip.z = TheTerrainLogic->getGroundHeight( tip.x, tip.y );
+		AI_debugDrawWorldLine( &center, &tip, 2.5f, facingColor );
+		AI_debugDrawWorldSquare( &tip, PATHFIND_CELL_SIZE_F * 0.35f, facingColor );
+
+		if( haveWaypoint )
+		{
+			AI_debugDrawWorldLine( &center, &waypoint, 2.0f, waypointColor );
+			AI_debugDrawWorldSquare( &waypoint, PATHFIND_CELL_SIZE_F * 0.5f, waypointColor );
+		}
+
+		if( s_formationDebugString != NULL )
+		{
+			ICoord2D scr;
+			if( TheTacticalView->worldToScreen( &center, &scr ) )
+			{
+				AsciiString ascii;
+				ascii.format( "max %.0f\ncur %.0f", groupMax, groupCur );
+				UnicodeString label;
+				label.translate( ascii );
+				s_formationDebugString->setText( label );
+				Int w = 0, h = 0;
+				s_formationDebugString->getSize( &w, &h );
+				s_formationDebugString->draw( scr.x - w / 2, scr.y - h - 4, captionColor, captionDrop );
+			}
+		}
+	}
+
+	const Int unitCount = AI_debugFormationUnitCaptionCount();
+	for( Int u = 0; u < unitCount; ++u )
+	{
+		Coord3D pos;
+		AsciiString text;
+		if( !AI_debugFormationUnitCaptionGet( u, &pos, &text ) || s_formationDebugString == NULL )
+			continue;
+		ICoord2D scr;
+		if( !TheTacticalView->worldToScreen( &pos, &scr ) )
+			continue;
+		UnicodeString label;
+		label.translate( text );
+		s_formationDebugString->setText( label );
+		Int w = 0, h = 0;
+		s_formationDebugString->getSize( &w, &h );
+		s_formationDebugString->draw( scr.x - w / 2, scr.y - h, captionColor, captionDrop );
+	}
+}
+#endif
 
 //-------------------------------------------------------------------------------------------------
 /** Models which share the world scene with units, but describe the player's orders and cursor. */

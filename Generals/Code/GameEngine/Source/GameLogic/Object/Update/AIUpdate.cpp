@@ -1117,9 +1117,9 @@ UpdateSleepTime AIUpdateInterface::update( void )
 	}
 
 	updateFormationEscort();
+	AI_tryRestartAirborneFormationHoldEscort( getObject() );
 
-	if( getObject()->getFormationID() != NO_FORMATION_ID && !isDoingGroundMovement()
-			&& ( isMoving() || isFormationEscorting() ) )
+	if( getObject()->getFormationID() != NO_FORMATION_ID && isMoving() )
 		AI_refreshFormationMovePace( getObject(), this );
 
 	// do this objects movement
@@ -1297,7 +1297,11 @@ Real AIUpdateInterface::calculateMaxBlockedSpeed(Object *other) const
 			if (otherGoalCell.x<=0 || otherGoalCell.y<=0) {
 				otherGoal = otherPos;
 			}
-			if (!AI_formationNeedsMatePass(myPos, &myGoal, &otherPos, &otherGoal)) {
+			const Bool myOffSlot = !AI_formationWithinSlotSlack( myPos, &myGoal );
+			const Bool otherOffSlot = !AI_formationWithinSlotSlack( &otherPos, &otherGoal );
+			if (!AI_formationReformingMatePass( myPos, &myGoal, FALSE, myOffSlot, &otherPos, &otherGoal, FALSE,
+						otherOffSlot )
+					&& !AI_formationSkipCrowdThrottle(myPos, &myGoal, &otherPos, &otherGoal)) {
 				maxSpeed *= 0.55f; // don't let formations crowd each other.
 			}
 		} else {
@@ -1353,7 +1357,10 @@ Bool AIUpdateInterface::blockedBy(Object *other)
 		if (otherGoalCell.x<=0 || otherGoalCell.y<=0) {
 			otherGoal = otherPosNow;
 		}
-		if (AI_formationNeedsMatePass(&pos, &myGoal, &otherPosNow, &otherGoal)) {
+		const Bool myOffSlot = !AI_formationWithinSlotSlack( &pos, &myGoal );
+		const Bool otherOffSlot = !AI_formationWithinSlotSlack( &otherPosNow, &otherGoal );
+		if (AI_formationReformingMatePass( &pos, &myGoal, FALSE, myOffSlot, &otherPosNow, &otherGoal, FALSE,
+				otherOffSlot )) {
 			return FALSE;
 		}
 	}
@@ -2834,6 +2841,62 @@ void AIUpdateInterface::startFormationEscort( ObjectID leaderID, FormationEscort
 }
 
 //-------------------------------------------------------------------------------------------------
+static Bool formationEscortMateAheadInMarch( const Object *self, FormationID formationId, Real formationFacing )
+{
+	if( self == NULL || formationId == NO_FORMATION_ID )
+		return FALSE;
+
+	const Coord3D *selfPos = self->getPosition();
+	const Real fwdX = Cos( formationFacing );
+	const Real fwdY = Sin( formationFacing );
+	const Real maxAhead = PATHFIND_CELL_SIZE_F * 2.0f;
+	const Real maxLateral = PATHFIND_CELL_SIZE_F * 1.5f;
+
+	for( Object *obj = TheGameLogic->getFirstObject(); obj != NULL; obj = obj->getNextObject() )
+	{
+		if( obj == self || obj->getFormationID() != formationId || obj->isEffectivelyDead() )
+			continue;
+
+		const Coord3D *otherPos = obj->getPosition();
+		const Real dx = otherPos->x - selfPos->x;
+		const Real dy = otherPos->y - selfPos->y;
+		const Real along = dx * fwdX + dy * fwdY;
+		if( along <= 0.0f || along > maxAhead )
+			continue;
+		const Real lateral = -dx * fwdY + dy * fwdX;
+		if( fabs( lateral ) <= maxLateral )
+			return TRUE;
+	}
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+static void formationEscortSoftSlotGoal( const Coord3D *selfPos, Real unitForward, const Coord3D *slotGoal,
+																					Coord3D *goalOut )
+{
+	if( selfPos == NULL || slotGoal == NULL || goalOut == NULL )
+		return;
+
+	const Real toX = slotGoal->x - selfPos->x;
+	const Real toY = slotGoal->y - selfPos->y;
+	const Real fwdX = Cos( unitForward );
+	const Real fwdY = Sin( unitForward );
+	const Real dot = toX * fwdX + toY * fwdY;
+	if( dot >= 0.0f )
+	{
+		*goalOut = *slotGoal;
+		return;
+	}
+
+	const Real latX = -fwdY;
+	const Real latY = fwdX;
+	const Real lat = toX * latX + toY * latY;
+	goalOut->x = selfPos->x + latX * lat;
+	goalOut->y = selfPos->y + latY * lat;
+	goalOut->z = slotGoal->z;
+}
+
+//-------------------------------------------------------------------------------------------------
 void AIUpdateInterface::updateFormationEscort( void )
 {
 	if( m_formationEscortLeaderID == INVALID_ID )
@@ -2866,6 +2929,7 @@ void AIUpdateInterface::updateFormationEscort( void )
 	}
 
 	const AIStateType leaderState = leaderAI->getAIStateType();
+	Bool leaderHoldMoveEscort = FALSE;
 	Object *victim = NULL;
 	if( m_formationEscortKind == FORMATION_ESCORT_ATTACK )
 	{
@@ -2885,13 +2949,20 @@ void AIUpdateInterface::updateFormationEscort( void )
 	{
 		if( m_formationEscortKind == FORMATION_ESCORT_MOVE )
 		{
-			Coord3D pathGoal;
-			const Bool leaderStillGoing = TheAI->pathfinder()->goalPosition( leader, &pathGoal )
-				|| leaderAI->friend_getRequestedDestination() != NULL;
-			if( !leaderStillGoing )
+			leaderHoldMoveEscort = AI_formationIdleLeaderHoldMoveEscort(
+				AI_formationJetLeaderKeepsMoveEscort( leader ),
+				AI_formationHeliLeaderKeepsMoveEscort( leader ) );
+			if( !leaderHoldMoveEscort )
 			{
-				clearFormationEscort();
-				return;
+				Coord3D pathGoal;
+				const Bool leaderStillGoing = TheAI->pathfinder()->goalPosition( leader, &pathGoal )
+					|| leaderAI->isMoving()
+					|| leaderAI->isWaitingForPath();
+				if( !leaderStillGoing )
+				{
+					clearFormationEscort();
+					return;
+				}
 			}
 		}
 		else
@@ -2902,11 +2973,14 @@ void AIUpdateInterface::updateFormationEscort( void )
 	}
 
 	Coord3D leaderAnchor = *leader->getPosition();
-	Coord3D pathGoal;
-	if( TheAI->pathfinder()->goalPosition( leader, &pathGoal ) )
-		leaderAnchor = pathGoal;
-	else if( leaderAI->friend_getRequestedDestination() != NULL )
-		leaderAnchor = *leaderAI->friend_getRequestedDestination();
+	if( !leaderHoldMoveEscort && m_formationEscortKind != FORMATION_ESCORT_MOVE )
+	{
+		Coord3D pathGoal;
+		if( TheAI->pathfinder()->goalPosition( leader, &pathGoal ) )
+			leaderAnchor = pathGoal;
+		else if( leaderAI->friend_getRequestedDestination() != NULL )
+			leaderAnchor = *leaderAI->friend_getRequestedDestination();
+	}
 
 	if( m_formationEscortKind == FORMATION_ESCORT_GUARD )
 	{
@@ -2924,7 +2998,30 @@ void AIUpdateInterface::updateFormationEscort( void )
 	leader->getFormationOffset( &leaderOffset );
 	self->getFormationOffset( &mateOffset );
 
-	const Real formationFacing = leader->getOrientation();
+	Real formationFacing = leader->getOrientation();
+
+	if( m_formationEscortKind == FORMATION_ESCORT_MOVE
+			&& AI_objectQualifiesForAirborneFormation( self )
+			&& AI_objectQualifiesForAirborneFormation( leader ) )
+	{
+		const Locomotor *leaderLoco = leaderAI->getCurLocomotor();
+		const Locomotor *selfLoco = getCurLocomotor();
+		if( leaderLoco != NULL && selfLoco != NULL )
+		{
+			const Bool bothJets = leaderLoco->isJet( leader ) && selfLoco->isJet( self );
+			const Bool bothHelis = leaderLoco->isHelicopter( leader ) && selfLoco->isHelicopter( self );
+			if( bothJets || bothHelis )
+			{
+				const Bool skipNoseSync = leaderHoldMoveEscort && AI_formationJetLeaderKeepsMoveEscort( leader );
+				if( !skipNoseSync )
+				{
+					formationFacing = leader->getOrientation();
+					AI_syncFormationFacingToHeading( leader, formationFacing );
+					AI_syncFormationFacingToHeading( self, formationFacing );
+				}
+			}
+		}
+	}
 
 	Coord3D slotGoal;
 	AI_formationEscortSlotPos( &leaderAnchor, &leaderOffset, &mateOffset, formationFacing, &slotGoal );
@@ -2932,6 +3029,10 @@ void AIUpdateInterface::updateFormationEscort( void )
 		TheTerrainLogic->getGroundHeight( slotGoal.x, slotGoal.y ) );
 
 	TheAI->pathfinder()->adjustDestination( self, getLocomotorSet(), &slotGoal, NULL );
+
+#if 1 // TEMP formation-slot debug — remove later
+	AI_debugDrawFormationSlotAt( &slotGoal );
+#endif
 
 	const AIStateType selfState = getAIStateType();
 	const Bool attackingSameVictim = ( m_formationEscortKind == FORMATION_ESCORT_ATTACK
@@ -2949,22 +3050,205 @@ void AIUpdateInterface::updateFormationEscort( void )
 		const Real dx = self->getPosition()->x - slotGoal.x;
 		const Real dy = self->getPosition()->y - slotGoal.y;
 		const Real distSqr = dx * dx + dy * dy;
-		if( distSqr <= sqr( PATHFIND_CELL_SIZE_F * 2.0f ) )
+		if( distSqr <= sqr( AI_formationSlotSlack() ) )
 			privateGuardPosition( &slotGoal, m_formationEscortGuardMode, CMD_FROM_AI );
 		else
 			privateMoveToPosition( &slotGoal, CMD_FROM_AI );
 	}
-	else
+	else if( m_formationEscortKind == FORMATION_ESCORT_MOVE
+			&& leaderHoldMoveEscort
+			&& AI_formationHeliLeaderKeepsMoveEscort( leader ) )
 	{
-		privateMoveToPosition( &slotGoal, CMD_FROM_AI );
+		const Locomotor *selfLoco = getCurLocomotor();
+		if( selfLoco != NULL && selfLoco->isHelicopter( self ) )
+		{
+			const Real dx = self->getPosition()->x - slotGoal.x;
+			const Real dy = self->getPosition()->y - slotGoal.y;
+			const Real distSqr = dx * dx + dy * dy;
+			if( distSqr <= sqr( AI_formationSlotSlack() ) )
+				privateGuardPosition( &slotGoal, GUARDMODE_NORMAL, CMD_FROM_AI );
+			else
+				privateMoveToPosition( &slotGoal, CMD_FROM_AI );
+		}
+		else
+			privateMoveToPosition( &slotGoal, CMD_FROM_AI );
 	}
+	else if( m_formationEscortKind == FORMATION_ESCORT_MOVE )
+	{
+		const Bool airborneMoveEscort = ( AI_objectQualifiesForAirborneFormation( self )
+				&& AI_objectQualifiesForAirborneFormation( leader ) );
+		Coord3D leaderPathGoal;
+		const Bool leaderStillGoing = leaderAI->isMoving()
+			|| leaderAI->isWaitingForPath()
+			|| TheAI->pathfinder()->goalPosition( leader, &leaderPathGoal );
+		const Bool jetOrbitHold = leaderHoldMoveEscort
+			&& AI_formationJetLeaderKeepsMoveEscort( leader );
+		const Bool withinSlack = AI_formationWithinSlotSlack( self->getPosition(), &slotGoal );
+		const Bool holdStationNoRetarget = AI_formationEscortHoldStationAllowed( airborneMoveEscort, leaderStillGoing,
+				withinSlack, jetOrbitHold );
+		if( holdStationNoRetarget )
+		{
+			;// hold station — no retarget
+		}
+		else
+		{
+			const Coord3D *selfPos = self->getPosition();
+			const Real unitForward = getObject()->getOrientation();
+			Coord3D escortGoal = slotGoal;
+			Coord2D toSlot;
+			toSlot.x = slotGoal.x - selfPos->x;
+			toSlot.y = slotGoal.y - selfPos->y;
+			const Bool mateAhead = formationEscortMateAheadInMarch( self, self->getFormationID(), formationFacing );
+			/* Ground only: lateral soft goals sit inside a jet turn circle and kill bank-to-slot. */
+			const Bool slowNotReverse = airborneMoveEscort
+				? FALSE
+				: AI_formationSlotApproachShouldSlowNotReverse( unitForward, &toSlot, mateAhead );
+			if( slowNotReverse )
+				formationEscortSoftSlotGoal( selfPos, unitForward, &slotGoal, &escortGoal );
+
+			const Locomotor *jetLoco = getCurLocomotor();
+			if( jetLoco != NULL && jetLoco->isJet( self ) )
+			{
+				const BodyDamageType jetDamage = self->getBodyModule()->getDamageState();
+				const Real mateMinTurnRadius = jetLoco->calcMinTurnRadius( jetDamage, NULL );
+				Real turnRadius = mateMinTurnRadius;
+				Real instTurnRadius = mateMinTurnRadius;
+				const PhysicsBehavior *jetPhys = self->getPhysics();
+				if( jetPhys != NULL )
+				{
+					const Coord3D *vel = jetPhys->getVelocity();
+					const Real speed = sqrt( sqr( vel->x ) + sqr( vel->y ) );
+					const Real yawRate = jetLoco->getJetMaxYawRate( jetDamage, speed );
+					if( yawRate > 0.0f )
+					{
+						const Real instRadius = speed / yawRate;
+						if( instRadius > turnRadius )
+						{
+							turnRadius = instRadius;
+							instTurnRadius = instRadius;
+						}
+					}
+				}
+				if( jetOrbitHold )
+				{
+					const Locomotor *leaderLoco = leaderAI->getCurLocomotor();
+					Coord3D orbitCenter = *leader->getPosition();
+					Real leaderOrbitRadius = 0.0f;
+					if( leaderLoco != NULL )
+					{
+						const BodyDamageType leaderDamage = leader->getBodyModule()->getDamageState();
+						const Real circling = leaderLoco->getCirclingRadius();
+						if( circling != 0.0f )
+							leaderOrbitRadius = fabs( circling );
+						else
+							leaderOrbitRadius = leaderLoco->calcMinTurnRadius( leaderDamage, NULL );
+
+						if( leaderLoco->hasMaintainPos() )
+							orbitCenter = leaderLoco->getMaintainPos();
+						else
+						{
+							const Real leaderForward = leader->getOrientation();
+							const Real fwdX = Cos( leaderForward );
+							const Real fwdY = Sin( leaderForward );
+							const Real leftX = -fwdY;
+							const Real leftY = fwdX;
+							const Coord3D *leaderPos = leader->getPosition();
+							orbitCenter.x = leaderPos->x - leftX * leaderOrbitRadius;
+							orbitCenter.y = leaderPos->y - leftY * leaderOrbitRadius;
+							orbitCenter.z = leaderPos->z;
+						}
+					}
+					const Real R_shared = leaderOrbitRadius;
+					const Real clampLimit = AI_formationJetOrbitHoldRadiusLimit( leaderOrbitRadius, 0.0f,
+							AI_airborneFormationSpacing() * 2.0f );
+					Coord3D sharedStation;
+					const Coord3D *leaderPos = leader->getPosition();
+					AI_formationJetOrbitHoldSharedStation( &orbitCenter, R_shared, leaderPos, &leaderOffset,
+							&mateOffset, formationFacing, &sharedStation );
+					const Real stationAngle = ATan2( sharedStation.y - orbitCenter.y, sharedStation.x - orbitCenter.x );
+					AI_formationJetOrbitHoldStationGoal( &orbitCenter, R_shared, stationAngle, &escortGoal );
+					turnRadius = AI_formationJetOrbitHoldSteerTurnRadius( instTurnRadius, R_shared );
+					AI_formationJetOrbitHoldClampGoal( &orbitCenter, clampLimit, &escortGoal );
+				}
+				else
+					AI_formationJetSlotSteerGoal( selfPos, &escortGoal, unitForward, turnRadius, &escortGoal );
+			}
+
+			{
+				const Bool effectivelyMoving = isMoving() || isWaitingForPath();
+				Bool needsHard = !effectivelyMoving;
+				if( slowNotReverse )
+					needsHard = FALSE;
+				if( AI_formationJetOrbitHoldNeedsHardRetarget( jetOrbitHold, effectivelyMoving ) )
+					needsHard = TRUE;
+				if( airborneMoveEscort && !withinSlack
+						&& AI_formationEscortNeedsHardRetarget( getGoalPosition(), &escortGoal ) )
+					needsHard = TRUE;
+
+				if( needsHard )
+					privateMoveToPosition( &escortGoal, CMD_FROM_AI );
+				else
+				{
+					setGoalPositionClipped( &escortGoal, CMD_FROM_AI );
+					TheAI->pathfinder()->updateGoal( self, &escortGoal, getObject()->getLayer() );
+					if( airborneMoveEscort )
+						setLocomotorGoalPositionExplicit( escortGoal );
+				}
+			}
+		}
+	}
+	else
+		privateMoveToPosition( &slotGoal, CMD_FROM_AI );
 
 	Real escortSpeed = leaderAI->getDesiredSpeed();
 	if( escortSpeed >= FAST_AS_POSSIBLE * 0.5f )
 		escortSpeed = leaderAI->getCurLocomotorSpeed();
-	const Real factor = AI_formationEscortAheadSpeedFactor( self->getPosition(), &slotGoal, formationFacing,
-																														getObject()->getOrientation() );
-	setDesiredSpeed( escortSpeed * factor );
+	const Real forwardX = Cos( formationFacing );
+	const Real forwardY = Sin( formationFacing );
+	const Coord3D *selfPos = self->getPosition();
+	const Real relX = selfPos->x - slotGoal.x;
+	const Real relY = selfPos->y - slotGoal.y;
+	const Real along = relX * forwardX + relY * forwardY;
+	const Real escortSlack = AI_formationSlotSlack();
+	const Bool jetOrbitHoldPace = leaderHoldMoveEscort
+		&& AI_formationJetLeaderKeepsMoveEscort( leader );
+
+	Real speed;
+	if( jetOrbitHoldPace && m_formationEscortKind == FORMATION_ESCORT_MOVE )
+	{
+		const Locomotor *selfLoco = getCurLocomotor();
+		const Locomotor *leaderLoco = leaderAI->getCurLocomotor();
+		const Real minSpeed = ( selfLoco != NULL ) ? selfLoco->getMinSpeed() : 0.0f;
+		const Real cruiseSpeed = ( leaderLoco != NULL ) ? leaderLoco->getMinSpeed() : minSpeed;
+		speed = AI_formationJetOrbitHoldDesiredSpeed( cruiseSpeed, along, escortSlack, minSpeed );
+	}
+	else
+	{
+		const Real factor = AI_formationEscortAheadSpeedFactor( self->getPosition(), &slotGoal, formationFacing,
+				getObject()->getOrientation() );
+		Coord2D toSlotForPace;
+		toSlotForPace.x = slotGoal.x - selfPos->x;
+		toSlotForPace.y = slotGoal.y - selfPos->y;
+		const Bool mateAheadForPace = formationEscortMateAheadInMarch( self, self->getFormationID(), formationFacing );
+		const Bool slowNotReversePace = AI_formationSlotApproachShouldSlowNotReverse( getObject()->getOrientation(),
+				&toSlotForPace, mateAheadForPace );
+		Real paceFactor = factor;
+		if( slowNotReversePace && paceFactor < 0.35f )
+			paceFactor = 0.35f;
+		speed = AI_formationEscortDesiredSpeed( escortSpeed, along, paceFactor );
+		if( slowNotReversePace && along < -escortSlack )
+			speed = escortSpeed * paceFactor;
+		// Formation MOVE escort: leader/living escort pace is already applied above — do not
+		// cap with AIGroup::getSpeed for airborne mates (that undercut leader pace / jet minSpeed).
+		const Locomotor *selfLoco = getCurLocomotor();
+		if( selfLoco != NULL )
+		{
+			const Real minSpeed = selfLoco->getMinSpeed();
+			if( minSpeed > 0.0f && speed < minSpeed )
+				speed = minSpeed;
+		}
+	}
+	setDesiredSpeed( speed );
 }
 
 //-------------------------------------------------------------------------------------------------

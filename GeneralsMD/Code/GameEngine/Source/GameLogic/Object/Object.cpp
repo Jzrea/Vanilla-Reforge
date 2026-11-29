@@ -5388,6 +5388,14 @@ void Object::onDie( DamageInfo *damageInfo )
 	DEBUG_ASSERTCRASH(m_hasDiedAlready == false, ("Object::onDie has been called multiple times. This is invalid. jkmcd"));
 	m_hasDiedAlready = true;
 #endif
+
+	if( getFormationID() != NO_FORMATION_ID )
+	{
+		setFormationID( NO_FORMATION_ID );
+		AIUpdateInterface *formationAI = getAIUpdateInterface();
+		if( formationAI != NULL )
+			formationAI->clearFormationEscort();
+	}
 	
 	Bool selfInflicted = (damageInfo->in.m_sourceID == getID());
 

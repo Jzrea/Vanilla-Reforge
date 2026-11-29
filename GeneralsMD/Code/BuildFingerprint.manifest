@@ -1605,6 +1605,7 @@ GameEngine/Include/GameLogic/DirectStrikeStats.h
 GameEngine/Include/GameLogic/ExperienceTracker.h
 GameEngine/Include/GameLogic/FPUControl.h
 GameEngine/Include/GameLogic/FiringTracker.h
+GameEngine/Include/GameLogic/FormationController.h
 GameEngine/Include/GameLogic/GameLogic.h
 GameEngine/Include/GameLogic/GhostObject.h
 GameEngine/Include/GameLogic/Locomotor.h
@@ -2276,6 +2277,7 @@ GameEngine/Source/GameLogic/AI/AISkirmishPlayer.cpp
 GameEngine/Source/GameLogic/AI/AIStates.cpp
 GameEngine/Source/GameLogic/AI/AITNGuard.cpp
 GameEngine/Source/GameLogic/AI/CrowdModel.cpp
+GameEngine/Source/GameLogic/AI/FormationController.cpp
 GameEngine/Source/GameLogic/AI/OrderQueue.cpp
 GameEngine/Source/GameLogic/AI/Squad.cpp
 GameEngine/Source/GameLogic/AI/TurretAI.cpp
