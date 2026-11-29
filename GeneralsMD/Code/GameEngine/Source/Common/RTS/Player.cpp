@@ -83,6 +83,7 @@
 #include "GameClient/GameText.h"
 #include "GameClient/InGameUI.h"
 
+#include "GameLogic/AIModMap.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/AISkirmishPlayer.h"
@@ -1386,9 +1387,10 @@ static void doFindCommandCenter(Object* obj, void* userData)
 
 	PlayerObjectFindInfo* info = (PlayerObjectFindInfo*)userData;
 
+	const AsciiString &owningSide = obj->getTemplate()->getDefaultOwningSide();
 	if (info->obj == NULL 
 			&& obj->isKindOf(KINDOF_COMMANDCENTER)
-			&& obj->getTemplate()->getDefaultOwningSide() == info->player->getSide()
+			&& (owningSide == info->player->getSide() || AIModMap::isNativeSide( info->player, owningSide ))
 			&& !obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION)
 			&& !obj->testStatus(OBJECT_STATUS_SOLD))
 	{

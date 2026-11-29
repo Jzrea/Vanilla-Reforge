@@ -1546,7 +1546,7 @@ void GameEngine::init( int argc, char *argv[] )
 		if (TheGlobalData->modReplacesRetail())
 		{
 			AIModMap::reset();
-			if (TheLocalFileSystem->doesFileExist( AsciiString( "Data\\INI\\AIModMap.ini" ).str() ))
+			if (TheFileSystem->doesFileExist( AsciiString( "Data\\INI\\AIModMap.ini" ).str() ))
 				ini.load( AsciiString( "Data\\INI\\AIModMap.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
 			AIModMap::bootstrap();
 		}

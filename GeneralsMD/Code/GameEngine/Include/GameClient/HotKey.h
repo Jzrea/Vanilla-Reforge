@@ -232,6 +232,9 @@ std::vector< HotkeyCommandRow > Hotkeys_commandRows( const std::string& commandM
 /** Whether two commands on one chord clash: the observer HUD's OBSERVER_ commands keep a space of
 	* their own, so one of them and a player's command share a key freely (MetaEventTranslator). */
 Bool Hotkeys_canClash( const std::string& one, const std::string& other );
+/** Whether a showing command-bar letter blocks this CommandMap record. Bare R and Shift+R are
+	* different controls: the bar only steals Modifiers = NONE (MetaEventTranslator). */
+Bool Hotkeys_barBlocksCommandMap( Bool barHoldsLetter, Int commandMapModifiers );
 /** The player's part of a Hotkeys.ini text, and the launcher's part as it stands (parseOverrides). */
 HotkeysFile Hotkeys_parse( const std::string& text, const std::vector< HotkeyCommandRow >& rows );
 /** The file for these keys, byte for byte what the launcher writes for the same player part. */

@@ -33,4 +33,8 @@ public:
 	static const ThingTemplate *resolveTemplate( const Player *player, const ThingTemplate *thing );
 	/** Same alias hop as resolveTemplate; side argument avoids full Player setup in unit tests. */
 	static const ThingTemplate *resolveTemplateForSide( const AsciiString &side, const ThingTemplate *thing );
+	/** Under modReplacesRetail(), true when objectSide is in the cached army-side set for the player. */
+	static Bool isNativeSide( const Player *player, const AsciiString &objectSide );
+	/** Cache lookup by player template side string (resolveTemplate key); no Player required. */
+	static Bool isNativeSideForPlayerSide( const AsciiString &playerSide, const AsciiString &objectSide );
 };

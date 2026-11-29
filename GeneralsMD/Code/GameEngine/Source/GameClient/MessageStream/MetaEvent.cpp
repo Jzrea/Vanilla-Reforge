@@ -578,8 +578,10 @@ GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessa
 																 key == KEY_LSHIFT || key == KEY_RSHIFT ||
 																 key == KEY_LALT || key == KEY_RALT );
 
-		// Command-bar hotkeys first: a letter a showing button holds (HotKeyManager::strokeDown /
-		// barHoldsKey) is the button's on release; CommandMap metas only run when !barKey below.
+		// Command-bar hotkeys: a letter a showing button holds (HotKeyManager::strokeDown /
+		// barHoldsKey) is the button's on release when the CommandMap wants that bare letter.
+		// Shift/Ctrl/Alt + key is a different control (Hotkeys_barBlocksCommandMap) — Shift+R must
+		// not be treated as R.
 		Bool barKey = FALSE;
 		if( !isModifierKey )
 		{
@@ -705,7 +707,7 @@ GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessa
 			// ok, now check for "normal" key transitions.
 			Int cmpModState = metaIgnoresShift(map) ? (newModState & ~SHIFT) : newModState;
 			if (
-						!barKey &&
+						!Hotkeys_barBlocksCommandMap( barKey, map->m_modState ) &&
 						map->m_key == key &&
 						( map->m_modState == cmpModState || ( metaUpIgnoresModifiers( map ) && ( keyState & KEY_STATE_UP ) ) ) &&
 						(

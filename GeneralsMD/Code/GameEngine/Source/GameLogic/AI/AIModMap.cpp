@@ -40,6 +40,7 @@ public:
 };
 
 static std::map<AsciiString, AIModMapSideOverride> s_sideOverrides;
+static std::map<AsciiString, std::set<AsciiString>> s_armySidesByPlayerSide;
 static Bool s_iniLoaded = FALSE;
 
 //-------------------------------------------------------------------------------------------------
@@ -95,6 +96,7 @@ static void parseSideBlock( INI *ini, void * /*instance*/, void * /*store*/, con
 void AIModMap::reset()
 {
 	s_sideOverrides.clear();
+	s_armySidesByPlayerSide.clear();
 	s_iniLoaded = FALSE;
 }
 
@@ -134,9 +136,70 @@ static AISideInfo *findOrCreateSideInfo( const AsciiString &sideKey )
 }
 
 //-------------------------------------------------------------------------------------------------
-static Bool templateOwnedBySide( const ThingTemplate *tmpl, const AsciiString &side, Int modIndex )
+static Bool templateInArmySides( const ThingTemplate *tmpl, const std::set<AsciiString> &armySides, Int modIndex )
 {
-	return tmpl->getDefaultOwningSide() == side && tmpl->getModIndex() == modIndex;
+	if ( tmpl->getModIndex() != modIndex )
+		return FALSE;
+	return armySides.find( tmpl->getDefaultOwningSide() ) != armySides.end();
+}
+
+//-------------------------------------------------------------------------------------------------
+static void addArmySideFromTemplateName( std::set<AsciiString> &armySides, const AsciiString &templateName )
+{
+	if ( templateName.isEmpty() )
+		return;
+	const ThingTemplate *tmpl = TheThingFactory->findTemplate( templateName, FALSE );
+	if ( tmpl == NULL )
+		return;
+	const AsciiString &owning = tmpl->getDefaultOwningSide();
+	if ( !owning.isEmpty() )
+		armySides.insert( owning );
+}
+
+//-------------------------------------------------------------------------------------------------
+static void addArmySidesFromSideInfo( std::set<AsciiString> &armySides, const AISideInfo *info )
+{
+	if ( info == NULL )
+		return;
+	for ( std::vector<AsciiString>::const_iterator it = info->m_artillery.begin();
+	      it != info->m_artillery.end(); ++it )
+		addArmySideFromTemplateName( armySides, *it );
+	addArmySideFromTemplateName( armySides, info->m_spotter );
+	addArmySideFromTemplateName( armySides, info->m_baseDefenseStructure1 );
+}
+
+//-------------------------------------------------------------------------------------------------
+static void accumulateArmySidesForPlayerTemplate( const PlayerTemplate *pt )
+{
+	const AsciiString &side = pt->getSide();
+	std::set<AsciiString> &armySides = s_armySidesByPlayerSide[ side ];
+	armySides.insert( side );
+
+	const AsciiString &startingBuilding = pt->getStartingBuilding();
+	if ( !startingBuilding.isEmpty() )
+		addArmySideFromTemplateName( armySides, startingBuilding );
+
+	const Int modIndex = pt->getModIndex();
+	const TAiData *data = TheAI != NULL ? TheAI->getAiData() : NULL;
+	if ( data != NULL )
+	{
+		const AISideInfo *info = data->findSideInfo( side, modIndex );
+		addArmySidesFromSideInfo( armySides, info );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+static void populateArmySideCache()
+{
+	s_armySidesByPlayerSide.clear();
+	const Int templateCount = ThePlayerTemplateStore->getPlayerTemplateCount();
+	for ( Int i = 0; i < templateCount; ++i )
+	{
+		const PlayerTemplate *pt = ThePlayerTemplateStore->getNthPlayerTemplate( i );
+		if ( pt == NULL || !pt->isPlayableSide() )
+			continue;
+		accumulateArmySidesForPlayerTemplate( pt );
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -154,7 +217,7 @@ static Bool artilleryCandidate( const ThingTemplate *tmpl )
 }
 
 //-------------------------------------------------------------------------------------------------
-static void autoFillArtillery( AISideInfo *info, const AsciiString &side, Int modIndex )
+static void autoFillArtillery( AISideInfo *info, const std::set<AsciiString> &armySides, Int modIndex )
 {
 	if (!info->m_artillery.empty())
 		return;
@@ -162,7 +225,7 @@ static void autoFillArtillery( AISideInfo *info, const AsciiString &side, Int mo
 	for (const ThingTemplate *t = TheThingFactory->firstTemplate(); t != NULL;
 	     t = t->friend_getNextTemplate())
 	{
-		if (!templateOwnedBySide( t, side, modIndex ))
+		if (!templateInArmySides( t, armySides, modIndex ))
 			continue;
 		if (!artilleryCandidate( t ))
 			continue;
@@ -173,7 +236,7 @@ static void autoFillArtillery( AISideInfo *info, const AsciiString &side, Int mo
 }
 
 //-------------------------------------------------------------------------------------------------
-static void autoFillBaseDefense( AISideInfo *info, const AsciiString &side, Int modIndex )
+static void autoFillBaseDefense( AISideInfo *info, const std::set<AsciiString> &armySides, Int modIndex )
 {
 	if (!info->m_baseDefenseStructure1.isEmpty())
 		return;
@@ -181,7 +244,7 @@ static void autoFillBaseDefense( AISideInfo *info, const AsciiString &side, Int 
 	for (const ThingTemplate *t = TheThingFactory->firstTemplate(); t != NULL;
 	     t = t->friend_getNextTemplate())
 	{
-		if (!templateOwnedBySide( t, side, modIndex ))
+		if (!templateInArmySides( t, armySides, modIndex ))
 			continue;
 		if (!t->isKindOf( KINDOF_FS_BASE_DEFENSE ))
 			continue;
@@ -218,12 +281,34 @@ static void applyIniOverrides( AISideInfo *info, const AIModMapSideOverride *ov,
 }
 
 //-------------------------------------------------------------------------------------------------
+Bool AIModMap::isNativeSideForPlayerSide( const AsciiString &playerSide, const AsciiString &objectSide )
+{
+	if ( !TheGlobalData->modReplacesRetail() )
+		return FALSE;
+	std::map<AsciiString, std::set<AsciiString>>::const_iterator it =
+		s_armySidesByPlayerSide.find( playerSide );
+	if ( it == s_armySidesByPlayerSide.end() )
+		return FALSE;
+	return it->second.find( objectSide ) != it->second.end();
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool AIModMap::isNativeSide( const Player *player, const AsciiString &objectSide )
+{
+	if ( player == NULL )
+		return FALSE;
+	return isNativeSideForPlayerSide( player->getSide(), objectSide );
+}
+
+//-------------------------------------------------------------------------------------------------
 void AIModMap::bootstrap()
 {
 	if (!TheGlobalData->modReplacesRetail())
 		return;
 	if (TheAI == NULL || ThePlayerTemplateStore == NULL || TheThingFactory == NULL)
 		return;
+
+	populateArmySideCache();
 
 	Int sidesFilled = 0;
 	Int autoRoles = 0;
@@ -251,8 +336,15 @@ void AIModMap::bootstrap()
 		const Bool hadArtillery = !info->m_artillery.empty();
 		const Bool hadBaseDefense = !info->m_baseDefenseStructure1.isEmpty();
 
-		autoFillArtillery( info, side, modIndex );
-		autoFillBaseDefense( info, side, modIndex );
+		std::set<AsciiString> armySidesFallback;
+		armySidesFallback.insert( side );
+		std::map<AsciiString, std::set<AsciiString>>::const_iterator armyIt =
+			s_armySidesByPlayerSide.find( side );
+		const std::set<AsciiString> &armySides =
+			armyIt != s_armySidesByPlayerSide.end() ? armyIt->second : armySidesFallback;
+
+		autoFillArtillery( info, armySides, modIndex );
+		autoFillBaseDefense( info, armySides, modIndex );
 		// Spotter stays empty unless the mod's AIData or AIModMap.ini sets it.
 
 		if (!hadArtillery && !info->m_artillery.empty())

@@ -106,8 +106,9 @@ static WideChar typedLetter( UnsignedByte scanCode )
 	* press and this translator a command bar button on its release, so a letter both held used to do
 	* both: W selected every aircraft, the empty selection put a worker's bar up, and the release
 	* started his War Factory.  The press decides now (HotKeyManager::strokeDown): a showing button on
-	* the letter takes the stroke and the command stands aside; otherwise the command keeps it as
-	* before and the release presses nothing.  By scan code, the key both translators are handed. */
+	* a bare letter takes the stroke and that CommandMap stands aside; a Shift/Ctrl/Alt chord is a
+	* different control (Hotkeys_barBlocksCommandMap) and still fires, marking strokeToCommand so the
+	* release presses nothing.  By scan code, the key both translators are handed. */
 enum { STROKE_KEYS = 256 };
 static Bool s_strokeToBar[ STROKE_KEYS ];
 static Bool s_strokeToCommand[ STROKE_KEYS ];
@@ -1135,6 +1136,14 @@ std::vector< HotkeyCommandRow > Hotkeys_commandRows( const std::string& commandM
 Bool Hotkeys_canClash( const std::string& one, const std::string& other )
 {
 	return startsWith( one, "OBSERVER_" ) == startsWith( other, "OBSERVER_" );
+}
+
+Bool Hotkeys_barBlocksCommandMap( Bool barHoldsLetter, Int commandMapModifiers )
+{
+	// The bar's letters are bare. Shift/Ctrl/Alt + key is a different CommandMap control, so a
+	// showing R must not swallow Shift+R (AUTO_REPAIR and the like). Shift+letter still reaches the
+	// bar on release when no CommandMap record claims that chord (strokeToCommand never ran).
+	return barHoldsLetter && commandMapModifiers == 0;
 }
 
 HotkeysFile Hotkeys_parse( const std::string& text, const std::vector< HotkeyCommandRow >& rows )

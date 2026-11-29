@@ -22,12 +22,13 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <malloc.h>
 #include <stdlib.h>
 #include <signal.h>
 
 #include "Common/CrashReporting.h"
 #include "Common/Debug.h"
-#include "Common/FileWriteQueue.h"
+#include "Common/EarlyOptions.h"
 #include "Common/StackDump.h"
 
 static PVOID s_vectoredHandler = NULL;
@@ -35,6 +36,23 @@ static PVOID s_vectoredContinueHandler = NULL;
 static volatile LONG s_vectoredInHandler = 0;
 static volatile LONG s_vectoredContinueInHandler = 0;
 static volatile LONG s_lastFaultWasStackOverflow = 0;
+
+static char s_releaseCrashInfoPath[ MAX_PATH * 2 ] = "";
+static const ULONG kStackGuaranteeBytes = 32u * 1024u;
+static const unsigned kOverflowRawFrames = 32u;
+
+extern "C" PVOID NTAPI RtlPcToFileHeader( PVOID PcValue, PVOID *BaseOfImage );
+extern "C" USHORT NTAPI RtlCaptureStackBackTrace(
+		ULONG FramesToSkip,
+		ULONG FramesToCapture,
+		PVOID *BackTrace,
+		PULONG BackTraceHash );
+
+void CrashReporting_GuaranteeStack( void )
+{
+	ULONG guarantee = kStackGuaranteeBytes;
+	::SetThreadStackGuarantee( &guarantee );
+}
 
 void CrashReporting_SetLastFaultStackOverflow( Bool value )
 {
@@ -44,6 +62,163 @@ void CrashReporting_SetLastFaultStackOverflow( Bool value )
 Bool CrashReporting_LastFaultWasStackOverflow( void )
 {
 	return InterlockedCompareExchange( &s_lastFaultWasStackOverflow, 0, 0 ) != 0;
+}
+
+static void resolveReleaseCrashInfoPathOnce( void )
+{
+	if( s_releaseCrashInfoPath[ 0 ] != '\0' )
+		return;
+
+	char folder[ MAX_PATH * 2 ];
+	if( !findUserDataDirectory( folder, sizeof( folder ) ) )
+		return;
+
+	const size_t folderLen = strlen( folder );
+	static const char kCrashFile[] = "ReleaseCrashInfo.txt";
+	if( folderLen + sizeof( kCrashFile ) > sizeof( s_releaseCrashInfoPath ) )
+		return;
+
+	memcpy( s_releaseCrashInfoPath, folder, folderLen + 1 );
+	strcat( s_releaseCrashInfoPath, kCrashFile );
+}
+
+static char *appendText( char *out, const char *text )
+{
+	while( *text )
+		*out++ = *text++;
+	return out;
+}
+
+static char *appendHex( char *out, ULONG_PTR value )
+{
+	out = appendText( out, "0x" );
+	for( int shift = (int)( sizeof( value ) * 8 - 4 ); shift >= 0; shift -= 4 )
+		*out++ = "0123456789ABCDEF"[ ( value >> shift ) & 15 ];
+	return out;
+}
+
+static BOOL tryReadFrameChain(
+		ULONG_PTR frame,
+		ULONG_PTR *frames,
+		unsigned maxFrames,
+		unsigned *frameCount )
+{
+	__try
+	{
+		for( unsigned i = 1; i < maxFrames; ++i )
+		{
+			if( frame == 0 )
+				break;
+			ULONG_PTR *slot = (ULONG_PTR *)frame;
+			if( ::IsBadReadPtr( slot, sizeof( ULONG_PTR ) * 2 ) )
+				break;
+			frames[ i ] = slot[ 1 ];
+			frame = slot[ 0 ];
+			*frameCount = i + 1;
+		}
+	}
+	__except( EXCEPTION_EXECUTE_HANDLER )
+	{
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static unsigned collectRawReturnAddresses( EXCEPTION_POINTERS *e_info, ULONG_PTR *frames, unsigned maxFrames )
+{
+	unsigned count = 0;
+	if( e_info == NULL || e_info->ExceptionRecord == NULL || e_info->ContextRecord == NULL || maxFrames == 0 )
+		return 0;
+
+	frames[ 0 ] = (ULONG_PTR)e_info->ExceptionRecord->ExceptionAddress;
+	count = 1;
+
+	CONTEXT *ctx = e_info->ContextRecord;
+#if defined( _M_ARM64 )
+	ULONG_PTR walkFrame = ctx->Fp;
+#elif defined( _M_X64 ) || defined( _M_AMD64 )
+	ULONG_PTR walkFrame = ctx->Rbp;
+#elif defined( _M_IX86 )
+	ULONG_PTR walkFrame = ctx->Ebp;
+#else
+	ULONG_PTR walkFrame = 0;
+#endif
+
+	if( walkFrame != 0 )
+	{
+		unsigned chainCount = count;
+		tryReadFrameChain( walkFrame, frames, maxFrames, &chainCount );
+		if( chainCount > count )
+			count = chainCount;
+	}
+
+	if( count < maxFrames )
+	{
+		PVOID backTrace[ 32 ];
+		const USHORT captured = RtlCaptureStackBackTrace(
+				0,
+				(ULONG)( maxFrames - count ),
+				backTrace,
+				NULL );
+		for( USHORT i = 0; i < captured && count < maxFrames; ++i )
+			frames[ count++ ] = (ULONG_PTR)backTrace[ i ];
+	}
+
+	return count;
+}
+
+// POD only: no CRT stdio, AsciiString, dbghelp, or queued log I/O.
+static void writeStackOverflowCrashReport( EXCEPTION_POINTERS *e_info )
+{
+	if( s_releaseCrashInfoPath[ 0 ] == '\0' )
+		return;
+
+	_resetstkoflw();
+
+	static char record[ 8192 ];
+	char *out = record;
+	out = appendText( out, "Reason: STACK_OVERFLOW\r\n" );
+	out = appendText( out, "EXCEPTION RECORD code " );
+	out = appendHex( out, e_info->ExceptionRecord->ExceptionCode );
+	out = appendText( out, " at " );
+	out = appendHex( out, (ULONG_PTR)e_info->ExceptionRecord->ExceptionAddress );
+
+	void *pc = e_info->ExceptionRecord->ExceptionAddress;
+	void *base = NULL;
+	RtlPcToFileHeader( pc, &base );
+	out = appendText( out, " module " );
+	out = appendHex( out, (ULONG_PTR)base );
+	out = appendText( out, " + " );
+	out = appendHex( out, (ULONG_PTR)pc - (ULONG_PTR)base );
+	out = appendText( out, " thread " );
+	out = appendHex( out, GetCurrentThreadId() );
+	out = appendText( out, "\r\nRAW RETURN ADDRESSES:\r\n" );
+
+	ULONG_PTR rawFrames[ kOverflowRawFrames ];
+	const unsigned frameCount = collectRawReturnAddresses( e_info, rawFrames, kOverflowRawFrames );
+	for( unsigned i = 0; i < frameCount; ++i )
+	{
+		out = appendText( out, "  " );
+		out = appendHex( out, rawFrames[ i ] );
+		out = appendText( out, "\r\n" );
+	}
+
+	const DWORD nbytes = (DWORD)( out - record );
+	HANDLE file = ::CreateFileA(
+			s_releaseCrashInfoPath,
+			GENERIC_WRITE,
+			FILE_SHARE_READ,
+			NULL,
+			CREATE_ALWAYS,
+			FILE_ATTRIBUTE_NORMAL,
+			NULL );
+	if( file == INVALID_HANDLE_VALUE )
+		return;
+
+	DWORD written = 0;
+	::WriteFile( file, record, nbytes, &written, NULL );
+	::FlushFileBuffers( file );
+	::CloseHandle( file );
 }
 
 static Bool isFatalExceptionCode( DWORD code )
@@ -79,10 +254,8 @@ static LONG WINAPI fatalVectoredHandler( EXCEPTION_POINTERS *e_info )
 		return EXCEPTION_CONTINUE_SEARCH;
 
 	CrashReporting_SetLastFaultStackOverflow( TRUE );
-	/* Almost no stack left: the fixed record only, then ReleaseCrash. */
-	WriteCrashRecordFromException( e_info );
-	FileWriteQueue::flushAll();
-	ReleaseCrash( "Uncaught exception (vectored)" );
+	writeStackOverflowCrashReport( e_info );
+	::ExitProcess( 1 );
 	return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -141,6 +314,8 @@ static void installAbortHooks( void )
 
 void CrashReporting_Install( void )
 {
+	resolveReleaseCrashInfoPathOnce();
+	CrashReporting_GuaranteeStack();
 	if( s_vectoredHandler == NULL )
 		s_vectoredHandler = AddVectoredExceptionHandler( 1, fatalVectoredHandler );
 	if( s_vectoredContinueHandler == NULL )
@@ -151,6 +326,7 @@ void CrashReporting_Install( void )
 
 void CrashReporting_ReinstallFilters( void )
 {
+	resolveReleaseCrashInfoPathOnce();
 	if( s_vectoredHandler == NULL )
 		s_vectoredHandler = AddVectoredExceptionHandler( 1, fatalVectoredHandler );
 	if( s_vectoredContinueHandler == NULL )

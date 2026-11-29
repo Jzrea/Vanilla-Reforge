@@ -35,6 +35,9 @@ void CrashReporting_Install( void );
 /** Re-asserts UEF and registers VEH / vectored-continue once if missing.  After D3D device init/reset. */
 void CrashReporting_ReinstallFilters( void );
 
+/** Reserve stack for handlers on this thread (SetThreadStackGuarantee). */
+void CrashReporting_GuaranteeStack( void );
+
 /** ReleaseCrash can skip a second dbghelp walk after EXCEPTION_STACK_OVERFLOW. */
 void CrashReporting_SetLastFaultStackOverflow( Bool value );
 Bool CrashReporting_LastFaultWasStackOverflow( void );
@@ -43,6 +46,7 @@ Bool CrashReporting_LastFaultWasStackOverflow( void );
 
 inline void CrashReporting_Install( void ) {}
 inline void CrashReporting_ReinstallFilters( void ) {}
+inline void CrashReporting_GuaranteeStack( void ) {}
 inline void CrashReporting_SetLastFaultStackOverflow( Bool ) {}
 inline Bool CrashReporting_LastFaultWasStackOverflow( void ) { return FALSE; }
 

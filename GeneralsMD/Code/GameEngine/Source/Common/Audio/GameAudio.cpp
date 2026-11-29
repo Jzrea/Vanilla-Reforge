@@ -356,6 +356,7 @@ void AudioManager::reset()
 
 	m_disallowSpeech = FALSE;
 	m_handlesQueuedFromTick.clear();
+	m_pendingStopHandles.clear();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -724,7 +725,24 @@ AsciiString AudioManager::prevTrackName(const AsciiString& currentTrack )
 void AudioManager::removeAudioEvent(AudioHandle audioEvent)
 {
 	// in order with the tick's adds, so a sound it starts and stops is started first
-	LogicThread::callAfterTick([this, audioEvent]() { removeAudioEventNow(audioEvent); });
+	if (LogicThread::defersEffects()) {
+		m_pendingStopHandles.push_back(audioEvent);
+	} else {
+		removeAudioEventNow(audioEvent);
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void AudioManager::flushPendingStopHandles( void )
+{
+	if (m_pendingStopHandles.empty()) {
+		return;
+	}
+	std::vector<AudioHandle> stops;
+	stops.swap(m_pendingStopHandles);
+	for (size_t i = 0; i < stops.size(); ++i) {
+		removeAudioEventNow(stops[i]);
+	}
 }
 
 //-------------------------------------------------------------------------------------------------

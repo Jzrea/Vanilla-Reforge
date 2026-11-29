@@ -22,6 +22,7 @@
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "PreRTS.h"
+#include "Common/CrashReporting.h"
 #include "Common/LogicThread.h"
 #include "Common/AudioEventRTS.h"
 #include "Common/CriticalSection.h"
@@ -212,6 +213,8 @@ namespace
 		for( size_t i = 0; i < effects.size(); ++i )
 			effects[ i ]();
 		returnCapacity( effects, s_effects );
+		if( TheAudio )
+			TheAudio->flushPendingStopHandles();
 		AudioEventRTS::forgetHeldCallers();
 		TheGameClient->flushDestroyedDrawables();
 		ControlBar::flushLogicCalls();
@@ -232,6 +235,7 @@ namespace
 	void threadMain( void )
 	{
 #if defined(_WIN32)
+		CrashReporting_GuaranteeStack();
 		_set_se_translator( s_seTranslator );
 #endif
 		LogicThread::t_isLogicThread = TRUE;
@@ -742,6 +746,8 @@ void LogicThread::discardEffects( void )
 {
 	s_effects.clear();
 	s_viewCalls.clear();
+	if( TheAudio )
+		TheAudio->discardPendingStopHandles();
 	AudioEventRTS::forgetHeldCallers();
 }
 

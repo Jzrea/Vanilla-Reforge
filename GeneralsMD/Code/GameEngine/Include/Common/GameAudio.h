@@ -197,6 +197,11 @@ class AudioManager : public SubsystemInterface
 			* the tick's own adds and removes reach the device after it either way. */
 		virtual void captureForLogic( void ) { }
 
+		/** Handle stops deferred inside a tick (POD queue, no std::function). Drained after s_effects. */
+		void flushPendingStopHandles( void );
+		/** Game clear / discardEffects: drop deferred stops without running them. */
+		void discardPendingStopHandles( void ) { m_pendingStopHandles.clear(); }
+
 		// Device Dependent open and close functions
 		virtual void openDevice( void ) = 0;
 		virtual void closeDevice( void ) = 0;
@@ -370,6 +375,7 @@ class AudioManager : public SubsystemInterface
 		std::vector< std::pair<AudioEventInfo *, AudioEventInfo *> > m_beforeMapOverrides;	///< live event, its copy from before the map
 		AudioHandle theAudioHandlePool;
 		std::vector<AudioHandle> m_handlesQueuedFromTick;	///< minted by addAudioEvent inside a tick, not yet added
+		std::vector<AudioHandle> m_pendingStopHandles;	///< removeAudioEvent handles waiting for after tick adds
 		std::list<std::pair<AsciiString, Real> > m_adjustedVolumes;
 
 		Real m_musicVolume;
